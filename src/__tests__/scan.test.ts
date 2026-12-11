@@ -84,6 +84,12 @@ describe('scanFolder + IndexedDB', () => {
     expect(reread).toMatchObject({ trackKey: 'old-key', artist: 'Tove Lo' });
     tracks = await tracksInFolder(db, 'f1');
 
+    // A listing with no audio at all (folder unreachable) never wipes the library.
+    ({ sink } = sinkFor(db, 'f1', tracks));
+    r = await scanFolder(memDir('Music', {}), 'f1', sink);
+    expect(r).toMatchObject({ found: 0, removed: 0 });
+    expect((await tracksInFolder(db, 'f1')).length).toBe(2);
+
     // One file changed, one deleted.
     tree['Song playlist']['002 - Who Wanted [IHeegWng7so].wav'] = { bytes: wav(3), lastModified: 2000 };
     delete tree['Song playlist']['001 - Tove Lo - Blood In Your Eyes [UqdOZmMQfSk].wav'];

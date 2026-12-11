@@ -63,6 +63,17 @@ export function openLibraryDb(name = DB_NAME): Promise<LibraryDb> {
         db.createObjectStore('events', { autoIncrement: true }).createIndex('byT', 't');
       }
     },
+    // A newer version of the app (another tab, or this one after an update) wants to upgrade the database. An open
+    // older connection blocks it forever, and that tab showed "0 songs" (Deepak 2026-12-12). The old tab steps aside:
+    // close, and reload so it runs the new code too. Workers just close.
+    blocking(_current, _blocked, event) {
+      (event.target as IDBDatabase).close();
+      if (typeof window !== 'undefined') window.location.reload();
+    },
+    // This tab is the one waiting: say why instead of showing an empty library.
+    blocked() {
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('jukebox:db-blocked'));
+    },
   });
 }
 
