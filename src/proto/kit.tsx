@@ -248,7 +248,7 @@ export function Transport({ size = 44, extras = true, minimal = false, className
   return (
     <div className={`flex items-center gap-1.5 ${className ?? ''}`}>
       {extras && (
-        <button type="button" aria-label="Shuffle" aria-pressed={q.shuffle} onClick={() => player.shuffle(!q.shuffle)} className={`px-ibtn ${q.shuffle ? 'is-on' : ''}`}>
+        <button type="button" aria-label="Shuffle" aria-pressed={q.shuffle} onClick={() => player.shuffle(!q.shuffle)} className={`px-ibtn px-toggle ${q.shuffle ? 'is-on' : ''}`}>
           <I.shuffle size={18} />
         </button>
       )}
@@ -277,7 +277,7 @@ export function RepeatButton() {
         : 'Repeat all is on'
       : 'Repeat is off';
   return (
-    <button type="button" aria-label={label} title={label} aria-pressed={q.repeat !== 'off'} onClick={() => player.repeat(q.repeat === 'off' ? 'all' : q.repeat === 'all' ? 'one' : 'off')} className={`px-ibtn relative ${q.repeat !== 'off' ? 'is-on' : ''} ${one ? 'is-one' : ''}`}>
+    <button type="button" aria-label={label} title={label} aria-pressed={q.repeat !== 'off'} onClick={() => player.repeat(q.repeat === 'off' ? 'all' : q.repeat === 'all' ? 'one' : 'off')} className={`px-ibtn px-toggle relative ${q.repeat !== 'off' ? 'is-on' : ''} ${one ? 'is-one' : ''}`}>
       <I.repeat size={18} />
       {one && <span className="px-rep1" aria-hidden>1</span>}
     </button>

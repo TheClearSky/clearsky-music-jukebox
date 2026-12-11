@@ -202,3 +202,12 @@ input[type='search']::-webkit-search-cancel-button { -webkit-appearance: none; w
 .px-alink { display: inline; color: inherit; text-align: left; }
 @media (hover: hover) { .px-alink:hover { color: #f4e2a6; text-decoration: underline; text-underline-offset: 3px; } }
 .px-alink:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; border-radius: 2px; }
+
+/* Shuffle / Repeat on vs off must read at a glance on ANY cover colour (Deepak 2026-12-12, shufflebug.png: "cant tell
+   loop is clicked"). Not hue alone: off is dimmed; on is full colour + a soft pill behind + a dot under the icon. */
+.px-toggle { position: relative; transition: opacity .15s, background-color .15s, color .15s; }
+.px-toggle:not(.is-on) { opacity: .5; }
+@media (hover: hover) { .px-toggle:not(.is-on):hover { opacity: .85; } }
+.px-toggle.is-on { color: #f4e2a6; background: rgb(217 169 60 / .16); box-shadow: inset 0 0 0 1px rgb(217 169 60 / .45); }
+.px-toggle.is-on::after { content: ''; position: absolute; left: 50%; bottom: 2px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: currentColor; }
+.pb .px-toggle.is-on { color: var(--cv-accent); background: color-mix(in srgb, var(--cv-accent) 18%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cv-accent) 55%, transparent); }
