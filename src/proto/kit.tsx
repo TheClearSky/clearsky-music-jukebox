@@ -11,6 +11,7 @@ import { collections, useCollections } from '@/collections/collections';
 import { AddToPlaylistDialog } from '@/collections/CollectionsViews';
 import { formatDuration } from '@/lib/format';
 import type { Track } from '@/library/model';
+import type { StageVariant } from '@/stage/variants';
 import { searchTracks, trackId } from '@/library/search';
 import { library, useLibrary } from '@/library/store';
 import { Cover } from '@/library/ui/Cover';
@@ -125,10 +126,12 @@ export const addToQueue = (t: Track) => player.addUpNext([trackId(t)], false);
  */
 let running: Promise<unknown> | null = null;
 export function go(update: () => void) {
-  const d = document as Document & { startViewTransition?: (cb: () => void) => { finished: Promise<unknown>; skipTransition: () => void } };
+  const d = document as Document & { startViewTransition?: (cb: () => void) => { finished: Promise<unknown>; ready: Promise<unknown>; skipTransition: () => void } };
   // One transition at a time: a second tap during one applies at once (never queues behind a stalled one).
   if (!d.startViewTransition || reducedMotion() || running || document.visibilityState !== 'visible') return update();
   const vt = d.startViewTransition(() => flushSync(update));
+  // A skipped transition rejects `ready` ("Transition was skipped"); that is expected, not an error.
+  vt.ready.catch(() => {});
   // A transition that has not finished in 1.2 s (a busy main thread, a throttled tab) is skipped to its end state.
   const guard = window.setTimeout(() => vt.skipTransition(), 1200);
   running = vt.finished.catch(() => {}).finally(() => {
@@ -750,6 +753,18 @@ export function PrefsPanel() {
             <li key={f.id} className="flex items-center justify-between gap-2 text-sm">
               <span className="truncate text-paper">{f.name}</span>
               <span className="shrink-0 text-xs text-lilac">{f.trackCount} songs · {f.access === 'granted' ? 'linked' : f.access === 'prompt' ? 'needs a tap' : f.access === 'session' ? 'this visit' : 'closed'}</span>
+              {/* Re-read the folder: new songs, removed ones, and better artist/title parsing after an app update.
+                  Likes, playlists and stats stay (a known file keeps its identity). */}
+              {(f.access === 'granted' || f.access === 'prompt' || f.access === 'session') && (
+                <button
+                  type="button"
+                  disabled={!!lib.scan}
+                  onClick={() => void (async () => ((f.access !== 'prompt' || (await library.reconnect(f.id))) ? library.rescan(f.id) : undefined))()}
+                  className="px-pill shrink-0 !px-3 !py-1 text-xs"
+                >
+                  {lib.scan?.folderId === f.id ? `Scanning ${lib.scan.progress.done}/${lib.scan.progress.found || '…'}` : 'Rescan'}
+                </button>
+              )}
             </li>
           ))}
         </ul>
@@ -763,7 +778,7 @@ export function PrefsPanel() {
 /* ---------------- stage ---------------- */
 
 /** The chosen 3D stage, or the big framed cover when the stage is off. */
-export function Stage({ paused, className }: { paused?: boolean; className?: string }) {
+export function Stage({ paused, className, variant }: { paused?: boolean; className?: string; variant?: StageVariant }) {
   const { stage, quality } = usePrefs();
   const t = useTrack();
   const load = useCallback(() => LOADERS[stage === 'off' ? 'turntable' : stage](), [stage]);
@@ -781,7 +796,7 @@ export function Stage({ paused, className }: { paused?: boolean; className?: str
     );
   return (
     <div className={`bg-[radial-gradient(ellipse_at_50%_35%,#1a1450,#00001c_60%,#000)] ${className ?? ''}`}>
-      <StageHost key={`${stage}-${quality}`} load={load} paused={paused} />
+      <StageHost key={`${stage}-${quality}-${variant ?? ''}`} load={load} paused={paused} variant={variant} />
     </div>
   );
 }
@@ -825,7 +840,7 @@ export function FlowSongs({ tracks, source, onArtist }: { tracks: readonly Track
 
 /* ---------------- now playing (full screen over the app) ---------------- */
 
-export function NowPlayingOverlay({ onClose, onQueue, onArtist }: { onClose: () => void; onQueue?: () => void; onArtist?: (name: string) => void }) {
+export function NowPlayingOverlay({ onClose, onQueue, onArtist, stageVariant }: { onClose: () => void; onQueue?: () => void; onArtist?: (name: string) => void; stageVariant?: StageVariant }) {
   const t = useTrack();
   const pal = useNowPalette();
   useLayoutEffect(() => {
@@ -839,7 +854,7 @@ export function NowPlayingOverlay({ onClose, onQueue, onArtist }: { onClose: () 
   }, [onClose]);
   return (
     <div className="px-np" role="dialog" aria-label="Now playing" style={{ ...paletteVars(pal), ['--px-seek-fill' as string]: 'var(--cv-accent)' }}>
-      <Stage className="absolute inset-0" />
+      <Stage className="absolute inset-0" variant={stageVariant} />
       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black via-black/85 to-transparent" />
       <div className="absolute inset-x-0 top-0 flex items-center justify-between p-3">
         <button type="button" aria-label="Close now playing" onClick={onClose} className="px-ibtn bg-black/50">

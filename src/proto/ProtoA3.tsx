@@ -4,6 +4,7 @@ import { player, useQueue } from '@/player/player';
 import { isSameList, type ListOrigin } from '@/player/queue';
 import { PlayerBar, QueueCard } from './bar';
 import { SoundCard, SoundPanel, type SoundVariant } from './SoundPanel';
+import type { StageVariant } from '@/stage/variants';
 import { ArtistBar } from './filters/ArtistBar';
 import { FilterPalette, FilterSheet, PaletteButton, SentenceLine, TokenSearch } from './filters/FilterModes';
 import { ActiveChips, FacetList, KindIcon, Popover, SuggestRows, useFilterModel, useSuggestKeys } from './filters/FilterUi';
@@ -42,7 +43,8 @@ const TABS: { id: Tab; label: string }[] = [
  * inside the title card. Both edit the same filters, so tokens, sentence and artist bar stay in sync both ways.
  * 'paper' = each phrase opens a paper menu right under it; 'shelf' = the phrase's options open as a shelf in the card.
  */
-export function ProtoA3({ mode, sentence, soundVariant = 'classic', startSound = false }: { mode: FilterMode; sentence?: 'paper' | 'shelf'; soundVariant?: SoundVariant; startSound?: boolean }) {
+/** `square` + `stageVariant`: the real app (R4) passes the picked square cards and the R3u2-b stage; prototypes keep their old look. */
+export function ProtoA3({ mode, sentence, soundVariant = 'classic', startSound = false, square = false, stageVariant }: { mode: FilterMode; sentence?: 'paper' | 'shelf'; soundVariant?: SoundVariant; startSound?: boolean; square?: boolean; stageVariant?: StageVariant }) {
   useBoot();
   const { lib, songs, artists, hours } = useData();
   const [tab, setTab] = useState<Tab>('songs');
@@ -167,7 +169,7 @@ export function ProtoA3({ mode, sentence, soundVariant = 'classic', startSound =
   const kinds: FacetKind[] = ['duration', 'vibe', 'playlist', ...(m.hasGenres ? (['genre'] as const) : [])];
 
   return (
-    <div className={`px-root sa ax ax-hybrid fx fxm-${mode} ${sentence ? `fxs-${sentence}` : ''}`} {...motion}>
+    <div className={`px-root sa ax ax-hybrid fx fxm-${mode} ${sentence ? `fxs-${sentence}` : ''} ${square ? 'pb-square' : ''}`} {...motion}>
       <div className="sa-shell">
         <header className="va-titlecard ax-card">
           {back}
@@ -358,7 +360,7 @@ export function ProtoA3({ mode, sentence, soundVariant = 'classic', startSound =
       )}
       {queue && <QueueCard onClose={() => setQueue(false)} onArtist={openArtist} />}
       {snd && <SoundCard variant={soundVariant} onClose={() => setSnd(false)} />}
-      {np && <NowPlayingOverlay onClose={() => go(() => setNp(false))} onQueue={() => go(() => (setNp(false), setQueueRaw(true)))} onArtist={openArtist} />}
+      {np && <NowPlayingOverlay onClose={() => go(() => setNp(false))} onQueue={() => go(() => (setNp(false), setQueueRaw(true)))} onArtist={openArtist} stageVariant={stageVariant} />}
       <Toaster />
       <AddHost />
     </div>
