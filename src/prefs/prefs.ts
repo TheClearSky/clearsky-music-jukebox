@@ -1,0 +1,56 @@
+import { useSyncExternalStore } from 'react';
+import { z } from 'zod';
+
+/**
+ * User preferences (M3 R3). Stored in this browser only. Defaults follow DECISIONS-2026-12-10:
+ * Q3 LRCLIB and the lyrics model are OFF; Q4 CLAP audio/text OFF, signal maths ON, and no model downloads unless
+ * its toggle is on; Q4b the chat is OFF, and when on it asks before changing the current song or the live queue.
+ */
+export const STAGES = ['orrery', 'constellation', 'turntable', 'off'] as const;
+export type StagePref = (typeof STAGES)[number];
+
+export const PrefsSchema = z.object({
+  stage: z.enum(STAGES).default('turntable'),
+  motion: z.enum(['system', 'full', 'reduced']).default('system'),
+  quality: z.enum(['auto', 'low', 'medium', 'high']).default('auto'),
+  lyricsOnline: z.boolean().default(false),
+  lyricsModel: z.boolean().default(false),
+  signalMaths: z.boolean().default(true),
+  clapAudio: z.boolean().default(false),
+  clapText: z.boolean().default(false),
+  chat: z.boolean().default(false),
+  chatApproval: z.enum(['ask', 'always']).default('ask'),
+});
+export type Prefs = z.infer<typeof PrefsSchema>;
+
+const KEY = 'clearsky-music-jukebox-prefs-v1';
+function read(): Prefs {
+  try {
+    return PrefsSchema.parse(JSON.parse(localStorage.getItem(KEY) ?? '{}'));
+  } catch {
+    return PrefsSchema.parse({});
+  }
+}
+
+let state: Prefs = typeof localStorage === 'undefined' ? PrefsSchema.parse({}) : read();
+const listeners = new Set<() => void>();
+export const prefs = {
+  get: () => state,
+  subscribe(l: () => void) {
+    listeners.add(l);
+    return () => listeners.delete(l);
+  },
+  set(patch: Partial<Prefs>) {
+    state = { ...state, ...patch };
+    localStorage.setItem(KEY, JSON.stringify(state));
+    for (const l of listeners) l();
+  },
+};
+export const usePrefs = () => useSyncExternalStore(prefs.subscribe, prefs.get);
+
+/** True when animations should jump to their end state. */
+export function reducedMotion(p: Prefs = state): boolean {
+  if (p.motion === 'reduced') return true;
+  if (p.motion === 'full') return false;
+  return typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+}

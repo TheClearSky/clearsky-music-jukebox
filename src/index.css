@@ -1,0 +1,112 @@
+/* Tailwind entry for clearsky-music-jukebox. Same arrangement as Nodestra and watch-together:
+ * Tailwind v4 through `@tailwindcss/vite`, no config file, tokens in `@theme`, class scanning scoped
+ * to `src/`.
+ *
+ * The palette re-implements the ClearSky "Midnight Academy" look from its published rules: night
+ * violets, gold for what matters, crystal for what is next, wax red for completion. This file is new
+ * MIT code; no ClearSky (AGPL) CSS is copied (decision Q2 A, 2026-12-10). */
+@import 'tailwindcss' source('.');
+
+@theme static {
+  /* Night (backgrounds, darkest first). */
+  --color-night-950: #00001c;
+  --color-night-900: #0a0826;
+  --color-indigo-800: #1a1450;
+  --color-violet-700: #34235e;
+  --color-violet-500: #6a4fd0;
+  --color-violet-300: #826ab7;
+  --color-lilac: #b399cb;
+  --color-spell: #bec4f9;
+  /* Accents. */
+  --color-crystal: #6fe3ff;
+  --color-gold-100: #f4e2a6;
+  --color-gold-200: #e9d3a8;
+  --color-gold-500: #d9a93c;
+  --color-paper: #f4f1e8;
+  --color-wax: #8e1b1b;
+
+  /* Type (corrected per design-lessons-clearsky.md, 2026-12-10): body/UI text is a clean system sans,
+   * because Deepak ruled Cormorant body text "dated" on the ClearSky site; Cormorant 600 only for display titles,
+   * Cinzel only for small tracked capitals. */
+  --font-ui: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-title: 'Cinzel Variable', 'Cinzel', Georgia, serif;
+  --font-body: 'Cormorant Garamond', Georgia, serif;
+  --font-sc: 'Cormorant SC', 'Cormorant Garamond', Georgia, serif;
+  --font-kicker: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    background: var(--color-night-950);
+    color: var(--color-paper);
+    font-family: var(--font-ui);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Overlay-style scrollbars: thin, a translucent gold thumb, no track. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(217 169 60 / 0.22) transparent;
+  }
+  *:hover {
+    scrollbar-color: rgb(217 169 60 / 0.4) transparent;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background: rgb(217 169 60 / 0.22) padding-box;
+  }
+
+  /* No horizontal scroll anywhere (ClearSky phone rule). */
+  html,
+  body {
+    overflow-x: hidden;
+  }
+}
+
+/* The night grid: faint violet lines behind everything. */
+.night-grid {
+  background-color: var(--color-night-950);
+  background-image:
+    radial-gradient(ellipse at 50% 0%, rgb(52 35 94 / 0.55), transparent 60%),
+    linear-gradient(rgb(130 106 183 / 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(130 106 183 / 0.07) 1px, transparent 1px);
+  background-size:
+    100% 100%,
+    48px 48px,
+    48px 48px;
+}
+
+/* Appear: things never pop in. A short rise and fade until M3 brings the picked appear rule. */
+@keyframes appear-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.appear {
+  animation: appear-rise 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .appear {
+    animation: none;
+  }
+}

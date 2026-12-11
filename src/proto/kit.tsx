@@ -1,0 +1,903 @@
+/**
+ * M3 R3 prototype kit: the working pieces every app-shell prototype shares (data, search, rows, queue, preferences,
+ * transport, stage). The prototypes differ in layout, navigation and skin; the behaviour lives here once.
+ * New MIT code written to the ClearSky rules (design-lessons-clearsky.md); nothing copied.
+ */
+import { paletteVars, useNowPalette } from '@/theme/nowPalette';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal, flushSync } from 'react-dom';
+import { canLinkFolders, pickFolder } from '@theclearsky/easy-folder-management-ui';
+import { collections, useCollections } from '@/collections/collections';
+import { AddToPlaylistDialog } from '@/collections/CollectionsViews';
+import { formatDuration } from '@/lib/format';
+import type { Track } from '@/library/model';
+import { searchTracks, trackId } from '@/library/search';
+import { library, useLibrary } from '@/library/store';
+import { Cover } from '@/library/ui/Cover';
+import { byTitle, groupArtists, type ArtistGroup } from '@/library/ui/groups';
+import { VirtualList } from '@/library/ui/VirtualList';
+import { handlePlayerKey, player, recoverCheckpoint, restoreResume, useCurrentId, usePlayer, usePlayerSel, useQueue, useTrack, type ListOpts } from '@/player/player';
+import { queueView, roundSongs, type ListOrigin, type QueueRow } from '@/player/queue';
+import type { SourceKind } from '@/player/playLog';
+import { prefs, reducedMotion, usePrefs, type Prefs, type StagePref } from '@/prefs/prefs';
+import { LOADERS } from '@/stage/NowPlayingStage';
+import { StageHost } from '@/stage/StageHost';
+import '@/picker/variants.css';
+import './proto.css';
+
+export { Cover, formatDuration, trackId };
+export type { ArtistGroup, Track };
+
+/* ---------------- boot + data ---------------- */
+
+let booted = false;
+/** Load the library, recover a crashed play, restore the paused queue, load likes/playlists; keyboard shortcuts. */
+export function useBoot() {
+  useEffect(() => {
+    if (!booted) {
+      booted = true;
+      void library.load().then(() => recoverCheckpoint()).then(() => restoreResume());
+      void collections().load();
+    }
+    const onKey = (e: KeyboardEvent) => void handlePlayerKey(e);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+}
+
+const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+/** A-Z name: a leading "The " is ignored. Names that start with a quote or symbol (tag leftovers) sort last, as "#". */
+export const azName = (n: string) => n.replace(/^the\s+/i, '');
+export const azKey = (n: string) => (/^[\p{L}\p{N}]/u.test(azName(n)) ? '0' : '1');
+/** The index letter for an artist: A-Z, or # for digits, other scripts and symbols. */
+export function azLetter(n: string): string {
+  const ch = azName(n).charAt(0).toUpperCase();
+  return /[A-Z]/.test(ch) ? ch : '#';
+}
+
+/** Escape runs `fn` while `active` (closes drawers, panels, sheets, palettes). */
+export function useEscape(active: boolean, fn: () => void) {
+  const ref = useRef(fn);
+  ref.current = fn;
+  useEffect(() => {
+    if (!active) return;
+    const k = (e: KeyboardEvent) => e.key === 'Escape' && !e.defaultPrevented && (e.preventDefault(), ref.current());
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, [active]);
+}
+
+export function useData() {
+  const lib = useLibrary();
+  const songs = useMemo(() => [...lib.tracks].sort(byTitle), [lib.tracks]);
+  const artists = useMemo(() => groupArtists(lib.tracks), [lib.tracks]);
+  const artistsAZ = useMemo(() => [...artists].sort((a, b) => azKey(a.artist).localeCompare(azKey(b.artist)) || collator.compare(azName(a.artist), azName(b.artist))), [artists]);
+  const byId = useMemo(() => new Map(lib.tracks.map((t) => [trackId(t), t])), [lib.tracks]);
+  const recent = useMemo(() => [...lib.tracks].sort((a, b) => b.lastModified - a.lastModified), [lib.tracks]);
+  const hours = Math.round(lib.tracks.reduce((s, t) => s + t.durationMs, 0) / 3_600_000);
+  return { lib, songs, artists, artistsAZ, byId, recent, hours };
+}
+
+const fold = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+
+/** Songs (MiniSearch, fuzzy + prefix) and artists (name contains every word) for a query. */
+export function useSearch(query: string) {
+  const { lib, artists, byId } = useData();
+  return useMemo(() => {
+    const q = query.trim();
+    if (!q || !lib.index) return { q, songs: [] as Track[], artists: [] as ArtistGroup[] };
+    const songs = searchTracks(lib.index, q, 300)
+      .map((r) => byId.get(String(r.id)))
+      .filter((t): t is Track => Boolean(t));
+    const words = fold(q).split(/\s+/);
+    const hits = artists.filter((a) => words.every((w) => fold(a.artist).includes(w))).slice(0, 24);
+    return { q, songs, artists: hits };
+  }, [query, lib.index, artists, byId]);
+}
+
+/* ---------------- actions ---------------- */
+
+/** The List's name when a screen gives none (the queue card says "Playing from {label}"). */
+const DEFAULT_LABELS: Partial<Record<SourceKind, string>> = { songs: 'All songs', artist: 'This artist', search: 'Search results', playlist: 'Playlist', liked: 'Liked', folder: 'Folder', album: 'Album' };
+const DEFAULT_ORIGINS: Partial<Record<SourceKind, ListOrigin>> = { songs: 'all', artist: 'artist', search: 'search', playlist: 'playlist', liked: 'playlist' };
+const listOpts = (source: SourceKind, o: ListOpts = {}): ListOpts => ({ label: o.label ?? DEFAULT_LABELS[source] ?? 'This list', origin: o.origin ?? DEFAULT_ORIGINS[source] ?? 'other' });
+
+/** A tap on song `i` of a list. A one-song search tap while music plays is queued next (D4) and says so. */
+export function play(list: readonly Track[], i: number, source: SourceKind, o?: ListOpts) {
+  void player.playList(list.map(trackId), i, source, listOpts(source, o)).then((r) => {
+    if (r === 'queued' && list[i]) toast(`“${list[i].title}” plays next`);
+  });
+}
+/** The Shuffle pill: this list, shuffle on, a random song first. */
+export function shufflePlay(list: readonly Track[], source: SourceKind, o?: ListOpts) {
+  if (list.length) void player.playAll(list.map(trackId), true, source, listOpts(source, o));
+}
+/** The Play pill: this list from the top, shuffle off. */
+export function playInOrder(list: readonly Track[], source: SourceKind, o?: ListOpts) {
+  if (list.length) void player.playAll(list.map(trackId), false, source, listOpts(source, o));
+}
+export const playNext = (t: Track) => player.addUpNext([trackId(t)], true);
+export const addToQueue = (t: Track) => player.addUpNext([trackId(t)], false);
+
+/**
+ * Screen changes go through the View Transitions API when the browser has it (a cross-fade plus any named shared
+ * elements morphing), else they happen at once. Reduced motion: at once.
+ */
+let running: Promise<unknown> | null = null;
+export function go(update: () => void) {
+  const d = document as Document & { startViewTransition?: (cb: () => void) => { finished: Promise<unknown>; skipTransition: () => void } };
+  // One transition at a time: a second tap during one applies at once (never queues behind a stalled one).
+  if (!d.startViewTransition || reducedMotion() || running || document.visibilityState !== 'visible') return update();
+  const vt = d.startViewTransition(() => flushSync(update));
+  // A transition that has not finished in 1.2 s (a busy main thread, a throttled tab) is skipped to its end state.
+  const guard = window.setTimeout(() => vt.skipTransition(), 1200);
+  running = vt.finished.catch(() => {}).finally(() => {
+    window.clearTimeout(guard);
+    running = null;
+  });
+}
+
+/** The now-playing cover morphs from the player bar into the stage. Only one element may carry the name at a time,
+ * so the bar's cover gives it up while the overlay is open (see .px-np-src in proto.css). */
+export function NpCoverSrc({ children }: { children: ReactNode }) {
+  return (
+    <span className="px-np-src" style={{ viewTransitionName: 'px-np-cover' }}>
+      {children}
+    </span>
+  );
+}
+
+/** A toast line ("Added to queue"), shared by every prototype. With an action ("Undo") it stays 5 s. */
+type ToastAction = { label: string; run: () => void };
+type ToastMsg = { text: string; action?: ToastAction; n: number };
+let toastSet: ((s: ToastMsg | null) => void) | null = null;
+let toastN = 0;
+export function toast(s: string, action?: ToastAction) {
+  toastSet?.({ text: s, action, n: ++toastN });
+}
+export function Toaster({ className }: { className?: string }) {
+  const [msg, setMsg] = useState<ToastMsg | null>(null);
+  const timer = useRef(0);
+  const notice = usePlayerSel((s) => s.notice);
+  useEffect(() => {
+    toastSet = (s) => {
+      setMsg(s);
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setMsg(null), s?.action ? 5000 : 1800);
+    };
+    return () => void (toastSet = null);
+  }, []);
+  // Player notes ("Pain couldn't be found, skipped") come through the same line.
+  useEffect(() => {
+    if (notice) toast(notice.text);
+  }, [notice]);
+  if (!msg) return null;
+  return (
+    <div role="status" aria-live="polite" className={`px-toast ${msg.action ? 'has-act' : ''} ${className ?? ''}`} key={msg.n}>
+      {msg.text}
+      {msg.action && (
+        <button type="button" className="px-toast-act" onClick={() => (msg.action!.run(), setMsg(null))}>
+          {msg.action.label}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/* ---------------- icons (24 px grid, currentColor) ---------------- */
+
+const svg = (d: ReactNode, fill = false) =>
+  function Icon({ size = 20, className }: { size?: number; className?: string }) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden className={className} fill={fill ? 'currentColor' : 'none'} stroke={fill ? 'none' : 'currentColor'} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
+        {d}
+      </svg>
+    );
+  };
+export const I = {
+  play: svg(<path d="M7 4.5v15l13-7.5z" />, true),
+  sliders: svg(<path d="M6 4v6M6 14v6M12 4v2M12 10v10M18 4v10M18 18v2M3.5 12h5M9.5 8h5M15.5 16h5" />),
+  pause: svg(<path d="M6.5 4.5h4v15h-4zM13.5 4.5h4v15h-4z" />, true),
+  next: svg(<path d="M5 5l10 7-10 7zM17 5h2.4v14H17z" />, true),
+  prev: svg(<path d="M19 5L9 12l10 7zM4.6 5H7v14H4.6z" />, true),
+  shuffle: svg(<path d="M3 7h3.5c2 0 3.3 1 4.4 2.6l2.2 3.3c1.1 1.6 2.4 2.6 4.4 2.6H21M3 16.5h3.5c1.6 0 2.7-.6 3.6-1.6M14 9.1c.9-1 2-1.6 3.5-1.6H21M18.5 5L21 7.5 18.5 10M18.5 13.5L21 16l-2.5 2.5" />),
+  repeat: svg(<path d="M4 11V9.5A3.5 3.5 0 0 1 7.5 6H19M16.5 3.5L19 6l-2.5 2.5M20 13v1.5a3.5 3.5 0 0 1-3.5 3.5H5M7.5 20.5L5 18l2.5-2.5" />),
+  queue: svg(<path d="M4 6h12M4 11h12M4 16h7M15.5 15v5.5l4.5-2.75z" />),
+  search: svg(<path d="M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.3 15.3L20 20" />),
+  gear: svg(<path d="M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19.4 13.5l1.6 1.2-1.8 3.1-1.9-.7a7 7 0 0 1-2 1.2L15 20.3h-3.6l-.3-2a7 7 0 0 1-2-1.2l-1.9.7-1.8-3.1 1.6-1.2a7 7 0 0 1 0-2.4L5.4 9.9l1.8-3.1 1.9.7a7 7 0 0 1 2-1.2l.3-2h3.6l.3 2a7 7 0 0 1 2 1.2l1.9-.7 1.8 3.1-1.6 1.2a7 7 0 0 1 0 2.4z" />),
+  close: svg(<path d="M6 6l12 12M18 6L6 18" />),
+  back: svg(<path d="M15 5l-7 7 7 7" />),
+  more: svg(<path d="M4 12a2 2 0 1 0 4 0 2 2 0 0 0-4 0zM10 12a2 2 0 1 0 4 0 2 2 0 0 0-4 0zM16 12a2 2 0 1 0 4 0 2 2 0 0 0-4 0z" />, true),
+  heart: svg(<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" />),
+  heartOn: svg(<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" />, true),
+  up: svg(<path d="M12 19V5M6 11l6-6 6 6" />),
+  home: svg(<path d="M4 11l8-7 8 7M6 9.5V20h12V9.5" />),
+  stage: svg(<path d="M12 3l1.8 5.4L19 10l-5.2 1.6L12 17l-1.8-5.4L5 10l5.2-1.6zM18.5 16l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z" />),
+  songs: svg(<path d="M9 18.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM9 18.5V5l11-2v13M20 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z" />),
+  artists: svg(<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20.5c1-3.6 4-5.5 7.5-5.5s6.5 1.9 7.5 5.5" />),
+  chevronDown: svg(<path d="M6 9l6 6 6-6" />),
+};
+
+/* ---------------- transport ---------------- */
+
+export function PlayButton({ size = 44, className }: { size?: number; className?: string }) {
+  const playing = usePlayerSel((s) => s.playing);
+  const has = usePlayerSel((s) => s.track !== null);
+  return (
+    <button type="button" aria-label={playing ? 'Pause' : 'Play'} disabled={!has} onClick={() => void player.toggle()} className={`px-play ${className ?? ''}`} style={{ width: size, height: size }}>
+      {playing ? <I.pause size={size * 0.42} /> : <I.play size={size * 0.42} className="translate-x-[1px]" />}
+    </button>
+  );
+}
+
+/** `extras`: shuffle + repeat. `minimal`: play + next only (phone bars that also hold a title). */
+export function Transport({ size = 44, extras = true, minimal = false, className }: { size?: number; extras?: boolean; minimal?: boolean; className?: string }) {
+  const q = useQueue();
+  if (minimal)
+    return (
+      <div className={`flex items-center gap-1 ${className ?? ''}`}>
+        <PlayButton size={size} />
+        <button type="button" aria-label="Next" onClick={() => void player.next()} className="px-ibtn">
+          <I.next size={20} />
+        </button>
+      </div>
+    );
+  return (
+    <div className={`flex items-center gap-1.5 ${className ?? ''}`}>
+      {extras && (
+        <button type="button" aria-label="Shuffle" aria-pressed={q.shuffle} onClick={() => player.shuffle(!q.shuffle)} className={`px-ibtn ${q.shuffle ? 'is-on' : ''}`}>
+          <I.shuffle size={18} />
+        </button>
+      )}
+      <button type="button" aria-label="Previous" onClick={() => void player.prev()} className="px-ibtn">
+        <I.prev size={20} />
+      </button>
+      <PlayButton size={size} />
+      <button type="button" aria-label="Next" onClick={() => void player.next()} className="px-ibtn">
+        <I.next size={20} />
+      </button>
+      {extras && <RepeatButton />}
+    </div>
+  );
+}
+
+/** Repeat cycles off -> all -> one. Repeat one stays on after Next/Previous (D2-A), so it shows loudly: a badge and
+ * a label that says the next song will loop too. A 1-song List on Repeat all reads "Repeat (1 song)". */
+export function RepeatButton() {
+  const q = useQueue();
+  const one = q.repeat === 'one';
+  const label = one
+    ? 'Repeat one is on: every song loops until you turn it off'
+    : q.repeat === 'all'
+      ? roundSongs(q).length === 1
+        ? 'Repeat (1 song)'
+        : 'Repeat all is on'
+      : 'Repeat is off';
+  return (
+    <button type="button" aria-label={label} title={label} aria-pressed={q.repeat !== 'off'} onClick={() => player.repeat(q.repeat === 'off' ? 'all' : q.repeat === 'all' ? 'one' : 'off')} className={`px-ibtn relative ${q.repeat !== 'off' ? 'is-on' : ''} ${one ? 'is-one' : ''}`}>
+      <I.repeat size={18} />
+      {one && <span className="px-rep1" aria-hidden>1</span>}
+    </button>
+  );
+}
+
+/** Seek bar: a gold fill on a night groove; the thumb appears on hover/focus. */
+export function Seek({ times = true, className }: { times?: boolean; className?: string }) {
+  const p = usePlayer();
+  // Before the file loads (a restored, paused song) the element has no duration yet: use the tags'.
+  const dur = p.duration || (p.track ? p.track.durationMs / 1000 : 0);
+  const pct = dur ? (100 * Math.min(p.position, dur)) / dur : 0;
+  return (
+    <div className={`flex items-center gap-2 text-[11px] tabular-nums text-lilac ${className ?? ''}`}>
+      {times && <span className="w-9 text-right">{formatDuration(p.position * 1000)}</span>}
+      <input type="range" aria-label="Seek" min={0} max={dur} step={0.5} value={Math.min(p.position, dur)} onChange={(e) => player.seek(Number(e.target.value))} className="px-seek flex-1" style={{ ['--pct' as string]: `${pct}%` }} />
+      {times && <span className="w-9">{formatDuration(dur * 1000)}</span>}
+    </div>
+  );
+}
+
+export function Volume({ className }: { className?: string }) {
+  const volume = usePlayerSel((s) => s.volume);
+  return <input type="range" aria-label="Volume" min={0} max={1} step={0.01} value={volume} onChange={(e) => player.setVolume(Number(e.target.value))} className={`px-seek w-24 ${className ?? ''}`} style={{ ['--pct' as string]: `${volume * 100}%` }} />;
+}
+
+export function LikeToggle({ t, size = 18 }: { t: Track; size?: number }) {
+  const { likes } = useCollections();
+  const liked = likes.has(t.trackKey);
+  return (
+    <button type="button" aria-label={liked ? `Unlike ${t.title}` : `Like ${t.title}`} aria-pressed={liked} onClick={(e) => (e.stopPropagation(), void collections().toggleLike(t.trackKey))} className={`px-ibtn ${liked ? 'is-gold' : ''}`}>
+      {liked ? <I.heartOn size={size} /> : <I.heart size={size} />}
+    </button>
+  );
+}
+
+/* ---------------- song rows + menus ---------------- */
+
+/** One shared "Add to playlist" dialog host. */
+let openAdd: ((t: Track) => void) | null = null;
+export function AddHost() {
+  const [t, setT] = useState<Track | null>(null);
+  useEffect(() => {
+    openAdd = setT;
+    return () => void (openAdd = null);
+  }, []);
+  return t ? <AddToPlaylistDialog track={t} onClose={() => setT(null)} /> : null;
+}
+
+/**
+ * The ⋯ menu. It renders into the prototype root (a portal), positioned from the button, so a row's clipping
+ * (virtual lists, content-visibility tiles) never cuts it off. Coordinates are divided by the root's scale, so it
+ * also lands right inside the picker's scaled device frame.
+ */
+export function SongMenu({ t, onArtist }: { t: Track; onArtist?: (name: string) => void }) {
+  const [open, setOpen] = useState<null | { root: HTMLElement; x: number; y: number; up: boolean }>(null);
+  const { likes } = useCollections();
+  const btn = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: Event) => {
+      const n = e.target as Node;
+      if (!menu.current?.contains(n) && !btn.current?.contains(n)) setOpen(null);
+    };
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), setOpen(null), btn.current?.focus());
+    const scroll = (e: Event) => !menu.current?.contains(e.target as Node) && setOpen(null);
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', esc);
+    window.addEventListener('scroll', scroll, true);
+    menu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', esc);
+      window.removeEventListener('scroll', scroll, true);
+    };
+  }, [open]);
+  const toggle = () => {
+    if (open) return setOpen(null);
+    const b = btn.current;
+    const root = b?.closest<HTMLElement>('.px-root');
+    if (!b || !root) return;
+    const rr = root.getBoundingClientRect();
+    const br = b.getBoundingClientRect();
+    const k = rr.width / root.offsetWidth || 1;
+    const y = (br.bottom - rr.top) / k;
+    const up = y + 230 > root.offsetHeight;
+    setOpen({ root, x: (rr.right - br.right) / k, y: up ? (rr.bottom - br.top) / k : y, up });
+  };
+  const item = (label: string, fn: () => void) => (
+    <button type="button" role="menuitem" onClick={(e) => (e.stopPropagation(), setOpen(null), fn())} className="px-menu-item">
+      {label}
+    </button>
+  );
+  return (
+    <div className="relative" onClick={(e) => e.stopPropagation()}>
+      <button ref={btn} type="button" aria-label={`More for ${t.title}`} aria-haspopup="menu" aria-expanded={!!open} onClick={toggle} className="px-ibtn">
+        <I.more size={20} />
+      </button>
+      {open &&
+        createPortal(
+        <div ref={menu} role="menu" aria-label={`Actions for ${t.title}`} className={`px-menu ${open.up ? 'is-up' : ''}`} style={open.up ? { right: open.x, bottom: open.y + 4 } : { right: open.x, top: open.y + 4 }} onClick={(e) => e.stopPropagation()}>
+          {item('Play next', () => (playNext(t), toast(`“${t.title}” plays next`)))}
+          {item('Add to queue', () => (addToQueue(t), toast(`Added “${t.title}” to the queue`)))}
+          {item('Add to playlist…', () => openAdd?.(t))}
+          {item(likes.has(t.trackKey) ? 'Unlike' : 'Like', () => void collections().toggleLike(t.trackKey))}
+          {onArtist && [t.artist, ...t.featuring].map((a) => <Fragment key={a}>{item(`Go to ${a}`, () => onArtist(a))}</Fragment>)}
+        </div>,
+          open.root,
+        )}
+    </div>
+  );
+}
+
+/** The dense row (the "Today" pick): number, cover, title/artist, like, more, time. 56 px. */
+export function SongRow({ t, index, onPlay, onArtist, showIndex = true }: { t: Track; index: number; onPlay: () => void; onArtist?: (name: string) => void; showIndex?: boolean }) {
+  const isCur = useCurrentId() === trackId(t);
+  return (
+    <div role="button" tabIndex={0} onClick={onPlay} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onPlay())} className={`px-row ${isCur ? 'is-current' : ''}`}>
+      {showIndex && <span className="px-row-n">{isCur ? <span className="px-eq" aria-label="Playing"><i /><i /><i /></span> : index + 1}</span>}
+      <Cover coverId={t.coverId} size={40} label={t.title} />
+      <div className="min-w-0 flex-1">
+        <p className="px-row-t">{t.title}</p>
+        <p className="px-row-a">
+          {t.artist}
+          {t.featuring.length > 0 && <span className="opacity-75"> · feat. {t.featuring.join(', ')}</span>}
+        </p>
+      </div>
+      <span className="px-row-hide"><LikeToggle t={t} /></span>
+      <SongMenu t={t} onArtist={onArtist} />
+      <span className="px-row-d">{formatDuration(t.durationMs)}</span>
+    </div>
+  );
+}
+
+export function SongList({ tracks, source, onArtist, className, empty = 'No songs.', label, origin }: { tracks: readonly Track[]; source: SourceKind; onArtist?: (name: string) => void; className?: string; empty?: string; label?: string; origin?: ListOrigin }) {
+  if (tracks.length === 0) return <p className="p-6 text-sm text-lilac">{empty}</p>;
+  return <VirtualList items={tracks} rowHeight={56} className={className ?? 'h-full'} render={(t, i) => <SongRow t={t} index={i} onPlay={() => play(tracks, i, source, { label, origin })} onArtist={onArtist} />} />;
+}
+
+/** "Play" + "Shuffle" pills for a list header ("Play these N" while the music plays a different List: H3). */
+export function PlayAll({ tracks, source, className, label, origin, these }: { tracks: readonly Track[]; source: SourceKind; className?: string; label?: string; origin?: ListOrigin; these?: boolean }) {
+  const n = tracks.length;
+  const o = { label, origin };
+  return (
+    <div className={`flex gap-2 ${className ?? ''}`}>
+      <button type="button" disabled={!n} onClick={() => playInOrder(tracks, source, o)} className="px-pill is-gold">
+        <I.play size={14} /> {these ? `Play these ${n}` : 'Play'}
+      </button>
+      <button type="button" disabled={!n} onClick={() => shufflePlay(tracks, source, o)} className="px-pill">
+        <I.shuffle size={14} /> {these ? `Shuffle these ${n}` : 'Shuffle'}
+      </button>
+    </div>
+  );
+}
+
+/**
+ * Every artist of a song as its own link: "Justice, Tame Impala, SZA". Deepak 2026-12-12: "on stage clicking multi
+ * artists selects first artist". Each name opens its own artist page.
+ */
+export function ArtistLinks({ t, onArtist, className = '' }: { t: Track; onArtist?: (name: string) => void; className?: string }) {
+  const names = [t.artist, ...t.featuring];
+  return (
+    <span className={className}>
+      {names.map((a, i) => (
+        <Fragment key={a}>
+          {i > 0 && ', '}
+          {onArtist ? (
+            <button type="button" onClick={() => onArtist(a)} className="px-alink" aria-label={`Go to ${a}`}>
+              {a}
+            </button>
+          ) : (
+            a
+          )}
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
+/* ---------------- queue ---------------- */
+
+/**
+ * The queue card (council spec H6, with Deepak's D1-D5): where the music comes from, the mode line, the Repeat one
+ * line, "Added by you", "Next from {List}", what happens at the end (the list ends, or round N with its songs), and
+ * the removed footer. The card shows exactly what will play, in that order.
+ */
+const LEFT_CAP = 200;
+const PREVIEW_CAP = 20;
+
+export function QueuePanel({ onArtist, compact }: { onArtist?: (name: string) => void; compact?: boolean }) {
+  const q = useQueue();
+  const t = useTrack();
+  const { byId } = useData();
+  const v = useMemo(() => queueView(q), [q]);
+  const title = (id: string | null) => (id && byId.get(id)?.title) || 'This song';
+  const repeatWord = v.repeat === 'one' ? 'Repeat one' : v.repeat === 'all' ? 'Repeat all' : 'Repeat off';
+  const jump = (k: number) =>
+    void player.jumpTo(k).then((skipped) => {
+      if (skipped.length) toast(`Skipped ${skipped.length}`, { label: 'Undo', run: () => player.unskip(skipped) });
+    });
+  const remove = (r: QueueRow, k: number) => {
+    if (r.kind === 'left') {
+      player.removeUpcoming(k);
+      toast(`Removed “${title(r.id)}”`, { label: 'Undo', run: () => player.bringBack([r.id]) });
+    } else if (r.kind === 'added') {
+      const before = q.upNext;
+      player.removeUpcoming(k);
+      toast(`Removed “${title(r.id)}”`, { label: 'Undo', run: () => player.restoreUpNext(before) });
+    } else player.removeUpcoming(k);
+  };
+  const clear = () => {
+    const ids = player.clearUpNext();
+    if (ids.length) toast(`Cleared ${ids.length}`, { label: 'Undo', run: () => player.restoreUpNext(ids) });
+  };
+  const row = (r: QueueRow, k: number) => {
+    const s = byId.get(r.id);
+    if (!s) return null;
+    return (
+      <li key={`${r.kind}-${r.id}-${r.i}`} className={`px-q-row ${r.dup ? 'is-dim' : ''}`} style={{ ['--i' as string]: Math.min(k, 12) }}>
+        <button type="button" onClick={() => jump(k)} className="flex min-w-0 flex-1 items-center gap-3 text-left" aria-label={`Play ${s.title} now`}>
+          <Cover coverId={s.coverId} size={36} label={s.title} />
+          <span className="min-w-0">
+            <span className="block truncate text-sm text-paper">{s.title}</span>
+            <span className="block truncate text-xs text-lilac">
+              {r.dup && <span className="px-qtag">also added by you ·</span>}
+              {s.artist}
+            </span>
+          </span>
+        </button>
+        {k > 0 && r.kind !== 'forward' && (
+          <button type="button" aria-label={`Play ${s.title} next`} onClick={() => player.promoteUpcoming(k)} className="px-ibtn px-q-act">
+            <I.up size={16} />
+          </button>
+        )}
+        <button type="button" aria-label={`Remove ${s.title} from the queue`} onClick={() => remove(r, k)} className="px-ibtn px-q-act">
+          <I.close size={16} />
+        </button>
+      </li>
+    );
+  };
+
+  if (!v.current && !v.added.length) return <p className="px-4 py-3 text-sm text-lilac">Play a song and its list shows here.</p>;
+  const nF = v.forward.length;
+  const nA = v.added.length;
+  const end = v.end;
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {t && !compact && (
+        <div className="px-q-now">
+          <Cover coverId={t.coverId} size={56} label={t.title} className="ring-1 ring-gold-500/50" />
+          <div className="min-w-0 flex-1">
+            <p className="px-cap px-now">Now playing</p>
+            <p className="truncate text-[15px] text-paper">{t.title}</p>
+            <ArtistLinks t={t} onArtist={onArtist} className="block truncate text-left text-xs text-lilac" />
+          </div>
+          <LikeToggle t={t} />
+        </div>
+      )}
+      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
+        <div className="px-qhead">
+          <p className="px-qfrom">
+            Playing from <b>{v.label}</b>
+          </p>
+          <p className="px-qmeta">
+            {v.shuffle ? 'Shuffled' : 'In order'} · {v.left.length} left of {v.listSize} · {repeatWord}
+          </p>
+          {v.repeat === 'one' && v.current && (
+            <p className="px-qone">
+              Repeat one is on: <b>{title(v.current)}</b> loops
+            </p>
+          )}
+        </div>
+        {v.ended && (
+          <p className="px-qend is-stop">
+            End of {v.label} · Press play to start again
+          </p>
+        )}
+        <p className="px-qsec">
+          <span className="px-cap text-lilac">{v.upNextCount ? `Up next · ${v.upNextCount}` : end.kind === 'round' || end.kind === 'loop1' ? 'Up next · new round next' : 'Up next'}</span>
+        </p>
+        {nF > 0 && (
+          <>
+            <p className="px-qsec">
+              <span className="px-qsub">Back where you were · {nF}</span>
+            </p>
+            <ol>{v.forward.map((r, i) => row(r, i))}</ol>
+          </>
+        )}
+        {nA > 0 && (
+          <>
+            <p className="px-qsec">
+              <span className="px-qsub">Added by you · {nA}</span>
+              <button type="button" onClick={clear} className="px-qlink">
+                Clear
+              </button>
+            </p>
+            <ol>{v.added.map((r, i) => row(r, nF + i))}</ol>
+          </>
+        )}
+        {v.left.length > 0 && (
+          <>
+            <p className="px-qsec">
+              <span className="px-qsub">
+                Next from {v.label} · {v.left.length}
+              </span>
+            </p>
+            <ol>{v.left.slice(0, LEFT_CAP).map((r, i) => row(r, nF + nA + i))}</ol>
+            {v.left.length > LEFT_CAP && <p className="px-qend">+{v.left.length - LEFT_CAP} more</p>}
+          </>
+        )}
+        {!v.ended && v.current && (
+          <>
+            <p className="px-qend">
+              {end.kind === 'stops'
+                ? 'Then the list ends'
+                : end.kind === 'one'
+                  ? `Then ${title(v.current)} again`
+                  : end.kind === 'loop1'
+                    ? `Then ${title(roundSongs(q)[0] ?? null)} again (only 1 song)`
+                    : `Then round ${end.round}: ${v.label} again${end.shuffled ? ', shuffled' : ' from the top'}`}
+            </p>
+            {end.kind === 'round' && (
+              <ol aria-label={`Round ${end.round}`}>
+                {end.ids.slice(0, PREVIEW_CAP).map((id, i) => {
+                  const s = byId.get(id);
+                  if (!s) return null;
+                  return (
+                    <li key={`next-${id}`} className="px-q-row is-dim">
+                      <span className="flex min-w-0 flex-1 items-center gap-3">
+                        <Cover coverId={s.coverId} size={30} label={s.title} />
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm text-paper">{s.title}</span>
+                          <span className="block truncate text-xs text-lilac">{s.artist}</span>
+                        </span>
+                      </span>
+                      <button type="button" aria-label={`Remove ${s.title} from this list`} onClick={() => (player.removeFromNextRound(i), toast(`Removed “${s.title}”`, { label: 'Undo', run: () => player.bringBack([id]) }))} className="px-ibtn px-q-act">
+                        <I.close size={16} />
+                      </button>
+                    </li>
+                  );
+                })}
+                {end.ids.length > PREVIEW_CAP && <li className="px-qend">+{end.ids.length - PREVIEW_CAP} more</li>}
+              </ol>
+            )}
+          </>
+        )}
+        {v.removed.length > 0 && (
+          <p className="px-qfoot">
+            {v.removed.length} removed ·{' '}
+            <button type="button" onClick={() => player.bringBack()} className="px-qlink">
+              Bring back
+            </button>
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- preferences ---------------- */
+
+function Toggle({ label, hint, value, onChange }: { label: string; hint: string; value: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label className="px-pref">
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm text-paper">{label}</span>
+        <span className="block text-xs leading-snug text-lilac">{hint}</span>
+      </span>
+      <input type="checkbox" role="switch" checked={value} onChange={(e) => onChange(e.target.checked)} className="px-switch" />
+    </label>
+  );
+}
+
+function Segmented<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { id: T; label: string }[]; onChange: (v: T) => void }) {
+  return (
+    <div className="px-pref">
+      <span className="flex-1 text-sm text-paper">{label}</span>
+      <div className="px-seg" role="radiogroup" aria-label={label}>
+        {options.map((o) => (
+          <button key={o.id} type="button" role="radio" aria-checked={value === o.id} onClick={() => onChange(o.id)}>
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const STAGE_INFO: Record<StagePref, { name: string; idea: string }> = {
+  turntable: { name: 'Celestial turntable', idea: 'A gold record; the cover is its label' },
+  orrery: { name: 'Orrery', idea: 'Gold rings, one per band of the music' },
+  constellation: { name: 'Constellation', idea: 'Each song draws its own star figure' },
+  off: { name: 'Off', idea: 'Just the cover; no 3D (saves battery)' },
+};
+
+export function FolderButtons({ className }: { className?: string }) {
+  const lib = useLibrary();
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <div className={`flex flex-wrap gap-2 ${className ?? ''}`}>
+      {canLinkFolders() && (
+        <button type="button" onClick={() => void pickFolder({ access: 'read', id: 'music' }).then((h) => h && library.linkFolder(h))} className="px-pill is-gold">
+          Link music folder
+        </button>
+      )}
+      <button type="button" onClick={() => input.current?.click()} className="px-pill">
+        Open a folder for this visit
+      </button>
+      {lib.folders.map((f) =>
+        f.access === 'prompt' ? (
+          <button key={f.id} type="button" onClick={() => void library.reconnect(f.id)} className="px-pill is-crystal">
+            Reconnect “{f.name}”
+          </button>
+        ) : null,
+      )}
+      <input
+        ref={input}
+        type="file"
+        multiple
+        hidden
+        {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+        onChange={(e) => {
+          const files = [...(e.target.files ?? [])];
+          e.target.value = '';
+          void library.openFiles(files);
+        }}
+      />
+    </div>
+  );
+}
+
+export function PrefsPanel() {
+  const p = usePrefs();
+  const lib = useLibrary();
+  const set = (patch: Partial<Prefs>) => prefs.set(patch);
+  return (
+    <div className="px-prefs">
+      <section>
+        <h3 className="px-cap">Now playing stage</h3>
+        <div className="px-stage-grid" role="radiogroup" aria-label="Now playing stage">
+          {(['turntable', 'orrery', 'constellation', 'off'] as const).map((s) => (
+            <button key={s} type="button" role="radio" aria-checked={p.stage === s} onClick={() => set({ stage: s })} className={`px-stage-opt is-${s}`}>
+              <span className="px-stage-glyph" aria-hidden />
+              <span className="block text-sm text-paper">{STAGE_INFO[s].name}</span>
+              <span className="block text-[11px] leading-snug text-lilac">{STAGE_INFO[s].idea}</span>
+            </button>
+          ))}
+        </div>
+        <Segmented label="Motion" value={p.motion} onChange={(v) => set({ motion: v })} options={[{ id: 'system', label: 'System' }, { id: 'full', label: 'Full' }, { id: 'reduced', label: 'Reduced' }]} />
+        <Segmented label="3D quality" value={p.quality} onChange={(v) => set({ quality: v })} options={[{ id: 'auto', label: 'Auto' }, { id: 'low', label: 'Low' }, { id: 'medium', label: 'Mid' }, { id: 'high', label: 'High' }]} />
+      </section>
+      <section>
+        <h3 className="px-cap">Lyrics</h3>
+        <Toggle label="Look up lyrics online (LRCLIB)" hint="Sends the song title, artist and length to lrclib.net. Off: only lyrics inside your files." value={p.lyricsOnline} onChange={(v) => set({ lyricsOnline: v })} />
+        <Toggle label="Make lyrics with an AI model" hint="Whisper runs on this device (about 150 MB download, PC). Nothing downloads while this is off." value={p.lyricsModel} onChange={(v) => set({ lyricsModel: v })} />
+      </section>
+      <section>
+        <h3 className="px-cap">Recommendations</h3>
+        <Toggle label="Sound analysis (signal maths)" hint="Tempo, loudness and brightness from the audio, on this device. No download." value={p.signalMaths} onChange={(v) => set({ signalMaths: v })} />
+        <Toggle label="Listen with an AI model (CLAP audio)" hint="Finds songs that sound alike. About 150 MB download." value={p.clapAudio} onChange={(v) => set({ clapAudio: v })} />
+        <Toggle label="Search by description (CLAP text)" hint="“rainy night piano” style search. About 120 MB download." value={p.clapText} onChange={(v) => set({ clapText: v })} />
+      </section>
+      <section>
+        <h3 className="px-cap">Ask the jukebox</h3>
+        <Toggle label="Chat" hint="Ask for music in words; it can queue, seek and build playlists. Model download when on." value={p.chat} onChange={(v) => set({ chat: v })} />
+        {p.chat && <Segmented label="Changes to what is playing" value={p.chatApproval} onChange={(v) => set({ chatApproval: v })} options={[{ id: 'ask', label: 'Ask me' }, { id: 'always', label: 'Always allow' }]} />}
+      </section>
+      <section>
+        <h3 className="px-cap">Music folders</h3>
+        <ul className="mb-2 grid gap-1">
+          {lib.folders.map((f) => (
+            <li key={f.id} className="flex items-center justify-between gap-2 text-sm">
+              <span className="truncate text-paper">{f.name}</span>
+              <span className="shrink-0 text-xs text-lilac">{f.trackCount} songs · {f.access === 'granted' ? 'linked' : f.access === 'prompt' ? 'needs a tap' : f.access === 'session' ? 'this visit' : 'closed'}</span>
+            </li>
+          ))}
+        </ul>
+        <FolderButtons />
+      </section>
+      <p className="px-4 pb-4 text-[11px] text-lilac/70">Everything here stays in this browser. Nothing is uploaded.</p>
+    </div>
+  );
+}
+
+/* ---------------- stage ---------------- */
+
+/** The chosen 3D stage, or the big framed cover when the stage is off. */
+export function Stage({ paused, className }: { paused?: boolean; className?: string }) {
+  const { stage, quality } = usePrefs();
+  const t = useTrack();
+  const load = useCallback(() => LOADERS[stage === 'off' ? 'turntable' : stage](), [stage]);
+  if (stage === 'off')
+    return (
+      <div className={`flex items-center justify-center bg-[radial-gradient(ellipse_at_50%_35%,#1a1450,#00001c_60%,#000)] ${className ?? ''}`}>
+        {t && (
+          <div className="ve-frame w-[min(60%,340px)]">
+            <div>
+              <Cover coverId={t.coverId} size={340} label={t.title} fill />
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  return (
+    <div className={`bg-[radial-gradient(ellipse_at_50%_35%,#1a1450,#00001c_60%,#000)] ${className ?? ''}`}>
+      <StageHost key={`${stage}-${quality}`} load={load} paused={paused} />
+    </div>
+  );
+}
+
+/* ---------------- empty library ---------------- */
+
+export function EmptyLibrary() {
+  return (
+    <div className="flex h-full items-center justify-center p-8 text-center">
+      <div className="max-w-md">
+        <p className="font-[Cormorant_Garamond,serif] text-2xl font-semibold text-gold-100">No music yet</p>
+        <p className="mt-3 text-sm text-lilac">Link the folder where your songs live. Nothing is uploaded: the app reads the files on this device.</p>
+        <FolderButtons className="mt-5 justify-center" />
+      </div>
+    </div>
+  );
+}
+
+/** Motion preference as a data attribute on a prototype root (CSS turns animations off under it). */
+export function useMotionAttr(): { 'data-motion': 'reduced' | 'full' } {
+  const p = usePrefs();
+  return { 'data-motion': reducedMotion(p) ? 'reduced' : 'full' };
+}
+
+/* ---------------- long lists inside a scrolling page ---------------- */
+
+/** Every row in the DOM, but off-screen rows skip layout and paint (content-visibility), so a song list can live
+ * inside a page that also scrolls shelves above it. */
+export function FlowSongs({ tracks, source, onArtist }: { tracks: readonly Track[]; source: SourceKind; onArtist?: (name: string) => void }) {
+  if (tracks.length === 0) return <p className="p-6 text-sm text-lilac">No songs.</p>;
+  return (
+    <div role="list">
+      {tracks.map((t, i) => (
+        <div key={trackId(t)} role="listitem" className="px-flow-row">
+          <SongRow t={t} index={i} onPlay={() => play(tracks, i, source)} onArtist={onArtist} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* ---------------- now playing (full screen over the app) ---------------- */
+
+export function NowPlayingOverlay({ onClose, onQueue, onArtist }: { onClose: () => void; onQueue?: () => void; onArtist?: (name: string) => void }) {
+  const t = useTrack();
+  const pal = useNowPalette();
+  useLayoutEffect(() => {
+    document.documentElement.dataset.npOpen = '';
+    return () => void delete document.documentElement.dataset.npOpen;
+  }, []);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, [onClose]);
+  return (
+    <div className="px-np" role="dialog" aria-label="Now playing" style={{ ...paletteVars(pal), ['--px-seek-fill' as string]: 'var(--cv-accent)' }}>
+      <Stage className="absolute inset-0" />
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black via-black/85 to-transparent" />
+      <div className="absolute inset-x-0 top-0 flex items-center justify-between p-3">
+        <button type="button" aria-label="Close now playing" onClick={onClose} className="px-ibtn bg-black/50">
+          <I.chevronDown size={22} />
+        </button>
+        {onQueue && (
+          <button type="button" onClick={onQueue} className="px-pill bg-black/50">
+            <I.queue size={16} /> Queue
+          </button>
+        )}
+      </div>
+      <div className="absolute inset-x-0 bottom-0 p-5 @3xl:px-10 @3xl:pb-8">
+        {t ? (
+          <>
+            <div className="flex items-end gap-4">
+              <div style={{ viewTransitionName: 'px-np-cover' }} className="shrink-0">
+                <Cover coverId={t.coverId} size={72} label={t.title} className="ring-1 ring-gold-500/60 shadow-[0_10px_30px_rgb(0_0_0/.6)]" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="px-cap px-now">Now playing</p>
+                <p className="truncate font-[Cormorant_Garamond,serif] text-3xl font-semibold leading-tight text-gold-100 @3xl:text-4xl">{t.title}</p>
+                <ArtistLinks t={t} onArtist={onArtist} className="block max-w-full truncate text-left text-sm text-paper/85" />
+              </div>
+              <LikeToggle t={t} size={22} />
+            </div>
+            <Seek className="mt-4" />
+            <Transport size={56} className="mt-2 justify-center" />
+          </>
+        ) : (
+          <p className="text-sm text-lilac">Play a song and the stage reacts to it. Drag to look around.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- artist page ---------------- */
+
+export function ArtistHeader({ a, onBack, skin }: { a: ArtistGroup; onBack: () => void; skin: 'deck' | 'gallery' | 'plain' }) {
+  const n = a.tracks.length;
+  return (
+    <div className={`px-artist-head is-${skin}`}>
+      <button type="button" aria-label="Back" onClick={onBack} className="px-ibtn">
+        <I.back size={20} />
+      </button>
+      <div className={skin === 'gallery' ? 've-frame w-24 shrink-0 @3xl:w-32' : 'w-20 shrink-0 @3xl:w-28'}>
+        <div>
+          <Cover coverId={a.coverId} size={128} label={a.artist} fill className={skin === 'deck' ? 'rounded-md outline outline-1 outline-black' : ''} />
+        </div>
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="px-cap opacity-80">Artist</p>
+        <h2 className="px-artist-name">{a.artist}</h2>
+        <p className="text-xs opacity-75">
+          {n} {n === 1 ? 'song' : 'songs'} · {formatDuration(a.tracks.reduce((s, t) => s + t.durationMs, 0))}
+        </p>
+        <PlayAll tracks={a.tracks} source="artist" label={a.artist} className="mt-3" />
+      </div>
+    </div>
+  );
+}

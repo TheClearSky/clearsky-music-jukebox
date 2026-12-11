@@ -1,0 +1,116 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import type { DailyRollup, PlayRow } from '@/player/playLog';
+import type { Cover, LinkedFolder, Track } from './model';
+
+/**
+ * The library database. Storage keys use the app name so a future rename can migrate them
+ * (the Nodestra lesson: renaming orphaned users' data).
+ */
+export const DB_NAME = 'clearsky-music-jukebox-library';
+/** 1: library (tracks, covers, folders, meta). 2: listening log (plays, daily). 3: likes, playlists, events. */
+export const DB_VERSION = 3;
+
+export type Like = { trackKey: string; at: number };
+export type Playlist = { id: string; name: string; createdAt: number; updatedAt: number; items: string[] /* trackKeys */ };
+/** UI actions for stats (product.md 4.3 `events`): like/unlike, playlist create/add/remove/rename/delete. */
+export type AppEvent = { t: number; type: string; a?: string; b?: string };
+
+export type StoredFolder = LinkedFolder & { handle: FileSystemDirectoryHandle | null };
+
+interface LibraryDB extends DBSchema {
+  tracks: {
+    key: [string, string]; // [folderId, fileKey]
+    value: Track;
+    indexes: { byTrackKey: string; byFolder: string; byArtist: string };
+  };
+  covers: { key: string; value: Cover };
+  folders: { key: string; value: StoredFolder };
+  /** Small singletons: the serialised search index, scan checkpoints, the play checkpoint, resume state. */
+  meta: { key: string; value: unknown };
+  /** Append-only listening log (source of truth for stats and Wrapped). */
+  plays: { key: number; value: PlayRow; indexes: { byT0: number } };
+  /** Per local day rollups, derived from plays (rebuildable). */
+  daily: { key: string; value: DailyRollup };
+  /** Collections hang off trackKey (not file paths), so they survive moves, renames and rescans. */
+  likes: { key: string; value: Like };
+  playlists: { key: string; value: Playlist };
+  events: { key: number; value: AppEvent; indexes: { byT: number } };
+}
+
+export type LibraryDb = IDBPDatabase<LibraryDB>;
+
+export function openLibraryDb(name = DB_NAME): Promise<LibraryDb> {
+  return openDB<LibraryDB>(name, DB_VERSION, {
+    upgrade(db, oldVersion) {
+      // Each step runs only for databases older than it, so existing libraries are kept.
+      if (oldVersion < 1) {
+        const tracks = db.createObjectStore('tracks', { keyPath: ['folderId', 'fileKey'] });
+        tracks.createIndex('byTrackKey', 'trackKey');
+        tracks.createIndex('byFolder', 'folderId');
+        tracks.createIndex('byArtist', 'artist');
+        db.createObjectStore('covers', { keyPath: 'id' });
+        db.createObjectStore('folders', { keyPath: 'id' });
+        db.createObjectStore('meta');
+      }
+      if (oldVersion < 2) {
+        const plays = db.createObjectStore('plays', { autoIncrement: true });
+        plays.createIndex('byT0', 't0');
+        db.createObjectStore('daily', { keyPath: 'day' });
+      }
+      if (oldVersion < 3) {
+        db.createObjectStore('likes', { keyPath: 'trackKey' });
+        db.createObjectStore('playlists', { keyPath: 'id' });
+        db.createObjectStore('events', { autoIncrement: true }).createIndex('byT', 't');
+      }
+    },
+  });
+}
+
+/** Append a play and update its day's rollup in ONE transaction (the rollup can never drift from the log). */
+export async function logPlay(db: LibraryDb, row: PlayRow, addToRollup: (prev: DailyRollup | undefined, row: PlayRow) => DailyRollup, day: string): Promise<void> {
+  const tx = db.transaction(['plays', 'daily'], 'readwrite');
+  await tx.objectStore('plays').add(row);
+  const daily = tx.objectStore('daily');
+  await daily.put(addToRollup(await daily.get(day), row));
+  await tx.done;
+}
+
+export async function tracksInFolder(db: LibraryDb, folderId: string): Promise<Track[]> {
+  return db.getAllFromIndex('tracks', 'byFolder', folderId);
+}
+
+/** Write a batch of tracks (and any new covers) in one transaction. */
+export async function putBatch(db: LibraryDb, tracks: Track[], covers: Cover[]): Promise<void> {
+  const tx = db.transaction(['tracks', 'covers'], 'readwrite');
+  const coverStore = tx.objectStore('covers');
+  for (const cover of covers) {
+    if (!(await coverStore.getKey(cover.id))) await coverStore.put(cover);
+  }
+  const trackStore = tx.objectStore('tracks');
+  for (const t of tracks) await trackStore.put(t);
+  await tx.done;
+}
+
+/** Remove tracks whose files are gone, and covers no track uses any more. Returns counts. */
+export async function removeMissing(db: LibraryDb, folderId: string, keep: ReadonlySet<string>): Promise<{ tracks: number; covers: number }> {
+  const tx = db.transaction(['tracks', 'covers'], 'readwrite');
+  const trackStore = tx.objectStore('tracks');
+  let removedTracks = 0;
+  for (const t of await trackStore.index('byFolder').getAll(folderId)) {
+    if (!keep.has(t.fileKey)) {
+      await trackStore.delete([folderId, t.fileKey]);
+      removedTracks++;
+    }
+  }
+  const used = new Set((await trackStore.getAll()).map((t) => t.coverId).filter(Boolean));
+  const coverStore = tx.objectStore('covers');
+  let removedCovers = 0;
+  for (const id of await coverStore.getAllKeys()) {
+    if (!used.has(id)) {
+      await coverStore.delete(id);
+      removedCovers++;
+    }
+  }
+  await tx.done;
+  return { tracks: removedTracks, covers: removedCovers };
+}

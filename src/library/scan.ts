@@ -1,0 +1,160 @@
+import { pickCover, sha256Hex } from './covers';
+import { METADATA_VERSION, isAudioFile, type Cover, type Track } from './model';
+import { MAX_TAG_READ_BYTES, readTags, type ReadResult } from './readTags';
+import { tagsToTrack } from './tagsToTrack';
+
+/** The slice of the File System Access API the scanner needs; an in-memory fake implements it in tests. */
+export type DirLike = {
+  kind: 'directory';
+  name: string;
+  entries(): AsyncIterable<[string, DirLike | FileLike]>;
+};
+export type FileLike = { kind: 'file'; name: string; getFile(): Promise<File> };
+
+export type ScanProgress = { phase: 'listing' | 'reading' | 'saving' | 'done'; found: number; done: number; added: number; updated: number; unchanged: number; failed: number; removed: number };
+
+export type ScanSink = {
+  /** Existing tracks for this folder, by fileKey (for the incremental decision). */
+  existing: ReadonlyMap<string, Pick<Track, 'lastModified' | 'sizeBytes' | 'metadataVersion' | 'scannedAt' | 'trackKey'>>;
+  saveBatch(tracks: Track[], covers: Cover[]): Promise<void>;
+  removeMissing(keep: ReadonlySet<string>): Promise<number>;
+  progress(p: ScanProgress): void;
+  /** Return true to stop early (user cancelled). */
+  cancelled?(): boolean;
+};
+
+type Found = { fileKey: string; handle: FileLike; siblings: string[]; dir: DirLike };
+
+/** Hidden/system entries never scanned. */
+const SKIP = /^(\.|\$recycle\.bin$|system volume information$|@eadir$|node_modules$)/i;
+
+async function list(root: DirLike, onFound: (n: number) => void): Promise<{ files: Found[]; unreadable: number }> {
+  const files: Found[] = [];
+  let unreadable = 0;
+  const walk = async (dir: DirLike, prefix: string) => {
+    const entries: [string, DirLike | FileLike][] = [];
+    try {
+      for await (const e of dir.entries()) entries.push(e);
+    } catch {
+      unreadable++;
+      return;
+    }
+    const names = entries.map(([n]) => n);
+    for (const [name, handle] of entries) {
+      if (SKIP.test(name)) continue;
+      if (handle.kind === 'directory') await walk(handle, `${prefix}${name}/`);
+      else if (isAudioFile(name)) {
+        files.push({ fileKey: `${prefix}${name}`, handle, siblings: names, dir });
+        if (files.length % 50 === 0) onFound(files.length);
+      }
+    }
+  };
+  await walk(root, '');
+  return { files, unreadable };
+}
+
+async function fileIn(dir: DirLike, name: string): Promise<File | null> {
+  for await (const [n, h] of dir.entries()) if (n === name && h.kind === 'file') return h.getFile();
+  return null;
+}
+
+/**
+ * Scan a linked folder: list audio files, re-read only new or changed ones (size, lastModified, or an
+ * older METADATA_VERSION), store covers by content hash, then drop tracks whose files are gone.
+ * Batches of BATCH tracks are saved as they finish, so a cancelled or crashed scan keeps its progress.
+ */
+export async function scanFolder(root: DirLike, folderId: string, sink: ScanSink, now = Date.now): Promise<ScanProgress & { unreadable: number }> {
+  const BATCH = 25;
+  const p: ScanProgress = { phase: 'listing', found: 0, done: 0, added: 0, updated: 0, unchanged: 0, failed: 0, removed: 0 };
+  const { files, unreadable } = await list(root, (n) => sink.progress({ ...p, found: n }));
+  p.found = files.length;
+  p.phase = 'reading';
+  sink.progress({ ...p });
+
+  let tracks: Track[] = [];
+  let covers: Cover[] = [];
+  const coverCache = new Map<string, string | null>(); // sidecar path -> cover id
+  const flush = async () => {
+    if (!tracks.length && !covers.length) return;
+    await sink.saveBatch(tracks, covers);
+    tracks = [];
+    covers = [];
+  };
+
+  for (const f of files) {
+    if (sink.cancelled?.()) break;
+    try {
+      const file = await f.handle.getFile();
+      const prev = sink.existing.get(f.fileKey);
+      if (prev && prev.sizeBytes === file.size && prev.lastModified === file.lastModified && prev.metadataVersion === METADATA_VERSION) {
+        p.unchanged++;
+      } else {
+        const read: ReadResult | null = file.size <= MAX_TAG_READ_BYTES ? await readTags(file) : null;
+        const name = f.fileKey.slice(f.fileKey.lastIndexOf('/') + 1);
+        const fields = tagsToTrack(read?.tags ?? { title: null, artist: null, artists: [], album: null, albumArtist: null, trackNo: null, discNo: null, year: null, date: null, genres: [], lyrics: null, comment: null, purl: null, durationMs: 0 }, name);
+
+        let coverId: string | null = null;
+        let coverSource: Track['coverSource'] = null;
+        if (read?.picture) {
+          const bytes = read.picture.bytes.slice().buffer as ArrayBuffer;
+          coverId = await sha256Hex(bytes);
+          coverSource = 'embedded';
+          covers.push({ id: coverId, mime: read.picture.mime, bytes: new Blob([bytes], { type: read.picture.mime }), width: null, height: null });
+        } else {
+          const pick = pickCover(name, f.siblings);
+          if (pick) {
+            const cacheKey = `${f.fileKey.slice(0, f.fileKey.lastIndexOf('/') + 1)}${pick.name}`;
+            if (!coverCache.has(cacheKey)) {
+              const img = await fileIn(f.dir, pick.name);
+              if (img) {
+                const bytes = await img.arrayBuffer();
+                const id = await sha256Hex(bytes);
+                covers.push({ id, mime: img.type || 'image/jpeg', bytes: new Blob([bytes], { type: img.type || 'image/jpeg' }), width: null, height: null });
+                coverCache.set(cacheKey, id);
+              } else coverCache.set(cacheKey, null);
+            }
+            coverId = coverCache.get(cacheKey) ?? null;
+            coverSource = coverId ? pick.source : null;
+          }
+        }
+
+        tracks.push({
+          ...fields,
+          // A re-read of a file we already know keeps its identity: likes, playlists and stats are keyed on trackKey,
+          // and a better artist split (METADATA_VERSION 5: "Cassö x Raye" -> Cassö + [Raye]) must not orphan them.
+          trackKey: prev?.trackKey ?? fields.trackKey,
+          fileKey: f.fileKey,
+          folderId,
+          durationMs: read?.tags.durationMs ?? 0,
+          codec: read?.codec ?? null,
+          bitrate: read?.bitrate ?? null,
+          sampleRate: read?.sampleRate ?? null,
+          coverId,
+          coverSource,
+          raw: { title: read?.tags.title ?? null, artist: read?.tags.artist ?? null, genre: read?.tags.genres[0] ?? null },
+          sizeBytes: file.size,
+          lastModified: file.lastModified,
+          scannedAt: now(),
+          metadataVersion: METADATA_VERSION,
+          unplayable: false,
+        });
+        if (prev) p.updated++;
+        else p.added++;
+      }
+    } catch {
+      p.failed++;
+    }
+    p.done++;
+    if (tracks.length >= BATCH) {
+      p.phase = 'saving';
+      await flush();
+      p.phase = 'reading';
+    }
+    if (p.done % 10 === 0 || p.done === files.length) sink.progress({ ...p });
+  }
+  await flush();
+  if (!sink.cancelled?.()) p.removed = await sink.removeMissing(new Set(files.map((f) => f.fileKey)));
+  p.phase = 'done';
+  sink.progress({ ...p });
+  return { ...p, unreadable };
+}

@@ -1,0 +1,147 @@
+/* M3 R1 variant styles. New MIT code written to the ClearSky rules (design-lessons-clearsky.md); nothing copied. */
+
+/* ---------- shared ---------- */
+.v-root { height: 100%; overflow: hidden; font-family: var(--font-ui); color: #f4f1e8; position: relative; }
+.v-scroll { height: 100%; overflow-y: auto; overflow-x: hidden; }
+.v-gilt-scroll { scrollbar-width: auto; scrollbar-color: #d9a93c #07061a; }
+.v-gilt-scroll::-webkit-scrollbar { width: 12px; }
+.v-gilt-scroll::-webkit-scrollbar-track { background: #07061a; }
+.v-gilt-scroll::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 999px; background: linear-gradient(180deg, #f4e2a6, #d9a93c 45%, #b8892d) padding-box; }
+.v-gilt-scroll::-webkit-scrollbar-thumb:hover { background: linear-gradient(180deg, #fff1c2, #e9b94a 45%, #c99a3d) padding-box; }
+.v-ease { transition-timing-function: cubic-bezier(.2, .8, .2, 1); }
+@keyframes v-fade-up { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .v-root *, .v-root *::before, .v-root *::after { animation-duration: 1ms !important; animation-delay: 0ms !important; transition-duration: 1ms !important; } }
+
+/* ---------- A: Title Card Deck ---------- */
+.va { background: #000; }
+.va-titlecard { position: relative; margin: 28px 28px 0; background: #f4f1e8; color: #0b0a08; padding: 18px 28px 16px; overflow: hidden;
+  border-top: 3px double #0b0a08; border-bottom: 3px double #0b0a08; animation: va-wipe .42s steps(7, end) both; }
+@keyframes va-wipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+.va-kicker { font: 800 11px/1 'Barlow Condensed', var(--font-ui); letter-spacing: .32em; text-transform: uppercase; }
+.va-title { font: 800 clamp(34px, 5vw, 58px)/1.05 'Shippori Mincho B1', 'Cormorant Garamond', serif; transform: scaleX(.76); transform-origin: left; white-space: nowrap; margin-top: 8px; }
+.va-strap { position: absolute; right: 0; top: 0; bottom: 0; width: 34px; background: #0b0a08; }
+.va-rank { position: absolute; right: 52px; top: 50%; translate: 0 -50%; font: 700 clamp(56px, 8vw, 92px)/1 'Cinzel Variable', serif; font-variant-numeric: lining-nums tabular-nums;
+  color: transparent; -webkit-text-stroke: 1.5px #0b0a08; background: linear-gradient(0deg, #0b0a08 0 var(--fill, 0%), transparent var(--fill, 0%)); -webkit-background-clip: text; background-clip: text;
+  animation: va-fill 1.4s .45s cubic-bezier(.2,.8,.2,1) both; }
+@property --fill { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
+@keyframes va-fill { from { --fill: 0%; } to { --fill: var(--fill-to, 100%); } }
+.va-tabs { display: flex; gap: 26px; margin: 22px 28px 0; border-bottom: 1px solid #2a2340; }
+.va-tab { padding: 10px 0; font: 600 13px/1 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; color: #9c8fbf; position: relative; }
+.va-tab[aria-current='true'] { color: #f4f1e8; }
+.va-tab[aria-current='true']::after { content: ''; position: absolute; left: -4px; right: -4px; bottom: -1px; height: 3px; background: #c8102e; transform: skewX(-18deg); }
+.va-deck { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 26px 22px; padding: 26px 28px 40px; }
+.va-card { position: relative; background: #efe6d2; color: #0b0a08; border-radius: 10px; padding: 30px 10px 12px;
+  box-shadow: 0 1px 0 #d8ccb0, 0 2px 0 #cbbd9c, 0 3px 0 #bdae8a, 0 4px 0 #a89870, 0 14px 26px rgb(0 0 0 / .55);
+  transition: transform .35s cubic-bezier(.2,1.4,.4,1), box-shadow .35s; animation: va-deal .5s cubic-bezier(.2,.8,.2,1) backwards; animation-delay: calc(var(--i) * 45ms); }
+@keyframes va-deal { from { opacity: 0; transform: translate(-40px, -60px) rotate(-8deg) scale(.9); } to { opacity: 1; transform: none; } }
+.va-card:hover { transform: translateY(-12px) scale(1.05); box-shadow: 0 1px 0 #d8ccb0, 0 2px 0 #cbbd9c, 0 3px 0 #bdae8a, 0 4px 0 #a89870, 0 28px 40px rgb(0 0 0 / .6); }
+.va-index { position: absolute; top: 9px; left: 11px; z-index: 1; font: 700 14px/1 'Cinzel Variable', serif; color: #8e1b1b; font-variant-numeric: tabular-nums; }
+.va-window { aspect-ratio: 1; border-radius: 6px; overflow: hidden; outline: 1px solid #0b0a08; outline-offset: -1px; }
+.va-name { margin-top: 10px; font: 600 17px/1.15 'Cormorant Garamond', serif; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.va-foot { margin-top: 8px; padding-top: 6px; border-top: 1px solid #0b0a08; font: 600 10px/1 'Barlow Condensed', var(--font-ui); letter-spacing: .2em; text-transform: uppercase; display: flex; justify-content: space-between; }
+
+/* ---------- B: Crystal Line ---------- */
+.vb { background: radial-gradient(ellipse at 50% -10%, #1a1450 0%, #00001c 55%, #000 100%); }
+.vb-head { padding: 26px 28px 8px; }
+.vb-kicker { font: 600 12px/1 'Cinzel Variable', serif; letter-spacing: .3em; color: #826ab7; text-transform: uppercase; }
+.vb-title { font: 600 34px/1.1 'Cormorant Garamond', serif; color: #f4e2a6; margin-top: 8px; }
+.vb-line { position: relative; padding: 18px 28px 60px 92px; }
+.vb-path { position: absolute; left: 56px; top: 0; bottom: 0; width: 6px; }
+.vb-path::before { content: ''; position: absolute; inset: 0 2px; background: #1a1450; border-radius: 4px; }
+.vb-path::after { content: ''; position: absolute; left: 2px; right: 2px; top: 0; height: var(--lit, 0%); border-radius: 4px; background: linear-gradient(180deg, #fff6d6, #d9a93c 30%, #d9a93c);
+  box-shadow: 0 0 6px 1px rgb(217 169 60 / .55), 0 0 18px 2px rgb(111 227 255 / .18); animation: vb-draw 2.2s .2s cubic-bezier(.45,0,.2,1) both; }
+@property --lit { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
+@keyframes vb-draw { from { --lit: 0%; } to { --lit: 100%; } }
+.vb-station { position: relative; padding: 10px 0 18px; animation: v-fade-up .5s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(.25s + var(--i) * 70ms); }
+.vb-node { position: absolute; left: -45px; top: 12px; width: 18px; height: 18px; border-radius: 50%; background: #00001c; border: 2px solid #d9a93c; box-shadow: 0 0 0 4px rgb(217 169 60 / .12);
+  transition: transform .3s cubic-bezier(.2,1.4,.4,1); cursor: pointer; }
+.vb-node:hover { transform: scale(1.25); }
+.vb-node.is-next { border-color: #6fe3ff; box-shadow: 0 0 0 4px rgb(111 227 255 / .15), 0 0 16px rgb(111 227 255 / .5); }
+.vb-node.is-next::after { content: ''; position: absolute; inset: 3px; background: #6fe3ff; clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+.vb-artist { display: flex; align-items: baseline; gap: 12px; }
+.vb-artist h3 { font: 600 22px/1.2 'Cormorant Garamond', serif; color: #f4f1e8; }
+.vb-count { font: 600 11px/1 'Cinzel Variable', serif; letter-spacing: .2em; color: #826ab7; }
+.vb-songs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.vb-song { display: flex; align-items: center; gap: 8px; padding: 4px 12px 4px 4px; border-radius: 999px; background: rgb(26 20 80 / .55); border: 1px solid rgb(130 106 183 / .25); font-size: 13px; color: #e9e3f5;
+  transition: transform .25s cubic-bezier(.2,.8,.2,1), border-color .25s; max-width: 100%; }
+.vb-song:hover { transform: translateY(-2px); border-color: rgb(217 169 60 / .6); }
+.vb-song span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- C: Night Codex ---------- */
+.vc { background: #000; padding: 22px; }
+.vc-sheet { position: relative; height: 100%; border-radius: 18px; overflow: hidden;
+  background:
+    radial-gradient(ellipse at 50% 40%, transparent 40%, rgb(0 0 0 / .55) 100%),
+    repeating-linear-gradient(45deg, rgb(130 106 183 / .10) 0 1px, transparent 1px 34px),
+    repeating-linear-gradient(-45deg, rgb(130 106 183 / .10) 0 1px, transparent 1px 34px),
+    repeating-linear-gradient(45deg, rgb(130 106 183 / .045) 0 1px, transparent 1px 11.3px),
+    repeating-linear-gradient(-45deg, rgb(130 106 183 / .045) 0 1px, transparent 1px 11.3px),
+    linear-gradient(180deg, #120c33 0%, #05041a 60%, #000 100%);
+  box-shadow: inset 0 0 0 1px #34235e, inset 0 0 0 4px #000, inset 0 0 0 5px rgb(217 169 60 / .55); }
+.vc-nib { position: absolute; width: 9px; height: 9px; background: #d9a93c; transform: rotate(45deg); z-index: 2; }
+.vc-head { display: flex; align-items: flex-end; gap: 18px; padding: 30px 36px 18px; border-bottom: 1px solid rgb(217 169 60 / .3); margin: 0 18px; }
+.vc-num { font: 600 64px/.9 'Cinzel Variable', serif; color: #f4e2a6; font-variant-numeric: lining-nums tabular-nums; }
+.vc-caps { font: 600 12px/1.6 'Cinzel Variable', serif; letter-spacing: .34em; text-transform: uppercase; color: #b399cb; }
+.vc-title { font: 600 26px/1.1 'Cormorant SC', 'Cormorant Garamond', serif; color: #f4f1e8; letter-spacing: .04em; }
+.vc-cols { display: grid; grid-template-columns: 52px minmax(0, 1fr) minmax(0, .8fr) 64px; gap: 14px; align-items: center; padding: 0 36px; }
+.vc-th { margin: 14px 18px 0; padding-top: 0; padding-bottom: 10px; font: 600 10px/1 'Cinzel Variable', serif; letter-spacing: .3em; color: #826ab7; text-transform: uppercase; }
+.vc-row { margin: 0 18px; min-height: 54px; border-bottom: 1px solid rgb(130 106 183 / .14); transition: background .2s; }
+.vc-row:hover { background: rgb(217 169 60 / .06); }
+.vc-idx { font: 600 14px/1 'Cinzel Variable', serif; color: #d9a93c; font-variant-numeric: tabular-nums; text-align: right; }
+.vc-cell { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vc-dur { font-variant-numeric: tabular-nums; color: #b399cb; text-align: right; font-size: 13px; }
+
+/* ---------- D: Constellation ---------- */
+.vd { background: radial-gradient(ellipse at 60% 30%, #120c33 0%, #00001c 50%, #000 100%); }
+.vd canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.vd-panel { position: absolute; right: 18px; top: 18px; bottom: 18px; width: min(320px, 40%); background: #05041a; border: 1px solid rgb(217 169 60 / .35); border-radius: 14px; padding: 18px; overflow-y: auto; }
+.vd-hint { position: absolute; left: 24px; bottom: 20px; font: 600 11px/1.6 'Cinzel Variable', serif; letter-spacing: .25em; color: #826ab7; text-transform: uppercase; }
+.vd-titlebar { position: absolute; left: 24px; top: 22px; }
+
+/* ---------- E: Gallery ---------- */
+.ve { background: linear-gradient(180deg, #0a0826 0%, #00001c 40%, #000 100%); }
+.ve-row { padding: 18px 0 4px; }
+.ve-row > h2 { padding: 0 28px; font: 600 22px/1.2 'Cormorant Garamond', serif; color: #f4e2a6; }
+.ve-row > p { padding: 2px 28px 0; font-size: 12px; color: #9c8fbf; }
+.ve-shelf { display: grid; grid-auto-flow: column; grid-auto-columns: 168px; gap: 18px; overflow-x: auto; padding: 14px 28px 18px; scrollbar-width: thin; scrollbar-color: rgb(217 169 60 / .35) transparent; overscroll-behavior-x: contain; }
+.ve-item { min-width: 0; transition: transform .3s cubic-bezier(.2,.8,.2,1); }
+.ve-item:hover { transform: translateY(-6px); }
+.ve-frame { padding: 1px; border-radius: 8px; background: linear-gradient(135deg, #f7e3a1 0%, #d9a93c 38%, #fff1c2 52%, #b8892d 70%, #f3d58a 100%); box-shadow: 0 12px 28px rgb(0 0 0 / .55); }
+.ve-frame > div { border-radius: 7px; overflow: hidden; }
+.ve-t { margin-top: 10px; font-size: 14px; color: #f4f1e8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ve-a { font-size: 12px; color: #9c8fbf; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- Narrow layouts: CONTAINER queries, so the picker's phone frame and a real phone behave the same
+   (viewport media queries see the browser window, not the frame). ---------- */
+.v-root { container-type: inline-size; }
+.vc-sub { display: none; }
+@container (max-width: 640px) {
+  /* A */
+  .va-titlecard { margin: 16px 16px 0; padding: 14px 40px 12px 18px; }
+  .va-rank { position: static; translate: none; display: block; text-align: left; font-size: 54px; margin-top: 6px; }
+  .va-strap { width: 18px; }
+  .va-tabs { margin: 16px 16px 0; }
+  .va-deck { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 18px 14px; padding: 18px 16px 32px; }
+  .va-name { font-size: 15px; }
+  /* B */
+  .vb-head { padding: 20px 18px 6px; }
+  .vb-line { padding: 14px 18px 48px 64px; }
+  .vb-path { left: 32px; }
+  .vb-node { left: -41px; }
+  /* C */
+  .vc { padding: 10px; }
+  .vc-head { flex-wrap: wrap; gap: 6px 14px; padding: 22px 18px 14px; margin: 0 10px; }
+  .vc-num { font-size: 44px; }
+  .vc-cols { grid-template-columns: 36px minmax(0, 1fr) 48px; gap: 10px; padding: 0 14px; }
+  .vc-th, .vc-row { margin: 0 10px; }
+  .vc-artist-col { display: none; }
+  .vc-sub { display: block; font-size: 12px; color: #b399cb; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* D */
+  .vd-panel { left: 12px; right: 12px; top: auto; bottom: 12px; width: auto; height: 36%; }
+  .vd-titlebar { left: 16px; top: 16px; }
+  .vd-titlebar h1 { font-size: 21px !important; }
+  .vd-hint { display: none; }
+  /* E */
+  .ve-row > h2, .ve-row > p { padding-left: 16px; padding-right: 16px; }
+  .ve-shelf { grid-auto-columns: 132px; gap: 14px; padding: 12px 16px 16px; }
+}

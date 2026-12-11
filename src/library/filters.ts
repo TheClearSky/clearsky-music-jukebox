@@ -1,0 +1,176 @@
+import type { Playlist } from './db';
+import type { Track } from './model';
+
+/**
+ * Song filters (Deepak 2026-12-11, R3b notes: "i imagine the artists bars as multiselect for the songs list ... I also
+ * want a general filter system as chips of duration, artists, playlists, vibe, etc. I also want the search to suggest
+ * a filter if i search something if it matches something like genre, artist, playlist, etc.").
+ *
+ * Pure: the prototypes (src/proto/filters/) only draw this. Rules:
+ *  - inside one kind the chosen values are OR (Rihanna or Sia); across kinds AND (by Rihanna AND under 3 min);
+ *  - counts are faceted: a kind's counts apply every OTHER kind's choices, so a count is what you get by adding it;
+ *  - vibe is GUESSED from words in the title, album and genre until M5's sound analysis can measure it (honest label).
+ */
+export type FacetKind = 'artist' | 'duration' | 'vibe' | 'genre' | 'playlist';
+export const FACET_KINDS: FacetKind[] = ['artist', 'duration', 'vibe', 'genre', 'playlist'];
+export const FACET_LABEL: Record<FacetKind, string> = { artist: 'Artist', duration: 'Length', vibe: 'Vibe', genre: 'Genre', playlist: 'Playlist' };
+
+export type Filters = Record<FacetKind, string[]>;
+export const NO_FILTERS: Filters = { artist: [], duration: [], vibe: [], genre: [], playlist: [] };
+export const activeCount = (f: Filters) => FACET_KINDS.reduce((n, k) => n + f[k].length, 0);
+export function toggle(f: Filters, kind: FacetKind, value: string): Filters {
+  const has = f[kind].includes(value);
+  return { ...f, [kind]: has ? f[kind].filter((v) => v !== value) : [...f[kind], value] };
+}
+
+export type Ctx = { likes: ReadonlySet<string>; playlists: readonly Playlist[] };
+export const LIKED = 'liked';
+
+export const DURATIONS = [
+  { id: 'short', label: 'Under 3 min', words: ['short', 'quick', 'under 3', 'brief'], test: (ms: number) => ms < 180_000 },
+  { id: 'mid', label: '3 to 5 min', words: ['medium', '3 to 5', 'normal length'], test: (ms: number) => ms >= 180_000 && ms < 300_000 },
+  { id: 'long', label: '5 to 8 min', words: ['long', 'over 5'], test: (ms: number) => ms >= 300_000 && ms < 480_000 },
+  { id: 'epic', label: 'Over 8 min', words: ['epic', 'very long', 'extended', 'mix', 'over 8'], test: (ms: number) => ms >= 480_000 },
+] as const;
+
+export const VIBES = [
+  { id: 'chill', label: 'Chill', words: ['chill', 'calm', 'relax', 'lofi', 'lo-fi', 'sleep', 'study', 'soft', 'slowed'], re: /\b(lo-?fi|chill|slowed|sleep|relax(ing)?|calm|study|ambient|soft|piano|lullaby)\b/i },
+  { id: 'party', label: 'Party', words: ['party', 'dance', 'hype', 'club', 'gym', 'workout', 'edm', 'remix'], re: /\b(remix|edm|club|dance|nightcore|sped ?up|party|mashup|phonk|bass ?boost(ed)?|hype)\b/i },
+  { id: 'love', label: 'Love', words: ['love', 'romantic', 'romance'], re: /\b(love|lover|lovers|heart|kiss|darling|romance|romantic)\b/i },
+  { id: 'sad', label: 'Heartbreak', words: ['sad', 'heartbreak', 'cry', 'breakup'], re: /\b(sad|cry|crying|tears|broken|heartbreak|alone|lonely|goodbye|miss you)\b/i },
+  { id: 'anime', label: 'Anime & OST', words: ['anime', 'ost', 'soundtrack', 'opening', 'ending', 'game'], re: /\b(anime|ost|soundtrack|opening|ending|insert song|theme song|op)\b/i },
+  { id: 'live', label: 'Live & acoustic', words: ['live', 'concert', 'acoustic', 'unplugged'], re: /\b(live|concert|unplugged|acoustic|session|tiny desk)\b/i },
+] as const;
+
+const vibeCache = new WeakMap<Track, string[]>();
+export function vibesOf(t: Track): string[] {
+  let v = vibeCache.get(t);
+  if (!v) {
+    const text = `${t.title} ${t.raw.title ?? ''} ${t.album ?? ''} ${t.genres.join(' ')}`;
+    vibeCache.set(t, (v = VIBES.filter((x) => x.re.test(text)).map((x) => x.id)));
+  }
+  return v;
+}
+export const artistKeys = (t: Track) => [t.artist, ...t.featuring].map((a) => a.toLowerCase());
+export const durationOf = (t: Track) => DURATIONS.find((d) => d.test(t.durationMs))?.id ?? 'mid';
+export function playlistsOf(t: Track, ctx: Ctx): string[] {
+  const out = ctx.likes.has(t.trackKey) ? [LIKED] : [];
+  for (const p of ctx.playlists) if (p.items.includes(t.trackKey)) out.push(p.id);
+  return out;
+}
+
+/** The values a track has for each kind. */
+function valuesOf(t: Track, kind: FacetKind, ctx: Ctx): string[] {
+  switch (kind) {
+    case 'artist':
+      return artistKeys(t);
+    case 'duration':
+      return [durationOf(t)];
+    case 'vibe':
+      return vibesOf(t);
+    case 'genre':
+      return t.genres.map((g) => g.toLowerCase());
+    case 'playlist':
+      return playlistsOf(t, ctx);
+  }
+}
+
+const passes = (t: Track, f: Filters, ctx: Ctx, skip?: FacetKind) =>
+  FACET_KINDS.every((k) => k === skip || f[k].length === 0 || valuesOf(t, k, ctx).some((v) => f[k].includes(v)));
+
+export function applyFilters<T extends Track>(tracks: readonly T[], f: Filters, ctx: Ctx): T[] {
+  return activeCount(f) === 0 ? [...tracks] : tracks.filter((t) => passes(t, f, ctx));
+}
+
+/** Faceted counts: for each kind, value -> songs you would see if you added it (other kinds' choices applied). */
+export function facetCounts(tracks: readonly Track[], f: Filters, ctx: Ctx): Record<FacetKind, Map<string, number>> {
+  const out = Object.fromEntries(FACET_KINDS.map((k) => [k, new Map<string, number>()])) as Record<FacetKind, Map<string, number>>;
+  for (const t of tracks) {
+    for (const k of FACET_KINDS) {
+      if (!passes(t, f, ctx, k)) continue;
+      for (const v of new Set(valuesOf(t, k, ctx))) out[k].set(v, (out[k].get(v) ?? 0) + 1);
+    }
+  }
+  return out;
+}
+
+/** Every option of every kind (label per value), for menus and suggestions. */
+export type Option = { kind: FacetKind; value: string; label: string; total: number };
+export function allOptions(tracks: readonly Track[], ctx: Ctx, artistNames: ReadonlyMap<string, string>): Option[] {
+  const all = facetCounts(tracks, NO_FILTERS, ctx);
+  const opts: Option[] = [];
+  for (const d of DURATIONS) opts.push({ kind: 'duration', value: d.id, label: d.label, total: all.duration.get(d.id) ?? 0 });
+  for (const v of VIBES) if (all.vibe.get(v.id)) opts.push({ kind: 'vibe', value: v.id, label: v.label, total: all.vibe.get(v.id)! });
+  opts.push({ kind: 'playlist', value: LIKED, label: 'Liked songs', total: all.playlist.get(LIKED) ?? 0 });
+  for (const p of ctx.playlists) opts.push({ kind: 'playlist', value: p.id, label: p.name, total: all.playlist.get(p.id) ?? 0 });
+  const genreNames = new Map<string, string>();
+  for (const t of tracks) for (const g of t.genres) if (!genreNames.has(g.toLowerCase())) genreNames.set(g.toLowerCase(), g);
+  for (const [k, n] of all.genre) opts.push({ kind: 'genre', value: k, label: genreNames.get(k) ?? k, total: n });
+  for (const [k, n] of all.artist) opts.push({ kind: 'artist', value: k, label: artistNames.get(k) ?? k, total: n });
+  return opts;
+}
+export const labelOf = (opts: readonly Option[], kind: FacetKind, value: string) => opts.find((o) => o.kind === kind && o.value === value)?.label ?? value;
+
+/* ---------------- suggestions from the search text ---------------- */
+
+const fold = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().trim();
+const SCOPES: Record<string, FacetKind> = { artist: 'artist', by: 'artist', vibe: 'vibe', mood: 'vibe', genre: 'genre', playlist: 'playlist', in: 'playlist', length: 'duration', duration: 'duration' };
+const WORDS: Partial<Record<FacetKind, Record<string, readonly string[]>>> = {
+  vibe: Object.fromEntries(VIBES.map((v) => [v.id, v.words])),
+  duration: Object.fromEntries(DURATIONS.map((d) => [d.id, d.words])),
+  playlist: { [LIKED]: ['liked', 'likes', 'favourites', 'favorites', 'loved', 'hearts'] },
+};
+
+export type Suggestion = Option & { score: number };
+/**
+ * Filters the search text could mean, best first. "rihanna" -> Artist: Rihanna; "chill" -> Vibe: Chill;
+ * "short" -> Length: Under 3 min; a scope prefix narrows the kind ("vibe:" lists every vibe, "by: ri" only artists).
+ * Already-active filters and options with no songs are left out.
+ */
+export function suggestFilters(query: string, opts: readonly Option[], active: Filters, limit = 6): Suggestion[] {
+  let q = fold(query);
+  let scope: FacetKind | null = null;
+  const m = /^(\w+):\s*(.*)$/.exec(q);
+  if (m && SCOPES[m[1]]) (scope = SCOPES[m[1]]), (q = m[2]);
+  if (!scope && q.length < 2) return [];
+  const words = q.split(/\s+/).filter(Boolean);
+  const out: Suggestion[] = [];
+  for (const o of opts) {
+    if ((scope && o.kind !== scope) || o.total === 0 || active[o.kind].includes(o.value)) continue;
+    const label = fold(o.label);
+    let score = 0;
+    if (!q) score = 1; // bare scope: list everything of that kind
+    else if (label === q) score = 100;
+    else if (label.startsWith(q)) score = 80;
+    else if (words.every((w) => label.split(/[\s,&/-]+/).some((lw) => lw.startsWith(w)))) score = 60;
+    else if (q.length >= 3 && label.includes(q)) score = 40;
+    const syn = WORDS[o.kind]?.[o.value];
+    if (syn && q) for (const w of syn) score = Math.max(score, w === q ? 90 : q.length >= 3 && w.startsWith(q) ? 50 : 0);
+    if (score > 0) out.push({ ...o, score });
+  }
+  return out.sort((a, b) => b.score - a.score || b.total - a.total).slice(0, limit);
+}
+
+/**
+ * The name a List started from the Songs screen gets (the queue card's "Playing from ..."): "All songs",
+ * "PinkPantheress", "PinkPantheress + Tame Impala", "Chill + Under 3 min", "Liked", "Search “raag”". More than three
+ * values of one kind: "{first} + {k} more". Fixed when the List starts.
+ */
+export function filtersLabel(f: Filters, label: (kind: FacetKind, value: string) => string, query = ''): string {
+  const parts: string[] = [];
+  const q = query.trim();
+  if (q) parts.push(`Search “${q}”`);
+  for (const k of FACET_KINDS) {
+    const names = f[k].map((v) => label(k, v));
+    if (names.length) parts.push(names.length > 3 ? `${names[0]} + ${names.length - 1} more` : names.join(' + '));
+  }
+  return parts.length ? parts.join(' + ') : 'All songs';
+}
+
+/** Where such a List came from: search text, a playlist filter alone, other filters, or nothing (all songs). */
+export function filtersOrigin(f: Filters, query = ''): 'search' | 'playlist' | 'filters' | 'all' {
+  if (query.trim()) return 'search';
+  const n = activeCount(f);
+  if (!n) return 'all';
+  return n === f.playlist.length ? 'playlist' : 'filters';
+}
