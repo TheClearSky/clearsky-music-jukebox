@@ -153,7 +153,10 @@ export async function scanFolder(root: DirLike, folderId: string, sink: ScanSink
     if (p.done % 10 === 0 || p.done === files.length) sink.progress({ ...p });
   }
   await flush();
-  if (!sink.cancelled?.()) p.removed = await sink.removeMissing(new Set(files.map((f) => f.fileKey)));
+  // Safety: a listing that finds NO audio files while the library holds songs from this folder means the folder was
+  // unreachable (permission lost, drive unplugged, a lost "this visit" folder), not that every song was deleted. Keep them.
+  const emptyListing = files.length === 0 && sink.existing.size > 0;
+  if (!sink.cancelled?.() && !emptyListing) p.removed = await sink.removeMissing(new Set(files.map((f) => f.fileKey)));
   p.phase = 'done';
   sink.progress({ ...p });
   return { ...p, unreadable };

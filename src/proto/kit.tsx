@@ -155,6 +155,9 @@ type ToastAction = { label: string; run: () => void };
 type ToastMsg = { text: string; action?: ToastAction; n: number };
 let toastSet: ((s: ToastMsg | null) => void) | null = null;
 let toastN = 0;
+if (typeof window !== 'undefined')
+  window.addEventListener('jukebox:db-blocked', () => toast('Updating your library: close the other ClearSky Jukebox tabs to finish'));
+
 export function toast(s: string, action?: ToastAction) {
   toastSet?.({ text: s, action, n: ++toastN });
 }
