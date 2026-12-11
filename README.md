@@ -28,9 +28,9 @@
 
 ---
 
-> **Status: early development.** The library, player and queue work today. The new look (the night-sky shell, the
-> 3D Now Playing stage and the Sound panel) is being designed in the open: `#/picker` shows the live design rounds on
-> your own library, and `#/proto/<id>` opens any design full size.
+> **Status: early development.** The app now wears its chosen look: the night-sky shell, filters you can read as a
+> sentence, the Sound panel and a 3D Now Playing stage. Design rounds still happen in the open: `#/picker` shows them
+> live on your own library, and `#/proto/<id>` opens any design full size.
 
 ## Features
 
