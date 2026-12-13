@@ -1,0 +1,75 @@
+import type { Track } from '@/library/model';
+import type { ListOrigin } from '@/player/queue';
+import type { Panel } from './schema';
+
+/**
+ * M8: everything the chat touches, as one interface, so the tool layer and the approval gate are unit-tested with a
+ * fake (src/__tests__/chat-*.test.ts) and the app passes the real player, library and collections (browserDeps.ts).
+ * Playback changes go ONLY through the player's public API (same code paths as the UI buttons).
+ */
+export type PlayerView = { current: Track | null; position: number; duration: number; playing: boolean; upNext: Track[]; listLabel: string; shuffle: boolean };
+export type ChatControl = 'next' | 'previous' | 'pause' | 'resume';
+/** The screen parts `panel` opens and closes (not `all`: that is closeAll). */
+export type ScreenPanel = Exclude<Panel, 'all'>;
+
+export type ChatDeps = {
+  /* reading (never changes playback) */
+  tracks(): readonly Track[];
+  search(q: string, limit: number): Track[];
+  playlists(): { id: string; name: string; items: string[] }[];
+  likes(): ReadonlySet<string>;
+  vibesOf(t: Track): readonly string[];
+  /** Songs that sound like a song (M5); empty while nothing is measured. */
+  similar(trackKey: string, n: number): Promise<Track[]>;
+  /** Songs matching a description by sound (CLAP text); null when that switch is off or its model is missing. */
+  describe(text: string, n: number): Promise<Track[] | null>;
+  /** The measured auto playlists (High energy, Calm, tempo bands). */
+  autoLists(): Promise<{ name: string; keys: string[] }[]>;
+  /** The song's sections (M9), or null until it has been analysed. */
+  sections(trackKey: string): Promise<{ label: string; start: number }[] | null>;
+  player(): PlayerView;
+
+  /* playback changes (only after approval) */
+  playList(ids: string[], o: { label: string; origin: ListOrigin; shuffle: boolean }): Promise<void>;
+  /** Play one song now, keeping the List (it goes first in Added by you and the player moves to it). */
+  playOne(id: string): Promise<void>;
+  queue(ids: string[], next: boolean): void;
+  /** Everything coming up becomes `ids`; the playing song keeps playing. */
+  replaceUpcoming(ids: string[], o: { label: string; origin: ListOrigin }): Promise<void>;
+  seek(sec: number): void;
+  radio(trackKey: string): Promise<{ label: string; songs: number }>;
+  control(a: ChatControl): Promise<void>;
+
+  /* undo */
+  snapshot(): unknown;
+  restore(s: unknown): Promise<void>;
+
+  /* data, navigation, the log */
+  openPlaylist(id: string, name: string): void;
+  savePlaylist(name: string, keys: string[]): Promise<{ id: string; name: string }>;
+
+  /* the screen (no approval: nothing in the music changes) */
+  /** Is it showing? (sections: are song sections on the seek bar) */
+  panelOpen(p: ScreenPanel): boolean;
+  /** Open or close it (sections: show or hide them). One popover at a time, as when the buttons are used. */
+  setPanel(p: ScreenPanel, open: boolean): void;
+  /** Close every popover: queue, sound, lyrics, Now Playing, menus, an open playlist page. */
+  closeAll(): void;
+
+  /* sound effects (no approval, undoable) */
+  effect(): { on: boolean; preset: string };
+  /** A preset by id (`sound.preset`, the panel's tiles), or effects on/off keeping the preset (the panel's switch). */
+  setEffect(e: { preset: string } | { on: boolean }): void;
+  /** The whole sound state before a change, and putting it back (Undo). */
+  soundSnapshot(): unknown;
+  restoreSound(s: unknown): void;
+  /** Mute (the player's own mute: gain 0, the volume setting kept). No approval, undoable like an effect. */
+  muted(): boolean;
+  volume(): number;
+  setMuted(m: boolean): void;
+
+  /** Every chat action, written to the listening log's `events` with src = chat. */
+  log(tool: string, detail: string): void;
+  trackId(t: Track): string;
+  now(): number;
+};

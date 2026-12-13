@@ -1,0 +1,118 @@
+/* M4 lyrics views. New MIT code to the ClearSky rules: text >= 7:1 on its panel, gold = what is sung now, no green,
+   cyan only for focus rings, music never brightens anything, transform/opacity motion that reduced motion turns off.
+   Contrast notes (on #05041a .. #0a0826 panels): paper #f4f1e8 17:1, gold-100 #f4e2a6 15:1, --ly-dim #c8b8de 10.5:1,
+   lilac #b399cb 7.9:1. Panels over the stage are >= 86% opaque so the stage behind can not pull these below 7:1. */
+.px-root { --ly-dim: #c8b8de; --ly-past: #b399cb; --ly-panel: rgb(4 3 20 / .88); }
+
+.ly-gap { color: var(--ly-past); letter-spacing: .3em; }
+.ly-note { font-size: 13px; color: var(--ly-dim); padding: 6px 0; }
+.ly-source { font-size: 11px; letter-spacing: .04em; color: var(--ly-past); padding-top: 10px; text-align: center; }
+.ly-source.is-auto { color: #f4e2a6; font-style: italic; }
+.ly-instr { font: italic 600 20px/1.4 'Cormorant Garamond', Georgia, serif; color: var(--ly-dim); text-align: center; padding: 18px 0; }
+:is(.ly-a-line, .ly-row, .ly-c-now, .ly-c-next, .ly-strip, .ly-plain, .ly-npbtn, .ly-barbtn, .ly-now-pill):focus-visible { outline: 2px solid #6fe3ff; outline-offset: 3px; border-radius: 8px; }
+
+/* words that fill as they are sung: gold up to --p, the line's own colour after */
+.ly-w { background: linear-gradient(90deg, #f4e2a6 calc(var(--p, 0) * 100%), var(--ly-w-rest, var(--ly-dim)) calc(var(--p, 0) * 100%)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+/* loading */
+.ly-skel { display: grid; gap: 12px; justify-items: center; padding: 16px 0; }
+.ly-skel span { display: block; height: 14px; border-radius: 7px; background: rgb(130 106 183 / .22); animation: ly-breathe 1.6s ease-in-out infinite; }
+.ly-skel span:nth-child(2) { animation-delay: .2s; } .ly-skel span:nth-child(3) { animation-delay: .4s; } .ly-skel span:nth-child(4) { animation-delay: .6s; }
+.ly-skel p { font-size: 12px; color: var(--ly-dim); margin-top: 4px; }
+@keyframes ly-breathe { 50% { opacity: .45; } }
+
+/* no lyrics */
+.ly-none { max-width: 30rem; margin: 0 auto; padding: 8px 4px; text-align: left; }
+.ly-none-h { font: 600 22px/1.25 'Cormorant Garamond', Georgia, serif; color: #f4e2a6; margin-bottom: 10px; text-align: center; }
+.ly-none-list { display: grid; gap: 10px; }
+.ly-none-list li { display: flex; align-items: center; gap: 12px; font-size: 13px; line-height: 1.4; color: var(--ly-dim); }
+.ly-none-list li .px-pill { flex-shrink: 0; background: rgb(10 8 38 / .9); }
+.ly-none.is-compact .ly-none-h { font-size: 19px; }
+.ly-none.is-compact .ly-none-list li { flex-direction: column; align-items: flex-start; gap: 6px; }
+
+/* plain text (no timing, no fake timing): it just scrolls */
+.ly-plain { max-height: 100%; overflow-y: auto; padding: 4px 6px 12px; font-size: 16px; line-height: 1.65; color: #f4f1e8; white-space: pre-line; text-align: center; overscroll-behavior: contain; }
+.ly-plain p + p { margin-top: 1.1em; }
+
+/* ---------- opening ---------- */
+.ly-npbtn.is-on { border-color: #d9a93c; color: #f4e2a6; }
+.pb-snd.ly-barbtn { display: none; }
+@container (min-width: 48rem) { .pb-snd.ly-barbtn { display: flex; } }
+
+/* ---------- Now Playing layer (a, c) ---------- */
+.ly-np { position: absolute; inset: 64px 0 var(--ly-np-bottom, 236px); display: flex; align-items: center; justify-content: center; padding: 0 16px; z-index: 1; pointer-events: none; }
+@container (min-width: 48rem) { .ly-np { --ly-np-bottom: 262px; padding: 0 40px; } }
+.ly-np-panel { pointer-events: auto; width: min(100%, 46rem); max-height: 100%; display: flex; flex-direction: column; overflow: hidden; }
+.ly-np-a .ly-np-panel { background: rgb(4 3 20 / .9); border-radius: 24px; padding: 18px 18px 12px; box-shadow: 0 0 80px 40px rgb(4 3 20 / .55); }
+.ly-np-a .ly-plain, .ly-np-c .ly-plain { max-height: 44vh; }
+/* over the stage the source line sits on its own dark pill (a bright record behind must not wash it out) */
+.ly-np .ly-source { align-self: center; margin-top: 10px; padding: 3px 12px; border-radius: 999px; background: rgb(4 3 20 / .9); }
+
+/* a: stage lines */
+.ly-a-lines { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
+.ly-a-line { display: block; width: 100%; padding: 6px 10px; border-radius: 10px; line-height: 1.25; }
+.ly-a-line.is-now { font-size: 30px; font-weight: 700; color: #f4f1e8; --ly-w-rest: #f4f1e8; letter-spacing: -.01em; }
+.ly-a-line.is-next { font-size: 19px; font-weight: 600; color: var(--ly-dim); }
+.ly-a-line.is-past { font-size: 16px; font-weight: 500; color: var(--ly-past); }
+.ly-a-line.is-now .ly-w { --ly-w-rest: #c8b8de; }
+.ly-a-wait { font-size: 14px; color: var(--ly-dim); padding: 6px 0; }
+@media (hover: hover) { .ly-a-line:not(.is-now):hover { color: #f4f1e8; } }
+@container (min-width: 48rem) { .ly-a-line.is-now { font-size: 40px; } .ly-a-line.is-next { font-size: 23px; } .ly-a-line.is-past { font-size: 18px; } }
+.ly-a-line.is-now { animation: ly-rise .45s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes ly-rise { from { opacity: .4; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+
+/* c: karaoke card (gilt frame, one line) */
+.ly-np-c .ly-np-panel { width: min(100%, 40rem); }
+.ly-c-card { position: relative; background: rgb(8 6 30 / .92); border: 1px solid rgb(217 169 60 / .55); outline: 1px solid rgb(217 169 60 / .25); outline-offset: 5px; border-radius: 6px; padding: 22px 22px 18px; text-align: center; box-shadow: 0 24px 60px rgb(0 0 0 / .6); }
+.ly-c-corner { position: absolute; width: 14px; height: 14px; border-color: #d9a93c; }
+.ly-c-corner.is-tl { top: 6px; left: 6px; border-top: 2px solid; border-left: 2px solid; }
+.ly-c-corner.is-br { right: 6px; bottom: 6px; border-right: 2px solid; border-bottom: 2px solid; }
+.ly-c-kicker { font: 600 10px/1 'Cinzel Variable', serif; letter-spacing: .3em; text-transform: uppercase; color: #d9a93c; margin-bottom: 14px; }
+.ly-c-now { display: block; width: 100%; min-height: 2.5em; font: 600 30px/1.2 'Cormorant Garamond', Georgia, serif; color: #f4f1e8; --ly-w-rest: #c8b8de; padding: 2px 4px; animation: ly-page .4s cubic-bezier(.2,.8,.2,1) both; }
+.ly-c-now:disabled { cursor: default; }
+.ly-c-next { display: block; width: 100%; margin-top: 12px; padding-top: 12px; border-top: 1px solid rgb(217 169 60 / .25); font-size: 15px; font-style: italic; color: var(--ly-past); }
+@media (hover: hover) { .ly-c-next:hover { color: #f4f1e8; } }
+@container (min-width: 48rem) { .ly-c-card { padding: 30px 40px 22px; } .ly-c-now { font-size: 44px; } .ly-c-next { font-size: 18px; } }
+@keyframes ly-page { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: none; } }
+.ly-c-card .ly-none, .ly-c-card .ly-skel { text-align: left; }
+.ly-c-card .ly-plain { text-align: center; color: #f4f1e8; }
+.ly-np-c .ly-np-panel { overflow: visible; }
+.ly-np-c .ly-c-card { max-height: 100%; display: flex; flex-direction: column; min-height: 0; }
+
+/* ---------- b: side sheet (d's full view too) ---------- */
+.ly-sheet { position: absolute; z-index: 40; right: 0; top: 0; bottom: var(--ly-bar-h, 96px); width: min(26rem, 100%); display: flex; flex-direction: column; background: #0a0826; border-left: 1px solid rgb(217 169 60 / .3); box-shadow: -24px 0 60px rgb(0 0 0 / .55); animation: ly-slide .35s cubic-bezier(.2,.8,.2,1) both; }
+@container (max-width: 47.99rem) { .ly-sheet { width: 100%; border-left: 0; border-top: 1px solid rgb(217 169 60 / .3); top: 56px; border-radius: 16px 16px 0 0; animation-name: ly-sheet-up; } }
+@keyframes ly-slide { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes ly-sheet-up { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+.ly-sheet-h { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 14px 10px 20px; border-bottom: 1px solid rgb(130 106 183 / .18); }
+.ly-sheet:focus { outline: none; }
+.ly-sheet-cap { color: #d9a93c; }
+.ly-sheet-title { font: 600 22px/1.2 'Cormorant Garamond', Georgia, serif; color: #f4e2a6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ly-sheet-body { position: relative; min-height: 0; flex: 1; display: flex; flex-direction: column; padding: 0 8px; }
+.ly-sheet .ly-source { padding: 8px 16px 12px; text-align: left; border-top: 1px solid rgb(130 106 183 / .15); }
+.ly-sheet .ly-plain { text-align: left; padding: 8px 14px 20px; }
+.ly-sheet .ly-none, .ly-sheet .ly-skel { padding: 16px 12px; }
+.ly-list-wrap { position: relative; min-height: 0; flex: 1; display: flex; }
+/* soft edges where lines scroll out (decor only: the lines under them are on their way out of view) */
+.ly-list-wrap::before, .ly-list-wrap::after { content: ''; position: absolute; left: 0; right: 0; height: 28px; z-index: 1; pointer-events: none; }
+.ly-list-wrap::before { top: 0; background: linear-gradient(#0a0826, rgb(10 8 38 / 0)); }
+.ly-list-wrap::after { bottom: 0; background: linear-gradient(rgb(10 8 38 / 0), #0a0826); }
+.ly-list { flex: 1; overflow-y: auto; padding: 30% 8px 55%; overscroll-behavior: contain; scroll-padding: 30%; }
+.ly-row { display: block; width: 100%; text-align: left; padding: 7px 10px; border-radius: 8px; font-size: 18px; line-height: 1.35; font-weight: 600; color: var(--ly-dim); transition: color .3s; }
+.ly-row.is-past { color: var(--ly-past); font-weight: 500; }
+.ly-row.is-now { color: #f4e2a6; font-size: 22px; font-weight: 700; --ly-w-rest: #c8b8de; }
+.ly-row.is-now .ly-w { --ly-w-rest: #c8b8de; }
+@media (hover: hover) { .ly-row:not(.is-now):hover { color: #f4f1e8; background: rgb(130 106 183 / .1); } }
+.ly-now-pill { position: absolute; z-index: 2; left: 50%; bottom: 14px; transform: translateX(-50%); background: #1a1450; border-color: #d9a93c; color: #f4e2a6; box-shadow: 0 8px 24px rgb(0 0 0 / .5); }
+
+/* ---------- d: bar line ---------- */
+.ly-strip { position: relative; z-index: 2; display: flex; align-items: baseline; gap: 10px; width: 100%; min-width: 0; margin: -4px 0 8px; padding: 3px 4px; text-align: left; color: #f4f1e8; border-radius: 8px; }
+.ly-strip > svg { flex-shrink: 0; align-self: center; color: color-mix(in oklab, var(--cv-accent, #d9a93c) 40%, #f4f1e8); }
+.ly-strip-now { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: italic 600 18px/1.25 'Cormorant Garamond', Georgia, serif; animation: ly-fade .35s ease both; }
+.ly-strip-next { display: none; min-width: 0; flex: 0 2 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: #f4f1e8; }
+@container (min-width: 48rem) { .ly-strip-next { display: block; } .ly-strip-next::before { content: '›  '; } }
+@media (hover: hover) { .ly-strip:hover .ly-strip-now { text-decoration: underline; text-decoration-color: rgb(244 241 232 / .4); text-underline-offset: 4px; } }
+@keyframes ly-fade { from { opacity: 0; } to { opacity: 1; } }
+
+/* reduced motion: no slides, no rises, no breathing (the karaoke fill steps per word, set in JS) */
+[data-motion='reduced'] :is(.ly-sheet, .ly-a-line, .ly-c-now, .ly-strip-now, .ly-skel span) { animation: none !important; transition: none !important; }

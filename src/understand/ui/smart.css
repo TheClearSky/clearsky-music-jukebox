@@ -1,0 +1,106 @@
+/* M9 WP6 smart filters, picker round m9r4 (SmartFilters.tsx). The app's paper title-card language on the black
+   ground: paper #f4f1e8 / ink #0b0a08 / violet ink #4b3d7a / red rule #c8102e / gold #d9a93c #f4e2a6 #e9d3a8 / lilac
+   #d8cdea. Every text colour here is >= 7:1 on its ground (measured). No green; cyan only
+   for the focus ring. Nothing follows the beat; motion is transform/opacity and stops under reduced motion. */
+
+/* ---------- shared: notes ---------- */
+.sm-note b { font-weight: 700; }
+.sm-link { margin-left: 6px; text-decoration: underline; text-underline-offset: 3px; font-weight: 700; color: inherit; }
+.fx-opt-hint { font-size: 11px; color: #4b3d7a; white-space: nowrap; }
+.fx-pop:not(.is-paper) .fx-opt-hint { color: #d8cdea; }
+.fx-opt-pending { margin-top: 4px; padding-top: 4px; border-top: 1px dashed rgb(75 61 122 / .45); }
+.fx-opt-pending .fx-opt-label { font-style: italic; }
+.fx-sentence-smart { display: block; margin-top: 2px; }
+
+/* Over the list: a smart filter leaves unmeasured songs out. */
+.sm-hidden { display: flex; align-items: center; gap: 10px; margin: 0 24px 10px; padding: 8px 10px 8px 12px; flex-shrink: 0; border-left: 3px solid #c8102e;
+  background: #0d0b2a; color: #d8cdea; animation: sm-in .25s cubic-bezier(.2,.8,.2,1); }
+.sm-hidden p { flex: 1; min-width: 0; font-size: 13px; line-height: 1.35; }
+.sm-hidden b { color: #f4e2a6; font-weight: 700; }
+.sm-hidden-dot { width: 8px; height: 8px; flex-shrink: 0; border-radius: 50%; border: 1.5px solid #f4e2a6; animation: sm-wait 1.6s ease-in-out infinite; }
+.sm-hidden-btn { flex-shrink: 0; padding: 5px 12px; border-radius: 999px; border: 1px solid #f4e2a6; color: #f4e2a6; font-size: 12px; font-weight: 600; white-space: nowrap; }
+@media (hover: hover) { .sm-hidden-btn:hover { background: #f4e2a6; color: #0b0a08; } }
+.sm-hidden-dot.is-still { animation: none; }
+@keyframes sm-in { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes sm-wait { 50% { transform: scale(.6); } }
+
+/* ---------- b: smart chips under the title card ---------- */
+.sm-chips-wrap { position: relative; flex-shrink: 0; }
+.sm-chips-wrap::after { content: ''; position: absolute; top: 0; right: 0; bottom: 0; width: 36px; pointer-events: none; background: linear-gradient(270deg, #000, transparent); }
+.sm-chips { display: flex; align-items: center; gap: 8px; padding: 12px 24px 2px; overflow-x: auto; scrollbar-width: none; }
+.sm-chips::-webkit-scrollbar { display: none; }
+.sm-chips-k { flex-shrink: 0; margin-right: 2px; font: 800 11px/1 'Barlow Condensed', var(--font-ui); letter-spacing: .32em; text-transform: uppercase; color: #d8cdea; }
+.sm-chip { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; padding: 6px 11px 6px 10px; border-radius: 3px; white-space: nowrap;
+  border: 1.5px solid rgb(244 241 232 / .5); background: transparent; color: #f4f1e8; font: 600 13px/1 var(--font-ui);
+  transition: background-color .18s, color .18s, border-color .18s, transform .22s cubic-bezier(.2,.8,.2,1), box-shadow .18s; }
+.sm-chip svg { color: #e9d3a8; }
+.sm-chip-n { font: 700 12px/1 'Cinzel Variable', serif; font-variant-numeric: lining-nums tabular-nums; color: #e9d3a8; }
+@media (hover: hover) { .sm-chip:hover:not(:disabled) { border-color: #f4e2a6; transform: translateY(-1px); } }
+.sm-chip:active:not(:disabled) { transform: scale(.97); }
+.sm-chip[aria-pressed='true'] { background: #f4f1e8; border-color: #f4f1e8; color: #0b0a08; box-shadow: inset 0 -3px 0 #c8102e; }
+.sm-chip[aria-pressed='true'] svg { color: #0b0a08; }
+.sm-chip[aria-pressed='true'] .sm-chip-n { color: #4b3d7a; }
+/* none to add: still readable (>= 7:1), told apart by a dashed edge and no count colour */
+.sm-chip:disabled { cursor: default; border-style: dashed; border-color: rgb(244 241 232 / .35); color: #d8cdea; }
+.sm-chip:disabled svg, .sm-chip:disabled .sm-chip-n { color: #d8cdea; }
+.fx-list[data-smart] .fx-opt:disabled { opacity: 1; }
+.fx-list[data-smart] .fx-opt:disabled .fx-box { border-style: dashed; }
+.fx-pop.is-paper .fx-list[data-smart] .fx-opt:disabled { color: #4b3d7a; }
+.sm-chip-wait { flex-shrink: 0; padding: 0 30px 0 6px; font-size: 12px; font-style: italic; color: #d8cdea; white-space: nowrap; }
+
+/* ---------- c: lenses ---------- */
+.sm-lens { display: flex; align-items: center; gap: 18px; padding: 12px 24px 0; flex-shrink: 0; overflow-x: auto; scrollbar-width: none; }
+.sm-lens::-webkit-scrollbar { display: none; }
+.sm-lens-k { flex-shrink: 0; font: 800 11px/1 'Barlow Condensed', var(--font-ui); letter-spacing: .32em; text-transform: uppercase; color: #d8cdea; }
+.sm-lens-btn { position: relative; flex-shrink: 0; padding: 6px 0; font: 600 13px/1 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; color: #d8cdea; }
+@media (hover: hover) { .sm-lens-btn:hover { color: #f4f1e8; } }
+.sm-lens-btn[aria-pressed='true'] { color: #f4f1e8; }
+.sm-lens-btn[aria-pressed='true']::after { content: ''; position: absolute; left: -4px; right: -4px; bottom: -2px; height: 3px; background: #c8102e; transform: skewX(-18deg);
+  animation: sm-swash .3s steps(5, end); transform-origin: left; }
+@keyframes sm-swash { from { clip-path: inset(0 100% 0 0); } }
+
+/* group header: a slim paper band (the title card in small) with its count and "Only these" */
+.sm-ghead { height: 100%; display: flex; align-items: center; padding: 0 12px 0 16px; }
+.sm-ghead-band { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 8px 0 14px; background: #f4f1e8; color: #0b0a08;
+  border-top: 3px double #0b0a08; border-bottom: 3px double #0b0a08; animation: sm-wipe .36s steps(6, end) backwards; }
+@keyframes sm-wipe { from { clip-path: inset(0 100% 0 0); } }
+.sm-ghead-k { flex-shrink: 0; font: 800 10px/1 'Barlow Condensed', var(--font-ui); letter-spacing: .3em; text-transform: uppercase; color: #4b3d7a; }
+.sm-ghead-name { flex-shrink: 0; font: 800 20px/1 'Shippori Mincho B1', 'Cormorant Garamond', serif; transform: scaleX(.8); transform-origin: left; margin-right: -12px; white-space: nowrap; }
+.sm-ghead-hint { flex: 1; min-width: 0; font-size: 12px; color: #4b3d7a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sm-ghead-n { flex-shrink: 0; font: 700 22px/1 'Cinzel Variable', serif; font-variant-numeric: lining-nums tabular-nums; color: transparent; -webkit-text-stroke: 1.2px #0b0a08; }
+.sm-ghead-keep { flex-shrink: 0; padding: 5px 10px; border-radius: 3px; font-size: 12px; font-weight: 700; color: #0b0a08; border: 1.5px solid #0b0a08; white-space: nowrap; }
+@media (hover: hover) { .sm-ghead-keep:hover { background: #0b0a08; color: #f4f1e8; } }
+.sm-ghead-keep[aria-pressed='true'] { background: #0b0a08; color: #f4f1e8; box-shadow: inset 0 -3px 0 #c8102e; }
+
+/* shape glyph on every row */
+.sm-glyph { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.sm-glyph svg { display: block; }
+.sm-glyph-bpm { width: 26px; text-align: right; font: 600 12px/1 var(--font-ui); font-variant-numeric: tabular-nums; color: #d8cdea; }
+.sm-glyph.is-wait svg { animation: sm-breathe 2.4s ease-in-out infinite; }
+@keyframes sm-breathe { 50% { opacity: .45; } }
+
+/* focus: cyan only */
+.sm-chip:focus-visible, .sm-lens-btn:focus-visible, .sm-ghead-keep:focus-visible, .sm-hidden-btn:focus-visible, .sm-link:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+
+[data-motion='reduced'] :is(.sm-hidden, .sm-hidden-dot, .sm-ghead-band, .sm-glyph.is-wait svg, .sm-lens-btn::after) { animation: none !important; }
+[data-motion='reduced'] .sm-chip { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  :is(.sm-hidden, .sm-hidden-dot, .sm-ghead-band, .sm-glyph.is-wait svg, .sm-lens-btn::after) { animation: none !important; }
+}
+
+/* ---------- phone ---------- */
+@container (max-width: 767px) {
+  .sm-chips { padding: 10px 12px 2px; gap: 6px; }
+  .sm-chips-k { display: none; }
+  .sm-chip { padding: 6px 9px; font-size: 12px; }
+  .sm-lens { padding: 10px 12px 0; gap: 13px; }
+  .sm-lens-k { display: none; }
+  .sm-hidden { margin: 0 12px 10px; flex-wrap: wrap; }
+  .sm-hidden p { flex-basis: calc(100% - 20px); }
+  .sm-ghead { padding: 0 8px; }
+  .sm-ghead-hint { display: none; }
+  .sm-ghead-n { margin-left: auto; }
+  .sm-ghead-name { font-size: 18px; }
+  .sm-glyph svg { width: 56px; }
+  .sm-glyph-bpm { display: none; }
+}

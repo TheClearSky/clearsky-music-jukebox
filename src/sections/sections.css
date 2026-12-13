@@ -1,0 +1,153 @@
+/* M9 WP4 song-section designs (picker round m9r1). Text is always paper (#f4f1e8) on night, the bar's --cv-deep
+   (>= 7:1 by the safe palette) or a section tile (>= 7:1, sections.test.ts); section colours are for graphics only.
+   No green; cyan only for focus rings. Nothing reacts to the beat. */
+.sx-wait { color: #f4f1e8; font-style: italic; font-size: 12px; }
+@keyframes sx-rise { from { opacity: 0; transform: translateY(6px); } }
+
+/* ---- A · Painted ribbon ---- */
+.sx-a { position: absolute; left: 0; right: 0; top: -10px; height: 24px; z-index: 4; touch-action: none; cursor: pointer; }
+/* the slider stays for keyboard seeking; the painted segments replace its look */
+/* The plain seek line hides only while the painted ribbon is actually there (not while sections are still being found,
+   nor for a song that has none): until then the bar seeks and shows progress exactly as before. */
+.pb:has(> .sx-a) .pb-seek .px-seek::-webkit-slider-runnable-track { background: transparent !important; }
+.pb:has(> .sx-a) .pb-seek .px-seek::-moz-range-track, .pb:has(> .sx-a) .pb-seek .px-seek::-moz-range-progress { background: transparent !important; }
+.pb:has(> .sx-a) .pb-seek { pointer-events: none; }
+.sx-a-seg { position: absolute; top: 0; bottom: 0; padding: 0; background: none; cursor: pointer; }
+.sx-a-paint { position: absolute; left: 1px; right: 1px; top: 10px; height: 6px; border-radius: 1px; pointer-events: none;
+  background: linear-gradient(90deg, var(--sx-fill) 0 var(--p), color-mix(in srgb, var(--sx-fill) 52%, #07061a) var(--p));
+  transition: top .15s, height .15s; }
+.sx-a-seg[data-on] .sx-a-paint, .sx-a-seg:focus-visible .sx-a-paint { top: 5px; height: 11px; }
+.sx-a-seg:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 1px; border-radius: 2px; }
+.sx-a-head { position: absolute; top: 6px; width: 3px; height: 14px; margin-left: -1.5px; border-radius: 2px; background: #f4f1e8; box-shadow: 0 0 0 1px var(--cv-deep); pointer-events: none; }
+/* m9r1-a: "show a ghost when scrubbing": while dragging, a faint playhead marks where you will land and a
+   faint wash joins it to the real playhead; the song keeps playing from where it is until you let go. */
+.sx-a-ghost { position: absolute; top: 4px; width: 3px; height: 18px; margin-left: -1.5px; border-radius: 2px; background: rgb(244 241 232 / .55); box-shadow: 0 0 0 1px rgb(0 0 0 / .35); pointer-events: none; }
+.sx-a-wash { position: absolute; top: 10px; height: 6px; background: rgb(244 241 232 / .22); pointer-events: none; }
+.sx-a-drop { position: absolute; top: 1px; margin-left: -4px; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 6px solid #f4f1e8; pointer-events: none; }
+.sx-a-tip { position: absolute; bottom: calc(100% + 4px); translate: -50% 0; display: flex; align-items: center; gap: 6px; white-space: nowrap; padding: 4px 9px; border-radius: 6px;
+  background: #0a0826; color: #f4f1e8; font-size: 12px; font-variant-numeric: tabular-nums; border: 1px solid rgb(244 241 232 / .3); box-shadow: 0 6px 18px rgb(0 0 0 / .55); pointer-events: none; }
+.sx-a-tip i { width: 8px; height: 8px; border-radius: 2px; }
+
+/* ---- B · Named lane (above the ribbon, inside the bar) ---- */
+.sx-has-b.pb-glow { padding-top: 42px; }
+.sx-has-b .pb-seek { top: 24px; }
+.sx-b { position: absolute; left: 0; right: 0; top: 5px; height: 21px; z-index: 3; }
+.sx-b-blk { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; gap: 3px; overflow: hidden; padding: 0 2px; white-space: nowrap;
+  background: var(--sx-tile); color: #f4f1e8; font-size: 11px; font-weight: 600; letter-spacing: .02em; border-top: 2px solid var(--sx-fill); box-shadow: inset -1px 0 0 var(--cv-deep); }
+.sx-b-blk svg { color: var(--sx-fill); flex-shrink: 0; }
+.sx-b-blk span { overflow: hidden; }
+.sx-b-blk[aria-current='true'] { box-shadow: inset 0 0 0 1.5px #f4f1e8; }
+.sx-b-blk:focus-visible { outline: 2px solid #6fe3ff; outline-offset: -2px; z-index: 1; }
+@media (hover: hover) { .sx-b-blk:hover { background: color-mix(in srgb, var(--sx-tile) 70%, #000); } }
+.sx-b-head { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: #f4f1e8; box-shadow: 0 0 0 1px var(--cv-deep); pointer-events: none; }
+.sx-b-wait { position: absolute; left: 18px; top: 50%; translate: 0 -50%; margin: 0; }
+
+/* ---- C · Smart skip ---- */
+.sx-c-line { display: flex; align-items: center; gap: 5px; margin-top: 2px; font-size: 12px; color: #f4f1e8; white-space: nowrap; overflow: hidden; }
+.sx-c-line i { width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; }
+.sx-c-line b { font-weight: 600; flex-shrink: 0; }
+.sx-c-next { overflow: hidden; text-overflow: ellipsis; }
+.sx-c-skip { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; padding: 8px 14px; border-radius: 6px; background: #0a0826; color: #f4f1e8; border: 1px solid rgb(244 241 232 / .6);
+  font-size: 13px; font-weight: 600; white-space: nowrap; animation: sx-rise .35s cubic-bezier(.2,.8,.2,1) both; }
+.sx-c-skip.is-drop svg { color: #e8657f; }
+.sx-c-skip:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+@media (hover: hover) { .sx-c-skip:hover { background: #000; border-color: #f4f1e8; } }
+@container (max-width: 767px) {
+  /* phone: the line keeps the playing section; the next one is what the floating button is for */
+  .sx-c-next { display: none; }
+  .sx-d-acts { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+  .sx-d-act { flex-shrink: 0; }
+  .sx-c-skip { position: absolute; right: 0; bottom: calc(100% + 22px); z-index: 5; padding: 10px 16px; box-shadow: 0 10px 28px rgb(0 0 0 / .65); }
+}
+
+/* ---- D · Section chips in Now Playing ---- */
+.sx-d { margin-top: 14px; }
+.sx-d-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 8px; }
+.sx-d-cap { color: #f4e2a6; }
+.sx-d-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.sx-d-act { display: inline-flex; align-items: center; gap: 5px; padding: 5px 11px; border-radius: 6px; font-size: 12px; font-weight: 600; background: #0a0826; color: #f4f1e8; border: 1px solid rgb(244 241 232 / .4); }
+.sx-d-act.is-drop svg { color: #e8657f; }
+.sx-d-act.is-hook svg { color: #f4e2a6; }
+.sx-d-act:focus-visible, .sx-d-chip:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+@media (hover: hover) { .sx-d-act:hover { background: #000; border-color: #f4f1e8; } .sx-d-chip:hover { background: color-mix(in srgb, var(--sx-tile) 70%, #000); } }
+.sx-d-row { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 3px; }
+.sx-d-row::-webkit-scrollbar { display: none; }
+.sx-d-chip { position: relative; flex-shrink: 0; display: flex; align-items: baseline; gap: 6px; padding: 7px 12px 9px; border-radius: 6px; overflow: hidden; text-align: left;
+  background: var(--sx-tile); color: #f4f1e8; border-top: 3px solid var(--sx-fill); }
+.sx-d-chip svg { color: var(--sx-fill); align-self: center; }
+.sx-d-chip b { font-size: 13px; font-weight: 600; }
+.sx-d-chip small { font-size: 11px; font-variant-numeric: tabular-nums; }
+.sx-d-chip[aria-current='true'] { box-shadow: inset 0 0 0 1.5px #f4f1e8; }
+.sx-d-chip[aria-current='true']::after { content: ''; position: absolute; left: 0; bottom: 0; height: 3px; width: var(--p); background: var(--sx-fill); }
+.sx-d-wait { margin: 4px 0 2px; }
+
+/* ---- E · Highlight pins ---- */
+.sx-has-e.pb-glow { padding-top: 30px; }
+.sx-e { position: absolute; left: 0; right: 0; top: 0; height: 0; z-index: 4; }
+.sx-e-build { position: absolute; bottom: 0; height: 12px; pointer-events: none; clip-path: polygon(0 100%, 100% 0, 100% 100%);
+  background: linear-gradient(90deg, rgb(224 160 112 / .15), rgb(224 160 112 / .8)); }
+.sx-e-pin { position: absolute; top: 3px; width: 28px; height: 26px; margin-left: -14px; display: flex; flex-direction: column; align-items: center; color: var(--sx-fill); border-radius: 6px; }
+.sx-e-stem { width: 1px; height: 5px; background: currentColor; }
+.sx-e-mark { display: flex; align-items: center; justify-content: center; width: 17px; height: 17px; border-radius: 50%; background: var(--cv-deep); box-shadow: 0 0 0 1.5px currentColor; transition: transform .2s; }
+.sx-e-pin.is-drop .sx-e-mark { width: 20px; height: 20px; }
+.sx-e-pin[data-past] .sx-e-mark { opacity: .55; }
+.sx-e-pin:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 0; }
+@media (hover: hover) { .sx-e-pin:hover .sx-e-mark { transform: scale(1.18); } }
+.sx-e-count { position: absolute; bottom: 16px; display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; padding: 5px 5px 5px 10px; border-radius: 6px;
+  background: #0a0826; color: #f4f1e8; border: 1px solid #e8657f; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; box-shadow: 0 8px 22px rgb(0 0 0 / .6); animation: sx-rise .3s both; }
+.sx-e-count svg { color: #e8657f; }
+.sx-e-skip { padding: 2px 8px; border-radius: 4px; background: #f4f1e8; color: #0b0a08; }
+.sx-e-count:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+
+[data-motion='reduced'] :is(.sx-c-skip, .sx-e-count) { animation: none; }
+[data-motion='reduced'] :is(.sx-a-paint, .sx-e-mark) { transition: none; }
+
+/* ---------- M9-R2 loading looks (the plain seek line stays visible and seekable underneath) ---------- */
+.sx-load { position: absolute; left: 0; right: 0; top: -10px; height: 24px; z-index: 4; pointer-events: none; }
+.sx-load-shine { position: absolute; left: 0; right: 0; top: 10px; height: 5px; overflow: hidden; }
+.sx-load-shine::after { content: ''; position: absolute; top: 0; bottom: 0; width: 22%; left: -22%;
+  background: linear-gradient(90deg, transparent, rgb(244 241 232 / .7), transparent); animation: sx-shine 1.9s ease-in-out infinite; }
+@keyframes sx-shine { to { left: 100%; } }
+.sx-load-block { position: absolute; top: 10px; height: 5px; border-left: 2px solid transparent; background-clip: padding-box;
+  background-color: rgb(244 241 232 / .16); animation: sx-breathe 1.6s ease-in-out infinite; }
+@keyframes sx-breathe { 50% { background-color: rgb(244 241 232 / .32); } }
+.sx-load-scan { position: absolute; top: 6px; height: 13px; overflow: hidden; }
+.sx-load-scan i { position: absolute; top: 0; width: 2px; height: 13px; border-radius: 1px; background: rgb(244 241 232 / .7); animation: sx-scan 1.4s cubic-bezier(.4,0,.6,1) infinite; }
+@keyframes sx-scan { from { left: 0; opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } to { left: 100%; opacity: 0; } }
+.sx-load-words { position: absolute; right: 18px; top: 19px; /* inside the bar, just under the line: clear of the song list */ font-size: 11px; font-style: italic; color: #f4f1e8;
+  text-shadow: 0 1px 2px rgb(0 0 0 / .8); white-space: nowrap; }
+.sx-load-words b { font-weight: 400; animation: sx-dot 1.2s infinite; }
+.sx-load-words b:nth-child(2) { animation-delay: .2s; }
+.sx-load-words b:nth-child(3) { animation-delay: .4s; }
+@keyframes sx-dot { 0%, 100% { opacity: .25; } 40% { opacity: 1; } }
+.sx-load-dots { position: absolute; left: 0; right: 0; top: 3px; height: 2px;
+  background: radial-gradient(circle, rgb(244 241 232 / .55) 1px, transparent 1.5px) 0 50% / 8px 2px repeat-x; animation: sx-dots 1.2s linear infinite; }
+@keyframes sx-dots { to { background-position-x: 8px; } }
+/* e: when the ribbon arrives, its colours paint in from left to right */
+.sx-a.is-reveal .sx-a-paint { animation: sx-paint .7s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--sx-i, 0) * 1ms); clip-path: inset(0 100% 0 0); }
+@keyframes sx-paint { to { clip-path: inset(0 0 0 0); } }
+[data-motion='reduced'] .sx-load-shine::after { animation: none !important; }
+[data-motion='reduced'] :is(.sx-load-block, .sx-load-scan i, .sx-load-words b, .sx-load-dots, .sx-a.is-reveal .sx-a-paint) { animation: none !important; clip-path: none !important; }
+@media (prefers-reduced-motion: reduce) { .sx-load-shine::after { animation: none !important; } :is(.sx-load-block, .sx-load-scan i, .sx-load-words b, .sx-load-dots, .sx-a.is-reveal .sx-a-paint) { animation: none !important; clip-path: none !important; } }
+
+/* ---------- M9-R3 where the sections switch lives ---------- */
+.sx-tg-chip { position: absolute; right: 10px; top: -34px; z-index: 5; display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;
+  font-size: 11px; color: #f4f1e8; background: rgb(12 9 30 / .88); border: 1px solid rgb(244 241 232 / .25); opacity: 0; transition: opacity .15s; }
+.sx-tg-chip:not(.is-on) { color: #cfc6e6; }
+.pb:hover .sx-tg-chip, .pb:focus-within .sx-tg-chip, .sx-tg-chip:focus-visible { opacity: 1; }
+@media (hover: none) { .sx-tg-chip { opacity: .85; } }
+.sx-tg-chip:focus-visible, .sx-tg-menu button:focus-visible, .sx-tg-np button:focus-visible, .sx-tg-bar:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+.sx-tg-menu { position: fixed; z-index: 80; translate: 0 -100%; padding: 4px; border-radius: 6px; background: #f4efe2; color: #14102a; box-shadow: 0 10px 30px rgb(0 0 0 / .5); }
+.sx-tg-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border-radius: 4px; font-size: 13px; white-space: nowrap; }
+.sx-tg-menu button:hover { background: rgb(20 16 42 / .08); }
+.sx-tg-menu kbd { margin-left: 14px; padding: 0 5px; border: 1px solid rgb(20 16 42 / .35); border-radius: 3px; font: 11px/16px inherit; }
+.sx-tg-np { display: flex; justify-content: center; margin: 6px 0 2px; }
+.sx-tg-np button { display: inline-flex; align-items: center; gap: 8px; padding: 5px 8px 5px 12px; border-radius: 999px; font-size: 12px; color: #f4f1e8; background: rgb(0 0 0 / .35); border: 1px solid rgb(244 241 232 / .2); }
+.sx-tg-knob { position: relative; width: 28px; height: 16px; border-radius: 999px; background: rgb(244 241 232 / .2); transition: background-color .15s; }
+.sx-tg-knob::after { content: ''; position: absolute; left: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #f4f1e8; transition: translate .15s; }
+.sx-tg-np button.is-on .sx-tg-knob { background: rgb(217 169 60 / .75); }
+.sx-tg-np button.is-on .sx-tg-knob::after { translate: 12px 0; }
+[data-motion='reduced'] :is(.sx-tg-knob, .sx-tg-knob::after, .sx-tg-chip) { transition: none; }
+/* a: PC widths only (the phone bar has no room: the title already shortens to a few letters) */
+.pb-snd.sx-tg-bar { display: none; }
+@container (min-width: 48rem) { .pb-snd.sx-tg-bar { display: flex; } }

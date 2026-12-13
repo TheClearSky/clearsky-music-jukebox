@@ -1,0 +1,292 @@
+/* M4-R3 "Paper menus": the title card's paper language on every popover and menu, four ways (menuSkin.ts). Every rule
+   sits under `.mk-<skin>` on the shell root, so a shell without `menuSkin` is untouched. Surfaces:
+     Queue + Sound cards   .pb-qcard (not .snd-card: "More like this" is restyled elsewhere and left out)
+     song ⋯ menu, phone "Play these" menu   .px-menu
+     filter phrase menus   .fx-pop          filter sheet   .fx-sheet (not .snd-sheet)
+     Add to playlist       .cv-add          lyrics popover .ly-pop (always the paper skin here)
+   The Sound card's instrument (the night-sky EQ is drawn on a canvas in night colours) stays a night window set into
+   the paper. ClearSky rules: text >= 7:1 on its own ground (measured), no green, cyan only
+   as the focus ring, no glow, gold only on ink or night (never on cream), red only as rules / swashes / the wax dot and (b, d) the words already sung,
+   motion = the existing opens (nothing added that moves with the music), reduced motion handled by proto.css. */
+
+.mk { --mk-paper: #f4f1e8; --mk-cream: #efe6d2; --mk-ink: #0b0a08; --mk-ink2: #3d362d; --mk-ink3: #433a31; --mk-red: #c8102e; --mk-wax: #7a1616; --mk-gold: #f4e2a6;
+  --mk-foil: linear-gradient(135deg, #f4e2a6, #d9a93c 28%, #8a6a22 50%, #e9d3a8 72%, #b8892d); }
+.mk :is(.pb-qcard:not(.snd-card), .px-menu, .fx-pop, .fx-sheet:not(.snd-sheet), .cv-add, .ly-pop) :not(input, textarea):focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+.mk .fx-pop.is-paper .fx-pop-h small { letter-spacing: .14em; }
+
+/* ======================================================================================================
+   Shared by the three paper-bodied skins (a paper, c card, d strap): ink on paper inside every surface.
+   ====================================================================================================== */
+.mk:is(.mk-paper, .mk-card, .mk-strap) :is(.pb-qcard:not(.snd-card), .px-menu, .fx-pop, .fx-sheet:not(.snd-sheet), .cv-add) { color: var(--mk-ink); }
+/* queue body */
+.mk:is(.mk-paper, .mk-card, .mk-strap) .pb-qcard:not(.snd-card) :is(.text-paper, .px-qfrom b, .px-qone b, .px-qlink) { color: var(--mk-ink); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .pb-qcard:not(.snd-card) :is(.text-lilac, .px-qfrom, .px-qmeta, .px-qsub, .px-qend, .px-qfoot, .px-cap) { color: var(--mk-ink2); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .pb-qcard:not(.snd-card) .px-qfrom b { font-weight: 700; }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .pb-qcard:not(.snd-card) .px-qtag { color: var(--mk-wax); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .pb-qcard:not(.snd-card) :is(.px-qhead, .px-q-now) { border-bottom: 1.5px solid var(--mk-ink); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .pb-qcard:not(.snd-card) .px-qfoot { border-top: 1px solid rgb(11 10 8 / .3); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .pb-qcard:not(.snd-card) :is(.px-qone, .px-qend.is-stop) { background: transparent; border: 1.5px solid var(--mk-ink); border-radius: 2px; color: var(--mk-ink); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) :is(.pb-qcard:not(.snd-card), .fx-sheet:not(.snd-sheet), .cv-add, .px-menu, .fx-pop) .px-ibtn { color: var(--mk-ink); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .pb-qcard:not(.snd-card) .px-q-act { opacity: .8; }
+@media (hover: hover) { .mk:is(.mk-paper, .mk-strap) .pb-qcard:not(.snd-card) .px-q-row:hover { background: rgb(11 10 8 / .07); } }
+/* filter phrase menus + lists */
+.mk:is(.mk-paper, .mk-card, .mk-strap) :is(.fx-pop, .fx-sheet) :is(.fx-opt, .fx-opt-label) { color: var(--mk-ink); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) :is(.fx-pop, .fx-sheet) :is(.fx-opt-n, .fx-note, .fx-empty, .fx-pop-h small, .fx-sec-h small, .fx-barn, .fx-tile-n) { color: var(--mk-ink2); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) :is(.fx-pop, .fx-sheet) .fx-box { border-color: var(--mk-ink); color: var(--mk-paper); border-radius: 2px; }
+.mk:is(.mk-paper, .mk-card, .mk-strap) :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] .fx-box { background: var(--mk-ink); border-color: var(--mk-ink); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] .fx-opt-label { font-weight: 700; }
+.mk:is(.mk-paper, .mk-card, .mk-strap) :is(.fx-pop, .fx-sheet) .fx-list-q { background: transparent; border: 0; border-bottom: 1.5px solid rgb(11 10 8 / .45); border-radius: 0; color: var(--mk-ink); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) :is(.fx-pop, .fx-sheet) .fx-list-q::placeholder { color: var(--mk-ink3); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) :is(.fx-pop, .fx-sheet) .fx-pop-h { color: var(--mk-ink); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .fx-pop .fx-pop-foot { color: var(--mk-ink2); border-top-color: rgb(11 10 8 / .3); }
+@media (hover: hover) { .mk:is(.mk-paper, .mk-card, .mk-strap) :is(.fx-pop, .fx-sheet) .fx-opt:hover:not(:disabled) { background: rgb(11 10 8 / .07); } }
+/* filter sheet body */
+.mk:is(.mk-paper, .mk-card, .mk-strap) .fx-sheet:not(.snd-sheet) :is(.fx-sheet-h h2, .fx-sec-h, .fx-barlabel, .fx-tile-l) { color: var(--mk-ink); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile) { background: transparent; border: 1.5px solid rgb(11 10 8 / .55); border-radius: 2px; }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .fx-sheet:not(.snd-sheet) .fx-barfill { background: linear-gradient(180deg, #433a31, #0b0a08); border-radius: 1px; }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .fx-sheet:not(.snd-sheet) .fx-tile-g { color: var(--mk-ink2); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile)[aria-pressed='true'] { background: var(--mk-ink); border-color: var(--mk-ink); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile)[aria-pressed='true'] :is(.fx-barlabel, .fx-tile-l, .fx-tile-g) { color: var(--mk-gold); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile)[aria-pressed='true'] :is(.fx-barn, .fx-tile-n) { color: #cfc6b2; }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .fx-sheet:not(.snd-sheet) .fx-barbtn[aria-pressed='true'] .fx-barfill { background: linear-gradient(180deg, #fff1c2, #d9a93c); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .fx-sheet:not(.snd-sheet) .fx-sheet-f { border-top: 3px double var(--mk-ink); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .fx-sheet:not(.snd-sheet) .fx-clear { color: var(--mk-ink); text-decoration: underline; text-underline-offset: 3px; }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .fx-sheet:not(.snd-sheet) .fx-clear:disabled { color: var(--mk-ink3); text-decoration: none; }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .fx-sheet:not(.snd-sheet) .fx-show { background: var(--mk-ink); color: var(--mk-gold); border-radius: 2px; }
+/* song menus */
+.mk:is(.mk-paper, .mk-card, .mk-strap) .px-menu-item { color: var(--mk-ink); border-radius: 2px; }
+/* Add to playlist */
+.mk:is(.mk-paper, .mk-card, .mk-strap) .cv-add :is(.cv-add-h, .text-paper, .cv-add-row) { color: var(--mk-ink); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .cv-add .text-lilac { color: var(--mk-ink2); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .cv-add .cv-add-in { background: transparent; border: 0; border-bottom: 1.5px solid var(--mk-ink); border-radius: 0; color: var(--mk-ink); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .cv-add .cv-add-in::placeholder { color: var(--mk-ink3); }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .cv-add .cv-add-go { background: var(--mk-ink); color: var(--mk-gold); border-radius: 2px; }
+@media (hover: hover) { .mk:is(.mk-paper, .mk-card, .mk-strap) .cv-add .cv-add-row:hover { background: rgb(11 10 8 / .07); } }
+/* the Sound card's instrument: a night window set into the paper, ink-framed */
+.mk:is(.mk-paper, .mk-card, .mk-strap) .pb-scard > header + div { margin: 6px 14px 14px; background: #0a0826; border-radius: 2px; box-shadow: 0 0 0 1.5px var(--mk-ink); color: #f4f1e8; }
+.mk:is(.mk-paper, .mk-card, .mk-strap) .pb-scard > header + div .px-ibtn { color: #c2b0d8; }
+
+/* ======================================================================================================
+   a · paper  - Title-card paper: every surface is the M4-R2 lyrics popover. Paper, a 1.5 px ink frame printed 5 px
+   inside the edge, the header between double ink rules with the squeezed Shippori title, square corners. Hover /
+   focus / chosen rows are stamped into the ink band with gold type (the sung line's band).
+   ====================================================================================================== */
+.mk-paper :is(.pb-qcard:not(.snd-card), .fx-sheet:not(.snd-sheet), .cv-add, .px-menu) { background: linear-gradient(180deg, #f4f1e8 0%, #f2ede1 55%, #ece3cf 100%); border: 0; border-radius: 3px;
+  box-shadow: inset 0 0 0 5px #f4f1e8, inset 0 0 0 6.5px var(--mk-ink), 0 0 0 1px var(--mk-ink), 0 30px 80px rgb(0 0 0 / .75); }
+.mk-paper .px-menu { background: #f4f1e8; padding: 10px; box-shadow: inset 0 0 0 4px #f4f1e8, inset 0 0 0 5.5px var(--mk-ink), 0 0 0 1px var(--mk-ink), 0 18px 40px rgb(0 0 0 / .6); }
+.mk-paper .pb-qcard:not(.snd-card) > header { margin: 16px 18px 0 22px; padding: 10px 0 10px; border-top: 3px double var(--mk-ink); border-bottom: 3px double var(--mk-ink); }
+.mk-paper :is(.pb-qcard:not(.snd-card) .pb-qtitle, .fx-sheet:not(.snd-sheet) .fx-sheet-h h2) { font: 800 28px/1.08 'Shippori Mincho B1', Georgia, serif; color: var(--mk-ink); transform: scaleX(.8); transform-origin: left; }
+.mk-paper .pb-qcard:not(.snd-card) .px-qhead { margin: 0 10px 0 14px; padding-left: 0; padding-right: 0; }
+.mk-paper .fx-sheet:not(.snd-sheet) .fx-sheet-h { margin: 16px 18px 6px 22px; padding: 10px 0 10px; border-top: 3px double var(--mk-ink); border-bottom: 3px double var(--mk-ink); }
+.mk-paper .fx-sheet:not(.snd-sheet) .fx-sheet-body { padding: 0 22px 12px; }
+.mk-paper .fx-sheet:not(.snd-sheet) .fx-sheet-f { margin: 0 18px 12px 22px; padding: 12px 0 4px; }
+.mk-paper .cv-add { padding: 22px 24px; }
+.mk-paper .cv-add .cv-add-h { font: 800 11px/1.2 'Barlow Condensed', 'Arial Narrow', sans-serif; letter-spacing: .32em; padding: 0 0 8px; border-bottom: 3px double var(--mk-ink); }
+/* the stamp: chosen / hovered / focused rows */
+.mk-paper :is(.px-menu-item:hover, .px-menu-item:focus-visible) { background: var(--mk-ink); color: var(--mk-gold); box-shadow: 3px 3px 0 rgb(11 10 8 / .16); }
+@media (hover: hover) { .mk-paper .cv-add .cv-add-row:hover { background: var(--mk-ink); color: var(--mk-gold); } .mk-paper .cv-add .cv-add-row:hover .text-lilac { color: #cfc6b2; } }
+.mk-paper :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] { background: var(--mk-ink); }
+.mk-paper :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] .fx-opt-label { color: var(--mk-gold); }
+.mk-paper :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] .fx-opt-n { color: #cfc6b2; }
+.mk-paper :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] .fx-box { border-color: var(--mk-gold); color: var(--mk-gold); }
+@media (hover: hover) { .mk-paper :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true']:hover:not(:disabled) { background: #1d1a15; } }
+/* the filter phrase menu: same frame, caret kept */
+.mk-paper .fx-pop.is-paper { border: 0; border-radius: 3px; padding: 12px 12px 12px; box-shadow: inset 0 0 0 4px #f4f1e8, inset 0 0 0 5.5px var(--mk-ink), 0 0 0 1px var(--mk-ink), 0 18px 44px rgb(0 0 0 / .55); }
+.mk-paper .fx-pop.is-paper::before { border-color: var(--mk-ink); top: -7px; }
+.mk-paper .fx-pop.is-paper.is-up::before { top: auto; bottom: -7px; }
+.mk-paper .fx-pop.is-paper .fx-pop-h { font: 800 20px/1.1 'Shippori Mincho B1', Georgia, serif; border-top: 3px double var(--mk-ink); border-bottom: 3px double var(--mk-ink); margin: 0 2px 6px; padding: 8px 2px 7px; }
+/* buttons on paper */
+.mk-paper :is(.pb-qcard:not(.snd-card), .cv-add) .px-pill:not(.is-gold) { color: var(--mk-ink); border-color: var(--mk-ink); border-radius: 2px; }
+
+/* ======================================================================================================
+   b · band  - Paper band: each surface keeps the night panel, framed by a 1.5 px paper line; a paper title-card band
+   (double ink rule under it, squeezed serif title) caps it. The chosen / hovered row is a paper slip with ink type and
+   a short red swash, the inverse of the band.
+   ====================================================================================================== */
+.mk-band :is(.pb-qcard:not(.snd-card), .fx-sheet:not(.snd-sheet), .cv-add, .px-menu, .fx-pop) { background: #0a0826; border: 1.5px solid var(--mk-paper); border-radius: 3px; box-shadow: 0 30px 80px rgb(0 0 0 / .75); }
+.mk-band .pb-qcard:not(.snd-card) > header, .mk-band .fx-sheet:not(.snd-sheet) .fx-sheet-h { background: var(--mk-paper); padding: 14px 12px 11px 18px; border-bottom: 3px double var(--mk-ink); }
+.mk-band .cv-add .cv-add-h { margin: -20px -20px 12px; padding: 14px 20px 11px; background: var(--mk-paper); color: var(--mk-ink); border-bottom: 3px double var(--mk-ink);
+  font: 800 11px/1.2 'Barlow Condensed', 'Arial Narrow', sans-serif; letter-spacing: .32em; }
+.mk-band :is(.pb-qcard:not(.snd-card) .pb-qtitle, .fx-sheet:not(.snd-sheet) .fx-sheet-h h2) { font: 800 28px/1.08 'Shippori Mincho B1', Georgia, serif; color: var(--mk-ink); transform: scaleX(.8); transform-origin: left; }
+.mk-band :is(.pb-qcard:not(.snd-card) > header, .fx-sheet-h) .px-ibtn { color: var(--mk-ink); }
+.mk-band .px-menu { padding: 12px 6px 6px; border-top: 6px solid var(--mk-paper); }
+.mk-band .fx-pop.is-paper { padding: 0 8px 8px; overflow: visible; }
+.mk-band .fx-pop.is-paper .fx-pop-h { margin: 0 -8px 8px; padding: 12px 14px 9px; background: var(--mk-paper); color: var(--mk-ink); border-bottom: 3px double var(--mk-ink); font: 800 20px/1.1 'Shippori Mincho B1', Georgia, serif; border-top: 0; }
+.mk-band .fx-pop.is-paper .fx-pop-h small { color: var(--mk-ink2); }
+.mk-band .fx-pop.is-paper::before { border-color: var(--mk-paper); background: var(--mk-paper); top: -9px; }
+.mk-band .fx-pop.is-paper.is-up::before { top: auto; bottom: -9px; background: #0a0826; }
+/* night body: the night panel's own colours, lifted where they sat under 7:1 */
+.mk-band :is(.fx-pop, .fx-sheet) :is(.fx-opt, .fx-opt-label) { color: #f4f1e8; }
+.mk-band :is(.fx-pop, .fx-sheet, .pb-qcard) :is(.fx-opt-n, .fx-note, .fx-empty, .fx-pop-foot, .fx-sec-h small, .fx-barn, .fx-tile-n, .sp-h span) { color: #c2b0d8; }
+.mk-band :is(.fx-pop, .fx-sheet) .fx-box { border-color: #d8cdea; border-radius: 2px; color: var(--mk-ink); }
+.mk-band :is(.fx-pop, .fx-sheet) .fx-list-q { background: #05041a; border: 1px solid rgb(244 241 232 / .45); border-radius: 2px; color: #f4f1e8; }
+.mk-band :is(.fx-pop, .fx-sheet) .fx-list-q::placeholder { color: #c2b0d8; }
+/* the slip */
+.mk-band :is(.px-menu-item:hover, .px-menu-item:focus-visible) { background: var(--mk-paper); color: var(--mk-ink); box-shadow: inset 4px 0 0 var(--mk-red); border-radius: 0; }
+@media (hover: hover) { .mk-band .cv-add .cv-add-row:hover { background: var(--mk-paper); color: var(--mk-ink); box-shadow: inset 4px 0 0 var(--mk-red); border-radius: 0; } .mk-band .cv-add .cv-add-row:hover .text-lilac { color: var(--mk-ink2); } }
+.mk-band :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] { background: var(--mk-paper); box-shadow: inset 4px 0 0 var(--mk-red); border-radius: 0; }
+.mk-band :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] :is(.fx-opt-label) { color: var(--mk-ink); font-weight: 700; }
+.mk-band :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] .fx-opt-n { color: var(--mk-ink2); }
+.mk-band :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] .fx-box { background: var(--mk-ink); border-color: var(--mk-ink); color: var(--mk-paper); }
+@media (hover: hover) { .mk-band :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true']:hover:not(:disabled) { background: #e9e4d6; } }
+.mk-band .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile) { border-radius: 2px; }
+.mk-band .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile)[aria-pressed='true'] { background: var(--mk-paper); border-color: var(--mk-paper); box-shadow: inset 0 -3px 0 var(--mk-red); }
+.mk-band .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile)[aria-pressed='true'] :is(.fx-barlabel, .fx-tile-l, .fx-tile-g) { color: var(--mk-ink); }
+.mk-band .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile)[aria-pressed='true'] :is(.fx-barn, .fx-tile-n) { color: var(--mk-ink2); }
+.mk-band .fx-sheet:not(.snd-sheet) .fx-barbtn[aria-pressed='true'] .fx-barfill { background: linear-gradient(180deg, #433a31, #0b0a08); }
+.mk-band .fx-sheet:not(.snd-sheet) .fx-show, .mk-band .cv-add .cv-add-go { background: var(--mk-paper); color: var(--mk-ink); border-radius: 2px; }
+.mk-band .fx-sheet:not(.snd-sheet) .fx-sheet-f { border-top: 1.5px solid rgb(244 241 232 / .5); }
+.mk-band .cv-add { border-radius: 3px; }
+.mk-band .cv-add .cv-add-in { border-radius: 2px; border-color: rgb(244 241 232 / .45); }
+.mk-band .pb-qcard:not(.snd-card) .px-qhead { border-bottom-color: rgb(244 241 232 / .3); }
+
+/* ======================================================================================================
+   c · card  - Playing card: cream card stock inside a gilt (gold-foil) edge, an ink hairline just inside it, ✦ corner
+   indices, centred Cinzel caps for the name over a fine double rule. Chosen / hovered rows are ink-stamped, with a
+   wax-red seal dot; ticked filters are round wax seals. Gold touches only the edge and type on ink.
+   ====================================================================================================== */
+.mk-card :is(.pb-qcard:not(.snd-card), .fx-sheet:not(.snd-sheet), .cv-add, .px-menu, .fx-pop) { border: 3px solid transparent; border-radius: 7px;
+  background: linear-gradient(var(--mk-cream), var(--mk-cream)) padding-box, var(--mk-foil) border-box;
+  box-shadow: inset 0 0 0 4px var(--mk-cream), inset 0 0 0 5px var(--mk-ink), 0 30px 80px rgb(0 0 0 / .75); }
+.mk-card .pb-qcard:not(.snd-card)::after, .mk-card .fx-sheet:not(.snd-sheet)::after, .mk-card .cv-add::after { content: '\2726' / ''; position: absolute; left: 12px; top: 9px; font: 600 15px/1 'Cinzel Variable', serif; color: var(--mk-ink); pointer-events: none; }
+.mk-card .cv-add { position: relative; padding: 24px 24px 22px; }
+.mk-card .pb-qcard:not(.snd-card) > header, .mk-card .fx-sheet:not(.snd-sheet) .fx-sheet-h { position: relative; justify-content: center; margin: 14px 18px 0; padding: 8px 40px 10px; border-bottom: 1px solid var(--mk-ink); box-shadow: 0 3px 0 var(--mk-cream), 0 4px 0 var(--mk-ink); }
+.mk-card :is(.pb-qcard:not(.snd-card) > header, .fx-sheet-h) .px-ibtn { position: absolute; right: -8px; top: 0; }
+.mk-card :is(.pb-qcard:not(.snd-card) .pb-qtitle, .fx-sheet:not(.snd-sheet) .fx-sheet-h h2) { font: 700 17px/1.2 'Cinzel Variable', serif; letter-spacing: .24em; text-transform: uppercase; color: var(--mk-ink); }
+.mk-card .cv-add .cv-add-h { font: 700 13px/1.2 'Cinzel Variable', serif; letter-spacing: .24em; text-align: center; padding-bottom: 8px; border-bottom: 1px solid var(--mk-ink); box-shadow: 0 3px 0 var(--mk-cream), 0 4px 0 var(--mk-ink); }
+.mk-card .cv-add .text-lilac { text-align: center; margin-top: 10px; }
+.mk-card .pb-qcard:not(.snd-card) .px-qhead { border-bottom: 1px solid rgb(11 10 8 / .45); margin-top: 6px; }
+.mk-card .px-menu { padding: 8px; }
+.mk-card .fx-pop.is-paper { padding: 10px 10px 10px; }
+.mk-card .fx-pop.is-paper::before { background: var(--mk-cream); border-color: #b8892d; border-width: 3px 0 0 3px; top: -9px; }
+.mk-card .fx-pop.is-paper.is-up::before { top: auto; bottom: -9px; }
+.mk-card .fx-pop.is-paper .fx-pop-h { justify-content: center; font: 700 14px/1.2 'Cinzel Variable', serif; letter-spacing: .2em; text-transform: uppercase; border-bottom: 1px solid var(--mk-ink); box-shadow: 0 3px 0 var(--mk-cream), 0 4px 0 var(--mk-ink); margin: 2px 4px 10px; padding: 6px 2px 7px; }
+/* the stamp + wax dot */
+.mk-card :is(.px-menu-item:hover, .px-menu-item:focus-visible) { background: var(--mk-ink); color: var(--mk-cream); }
+.mk-card .px-menu-item { position: relative; padding-left: 22px; }
+.mk-card :is(.px-menu-item:hover, .px-menu-item:focus-visible)::before { content: ''; position: absolute; left: 8px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: #b3262b; box-shadow: 0 0 0 1.5px var(--mk-cream); }
+@media (hover: hover) {
+  .mk-card .cv-add .cv-add-row:hover { background: var(--mk-ink); color: var(--mk-cream); border-radius: 2px; }
+  .mk-card .cv-add .cv-add-row:hover .text-lilac { color: #cfc6b2; }
+  .mk-card .pb-qcard:not(.snd-card) .px-q-row:hover { background: var(--mk-ink); }
+  .mk-card .pb-qcard:not(.snd-card) .px-q-row:hover :is(.text-paper, .px-ibtn) { color: var(--mk-cream); }
+  .mk-card .pb-qcard:not(.snd-card) .px-q-row:hover .text-lilac { color: #cfc6b2; }
+}
+.mk-card :is(.fx-pop, .fx-sheet) .fx-box { border-radius: 50%; }
+.mk-card :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] .fx-box { background: var(--mk-wax); border-color: var(--mk-wax); color: var(--mk-cream); box-shadow: 0 0 0 2px var(--mk-cream), 0 0 0 3px var(--mk-wax); }
+.mk-card .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile) { border-radius: 5px; }
+.mk-card .fx-sheet:not(.snd-sheet) .fx-sheet-body { padding: 0 22px 12px; }
+.mk-card .fx-sheet:not(.snd-sheet) .fx-sheet-f { margin: 0 14px 10px; padding: 12px 6px 4px; border-top: 1px solid var(--mk-ink); }
+.mk-card .fx-sheet:not(.snd-sheet) .fx-show, .mk-card .cv-add .cv-add-go { border-radius: 3px; font-family: 'Cinzel Variable', serif; letter-spacing: .08em; }
+.mk-card :is(.pb-qcard:not(.snd-card), .cv-add) .px-pill:not(.is-gold) { color: var(--mk-ink); border-color: var(--mk-ink); border-radius: 3px; }
+.mk-card .pb-scard > header + div { margin: 8px 16px 16px; }
+
+/* ======================================================================================================
+   d · strap  - Ink strap: paper with a 1.5 px ink edge and a black spine down the left that carries the name in
+   tracked Barlow caps (the title card's vertical strap), a red tick at its top. Rows are ruled like a ledger; the
+   chosen / hovered row gets a red swash at its left and heavier ink.
+   ====================================================================================================== */
+.mk-strap :is(.pb-qcard:not(.snd-card), .fx-sheet:not(.snd-sheet), .cv-add, .px-menu, .fx-pop) { background: var(--mk-paper); border: 1.5px solid var(--mk-ink); border-radius: 2px; box-shadow: 0 30px 80px rgb(0 0 0 / .75); }
+.mk-strap :is(.pb-qcard:not(.snd-card), .fx-sheet:not(.snd-sheet)) { padding-left: 46px; }
+.mk-strap .cv-add { position: relative; min-height: 200px; padding: 18px 20px 18px 64px; }
+/* the spine is printed on the paper, 5 px in from the edge, so the paper shows round it against the dark app */
+.mk.mk-strap :is(.pb-qcard:not(.snd-card) .pb-qtitle, .fx-sheet:not(.snd-sheet) .fx-sheet-h h2, .cv-add .cv-add-h) { position: absolute; left: 5px; top: 5px; bottom: 5px; width: 36px; margin: 0; padding: 26px 0; white-space: nowrap;
+  display: flex; align-items: center; justify-content: flex-end; writing-mode: vertical-rl; transform: rotate(180deg); background: var(--mk-ink); color: var(--mk-paper);
+  font: 800 14px/1 'Barlow Condensed', 'Arial Narrow', sans-serif; letter-spacing: .34em; text-transform: uppercase; }
+.mk-strap .pb-qcard:not(.snd-card)::after, .mk-strap .fx-sheet:not(.snd-sheet)::after, .mk-strap .cv-add::after { content: ''; position: absolute; left: 13px; top: 15px; z-index: 1; width: 20px; height: 3px; background: var(--mk-red); pointer-events: none; }
+.mk-strap .pb-qcard:not(.snd-card) > header, .mk-strap .fx-sheet:not(.snd-sheet) .fx-sheet-h { justify-content: flex-end; min-height: 44px; padding: 6px 6px 4px 16px; }
+.mk-strap .px-menu { padding: 6px 6px 6px 14px; border-left-width: 9px; }
+.mk-strap .fx-pop.is-paper { border-left-width: 9px; padding: 8px 8px 10px 10px; }
+.mk-strap .fx-pop.is-paper::before { border-color: var(--mk-ink); }
+.mk-strap .fx-pop.is-paper .fx-pop-h { font: 800 13px/1.2 'Barlow Condensed', 'Arial Narrow', sans-serif; letter-spacing: .26em; text-transform: uppercase; border-bottom: 1.5px solid var(--mk-ink); }
+/* ledger rules */
+.mk-strap .pb-qcard:not(.snd-card) .px-q-row, .mk-strap :is(.fx-pop, .fx-sheet) .fx-list li, .mk-strap .cv-add .cv-add-row, .mk-strap .px-menu-item { border-bottom: 1px solid rgb(11 10 8 / .16); border-radius: 0; }
+.mk-strap .pb-qcard:not(.snd-card) :is(.px-qsub, .px-cap) { font: 800 11px/1.2 'Barlow Condensed', 'Arial Narrow', sans-serif; letter-spacing: .2em; text-transform: uppercase; color: var(--mk-ink); }
+/* the swash */
+.mk-strap :is(.px-menu-item:hover, .px-menu-item:focus-visible) { background: rgb(11 10 8 / .06); box-shadow: inset 4px 0 0 var(--mk-red); font-weight: 700; }
+@media (hover: hover) {
+  .mk-strap .cv-add .cv-add-row:hover, .mk-strap .pb-qcard:not(.snd-card) .px-q-row:hover { background: rgb(11 10 8 / .06); box-shadow: inset 4px 0 0 var(--mk-red); }
+}
+.mk-strap :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] { box-shadow: inset 4px 0 0 var(--mk-red); border-radius: 0; }
+.mk-strap .fx-sheet:not(.snd-sheet) .fx-sec-h { font: 800 12px/1 'Barlow Condensed', 'Arial Narrow', sans-serif; letter-spacing: .24em; border-bottom: 1.5px solid var(--mk-ink); padding-bottom: 5px; }
+.mk-strap .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile)[aria-pressed='true'] { box-shadow: inset 0 -3px 0 var(--mk-red); }
+.mk-strap .fx-sheet:not(.snd-sheet) .fx-sheet-f { border-top: 1.5px solid var(--mk-ink); }
+.mk-strap :is(.fx-sheet:not(.snd-sheet) .fx-show, .cv-add .cv-add-go) { font: 800 13px/1 'Barlow Condensed', 'Arial Narrow', sans-serif; letter-spacing: .2em; text-transform: uppercase; color: var(--mk-paper); }
+.mk-strap :is(.pb-qcard:not(.snd-card), .cv-add) .px-pill:not(.is-gold) { color: var(--mk-ink); border-color: var(--mk-ink); border-radius: 2px; }
+.mk-strap .pb-scard > header + div { margin: 0 12px 12px 12px; }
+
+/* ---------- phones: the cards keep their places (bar.css); the strap narrows ---------- */
+@container (max-width: 767px) {
+  .mk-strap :is(.pb-qcard:not(.snd-card), .fx-sheet:not(.snd-sheet)) { padding-left: 40px; }
+  .mk.mk-strap :is(.pb-qcard:not(.snd-card) .pb-qtitle, .fx-sheet:not(.snd-sheet) .fx-sheet-h h2, .cv-add .cv-add-h) { width: 30px; left: 4px; top: 4px; bottom: 4px; font-size: 13px; }
+  .mk-strap .pb-qcard:not(.snd-card)::after, .mk-strap .fx-sheet:not(.snd-sheet)::after, .mk-strap .cv-add::after { left: 9px; top: 13px; width: 20px; }
+  .mk-strap .cv-add { padding-left: 54px; }
+  .mk:is(.mk-paper, .mk-card, .mk-strap) .pb-scard > header + div { margin-left: 8px; margin-right: 8px; }
+  .mk:is(.mk-paper, .mk-band, .mk-card, .mk-strap) .fx-sheet:not(.snd-sheet) { border-radius: 3px 3px 0 0; }
+}
+
+/* ======================================================================================================
+   The lyrics popover in each skin. a = exactly the App's paper popover (skins.css), so nothing here.
+   ====================================================================================================== */
+/* b · band: night body under a paper band; the sung line is the paper slip (ink words, red swash under it) */
+.mk-band .ly-pop.ly-skin-paper { background: #0a0826; box-shadow: 0 0 0 1.5px var(--mk-paper), 0 30px 80px rgb(0 0 0 / .75); }
+.mk-band .ly-pop .ly-sheet-h { margin: 0; padding: 16px 14px 12px 20px; background: var(--mk-paper); border-top: 0; border-bottom: 3px double var(--mk-ink); }
+.mk-band .ly-pop .ly-sheet-body { padding: 0 10px 0 12px; }
+.mk-band .ly-pop .ly-list-wrap::before { background: linear-gradient(#0a0826, rgb(10 8 38 / 0)); }
+.mk-band .ly-pop .ly-list-wrap::after { background: linear-gradient(rgb(10 8 38 / 0), #0a0826); }
+.mk-band .ly-pop .ly-row { color: #d8cdea; }
+.mk-band .ly-pop .ly-row.is-past { color: #c2b0d8; }
+.mk-band .ly-pop .ly-row.is-now { background: var(--mk-paper); color: var(--mk-ink); --ly-w-rest: #433a31; box-shadow: inset 4px 0 0 var(--mk-red); }
+.mk-band .ly-pop .ly-row.is-now .ly-w { --ly-w-rest: #433a31; background-image: linear-gradient(90deg, var(--mk-wax) calc(var(--p, 0) * 100%), var(--ly-w-rest) calc(var(--p, 0) * 100%)); }
+.mk-band .ly-pop .ly-row.is-now::after { display: none; }
+.mk-band .ly-pop .ly-row.is-now .ly-gap { color: var(--mk-ink2); }
+.mk-band .ly-pop :is(.ly-gap, .ly-note, .ly-instr, .ly-skel p, .ly-none-list li) { color: #c2b0d8; }
+.mk-band .ly-pop :is(.ly-none-h, .ly-plain) { color: #f4f1e8; }
+.mk-band .ly-pop .ly-skel span { background: rgb(244 241 232 / .14); }
+.mk-band .ly-pop .ly-none-list li .px-pill { color: var(--mk-ink); background: var(--mk-paper); border-color: var(--mk-paper); }
+@media (hover: hover) { .mk-band .ly-pop .ly-row:not(.is-now):hover { color: #f4f1e8; background: rgb(244 241 232 / .08); } }
+.mk-band .ly-pop .ly-now-pill { background: var(--mk-paper); border-color: var(--mk-paper); color: var(--mk-ink); box-shadow: inset 4px 0 0 var(--mk-red); }
+.mk-band .ly-pop .ly-source { margin: 0; padding: 10px 20px 13px; border-top: 1.5px solid rgb(244 241 232 / .4); color: #c2b0d8; }
+.mk-band .ly-pop .ly-source.is-auto { color: var(--mk-gold); }
+.mk-band .ly-pop, .mk-band .ly-pop * { scrollbar-color: rgb(244 241 232 / .3) transparent; }
+
+/* c · card: cream stock, gilt edge, ink hairline, ✦ index; Cinzel caps; the sung line ink-stamped with a wax dot */
+.mk-card .ly-pop.ly-skin-paper { border: 3px solid transparent; border-radius: 7px; background: linear-gradient(var(--mk-cream), var(--mk-cream)) padding-box, var(--mk-foil) border-box;
+  box-shadow: inset 0 0 0 4px var(--mk-cream), inset 0 0 0 5px var(--mk-ink), 0 30px 80px rgb(0 0 0 / .75); }
+.mk-card .ly-pop::after { content: '\2726' / ''; position: absolute; left: 12px; top: 9px; z-index: 2; font: 600 15px/1 'Cinzel Variable', serif; color: var(--mk-ink); pointer-events: none; }
+.mk-card .ly-pop .ly-sheet-h { margin: 14px 18px 0; padding: 8px 0 10px; border-top: 0; border-bottom: 1px solid var(--mk-ink); box-shadow: 0 3px 0 var(--mk-cream), 0 4px 0 var(--mk-ink); }
+.mk-card .ly-pop .ly-sheet-cap { padding-left: 16px; font: 700 11px/1.2 'Cinzel Variable', serif; letter-spacing: .3em; }
+.mk-card .ly-pop .ly-sheet-title { font: 700 22px/1.2 'Cinzel Variable', serif; letter-spacing: .06em; transform: none; width: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mk-card .ly-pop .ly-numeral { font: 700 44px/1 'Cinzel Variable', serif; transform: none; }
+.mk-card .ly-pop .ly-list-wrap::before { background: linear-gradient(var(--mk-cream), rgb(239 230 210 / 0)); }
+.mk-card .ly-pop .ly-list-wrap::after { background: linear-gradient(rgb(239 230 210 / 0), var(--mk-cream)); }
+.mk-card .ly-pop .ly-row.is-now { padding-left: 30px; border-radius: 3px; }
+.mk-card .ly-pop .ly-row.is-now::after { left: 12px; top: 50%; bottom: auto; width: 9px; height: 9px; margin-top: -4.5px; border-radius: 50%; background: #b3262b; box-shadow: 0 0 0 1.5px #0b0a08, 0 0 0 2.5px #b3262b; }
+.mk-card .ly-pop .ly-now-pill { border-radius: 3px; font-family: 'Cinzel Variable', serif; letter-spacing: .14em; }
+.mk-card .ly-pop .ly-source { margin: 0 18px; border-top: 1px solid var(--mk-ink); box-shadow: inset 0 3px 0 var(--mk-cream), inset 0 4px 0 var(--mk-ink); padding-top: 12px; text-align: center; font-family: 'Cinzel Variable', serif; letter-spacing: .16em; }
+.mk-card .ly-pop .ly-none-list li .px-pill { border-radius: 3px; }
+
+/* d · strap: the "Lyrics" kicker becomes the black spine; ledger header; the sung line keeps the paper, a red swash */
+.mk-strap .ly-pop.ly-skin-paper { border: 1.5px solid var(--mk-ink); border-radius: 2px; box-shadow: 0 30px 80px rgb(0 0 0 / .75); padding-left: 46px; background: var(--mk-paper); }
+.mk-strap .ly-pop .ly-sheet-cap { position: absolute; left: 5px; top: 5px; bottom: 5px; width: 36px; white-space: nowrap; margin: 0; padding: 22px 0; display: flex; align-items: center; justify-content: flex-end;
+  writing-mode: vertical-rl; transform: rotate(180deg); background: var(--mk-ink); color: var(--mk-paper); font: 800 14px/1 'Barlow Condensed', 'Arial Narrow', sans-serif; letter-spacing: .34em; }
+.mk-strap .ly-pop::after { content: ''; position: absolute; left: 13px; top: 15px; z-index: 2; width: 20px; height: 3px; background: var(--mk-red); pointer-events: none; }
+.mk-strap .ly-pop .ly-sheet-h { margin: 0 14px 0 18px; padding: 14px 0 10px; border-top: 0; border-bottom: 1.5px solid var(--mk-ink); }
+.mk-strap .ly-pop .ly-list-wrap::before { background: linear-gradient(#f4f1e8, rgb(244 241 232 / 0)); }
+.mk-strap .ly-pop .ly-list-wrap::after { background: linear-gradient(rgb(244 241 232 / 0), #f4f1e8); }
+.mk-strap .ly-pop .ly-row.is-now { background: transparent; color: var(--mk-ink); --ly-w-rest: #433a31; box-shadow: inset 4px 0 0 var(--mk-red); padding-left: 18px; animation: none; }
+.mk-strap .ly-pop .ly-row.is-now .ly-w { --ly-w-rest: #433a31; background-image: linear-gradient(90deg, var(--mk-wax) calc(var(--p, 0) * 100%), var(--ly-w-rest) calc(var(--p, 0) * 100%)); }
+.mk-strap .ly-pop .ly-row.is-now::after { display: none; }
+.mk-strap .ly-pop .ly-row.is-now .ly-gap { color: var(--mk-ink2); }
+.mk-strap .ly-pop .ly-source { margin: 0 14px 0 18px; border-top: 1.5px solid var(--mk-ink); }
+@container (max-width: 767px) {
+  .mk-strap .ly-pop.ly-skin-paper { padding-left: 40px; }
+  .mk-strap .ly-pop .ly-sheet-cap { width: 30px; left: 4px; top: 4px; bottom: 4px; }
+  .mk-strap .ly-pop::after { left: 9px; top: 13px; }
+}
+.mk-strap .ly-pop > header { position: static; }
+
+/* a, c: the queue list and the filter sheet body scroll inside the printed frame, never under it */
+.mk:is(.mk-paper, .mk-card) .pb-qcard:not(.snd-card):not(.pb-scard) > header + div { margin: 4px 8px 9px; }
+.mk:is(.mk-paper, .mk-card) .pb-qcard:not(.snd-card):not(.pb-scard) :is(.px-qsec, .px-q-row, .px-qend, .px-qfoot) { margin-left: 0; margin-right: 0; }
+.mk:is(.mk-paper, .mk-card) .fx-sheet:not(.snd-sheet) .fx-sheet-body { margin: 0 6px; padding-left: 16px; padding-right: 16px; }

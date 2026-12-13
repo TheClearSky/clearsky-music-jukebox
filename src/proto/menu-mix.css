@@ -1,0 +1,241 @@
+/* M4-R4 "Paper menus, mixed": one treatment per surface (menuSkin.ts `MenuMix`). Each surface's rules sit under its own
+   root class, so the m4r3 single-skin classes (.mk-paper, .mk-band, ...) never meet these and m4r3-a..d stay exactly as
+   they were. Feedback on m4r3 (2026-12-13): a "best queue"; b "best sound effects menu but i want more white inside the
+   menu too not just a wrapper"; d "best for lyrics menu, just put title header of paper band and not have left bar".
+     .ms-queue-a       the Queue card    = m4r3-a, rule for rule (same selectors and specificity, the Sound card left out)
+     .ms-sound-bpaper  the Sound card    = m4r3-b's paper band over a PAPER body; the night-coloured instruments (sky EQ,
+                                           level meter, pitch moon, speed comet, preset pictures) are framed windows in it
+     .ms-lyrics-dband  lyrics popover    = m4r3-d (ledger paper, red swash on the sung line, its type) under b's paper-band
+                                           title header; no black spine, no red tick
+     .ms-menus-a / -b  song ⋯ menu (+ phone "Play these"), filter phrase menus, filter sheet, Add to playlist = m4r3-a / -b
+   Palette, focus ring and the `mk` variables come from menu-skins.css (`.mk`). ClearSky rules: text >= 7:1 on its own
+   ground (measured), no green, cyan only as the focus ring, gold only on ink or night (never on cream),
+   red only as rules / swashes, no glow, nothing added that moves with the music; reduced motion handled by proto.css. */
+
+/* ======================================================================================================
+   Queue = m4r3-a. `:where(:not(.pb-scard))` keeps the Sound card out without changing any rule's specificity.
+   ====================================================================================================== */
+.mk.ms-queue-a .pb-qcard:not(.snd-card):where(:not(.pb-scard)) { color: var(--mk-ink); }
+.mk.ms-queue-a .pb-qcard:not(.snd-card):where(:not(.pb-scard)) :is(.text-paper, .px-qfrom b, .px-qone b, .px-qlink) { color: var(--mk-ink); }
+.mk.ms-queue-a .pb-qcard:not(.snd-card):where(:not(.pb-scard)) :is(.text-lilac, .px-qfrom, .px-qmeta, .px-qsub, .px-qend, .px-qfoot, .px-cap) { color: var(--mk-ink2); }
+.mk.ms-queue-a .pb-qcard:not(.snd-card):where(:not(.pb-scard)) .px-qfrom b { font-weight: 700; }
+.mk.ms-queue-a .pb-qcard:not(.snd-card):where(:not(.pb-scard)) .px-qtag { color: var(--mk-wax); }
+.mk.ms-queue-a .pb-qcard:not(.snd-card):where(:not(.pb-scard)) :is(.px-qhead, .px-q-now) { border-bottom: 1.5px solid var(--mk-ink); }
+.mk.ms-queue-a .pb-qcard:not(.snd-card):where(:not(.pb-scard)) .px-qfoot { border-top: 1px solid rgb(11 10 8 / .3); }
+.mk.ms-queue-a .pb-qcard:not(.snd-card):where(:not(.pb-scard)) :is(.px-qone, .px-qend.is-stop) { background: transparent; border: 1.5px solid var(--mk-ink); border-radius: 2px; color: var(--mk-ink); }
+.mk.ms-queue-a .pb-qcard:not(.snd-card):where(:not(.pb-scard)) .px-ibtn { color: var(--mk-ink); }
+.mk.ms-queue-a .pb-qcard:not(.snd-card):where(:not(.pb-scard)) .px-q-act { opacity: .8; }
+@media (hover: hover) { .mk.ms-queue-a .pb-qcard:not(.snd-card):where(:not(.pb-scard)) .px-q-row:hover { background: rgb(11 10 8 / .07); } }
+.ms-queue-a .pb-qcard:not(.snd-card):where(:not(.pb-scard)) { background: linear-gradient(180deg, #f4f1e8 0%, #f2ede1 55%, #ece3cf 100%); border: 0; border-radius: 3px;
+  box-shadow: inset 0 0 0 5px #f4f1e8, inset 0 0 0 6.5px var(--mk-ink), 0 0 0 1px var(--mk-ink), 0 30px 80px rgb(0 0 0 / .75); }
+.ms-queue-a .pb-qcard:not(.snd-card):where(:not(.pb-scard)) > header { margin: 16px 18px 0 22px; padding: 10px 0 10px; border-top: 3px double var(--mk-ink); border-bottom: 3px double var(--mk-ink); }
+.ms-queue-a .pb-qcard:not(.snd-card):where(:not(.pb-scard)) h2.pb-qtitle { font: 800 28px/1.08 'Shippori Mincho B1', Georgia, serif; color: var(--mk-ink); transform: scaleX(.8); transform-origin: left; }
+.ms-queue-a .pb-qcard:not(.snd-card):where(:not(.pb-scard)) .px-qhead { margin: 0 10px 0 14px; padding-left: 0; padding-right: 0; }
+.ms-queue-a .pb-qcard:not(.snd-card):where(:not(.pb-scard)) .px-pill:not(.is-gold) { color: var(--mk-ink); border-color: var(--mk-ink); border-radius: 2px; }
+.mk.ms-queue-a .pb-qcard:not(.snd-card):not(.pb-scard) > header + div { margin: 4px 8px 9px; }
+.mk.ms-queue-a .pb-qcard:not(.snd-card):not(.pb-scard) :is(.px-qsec, .px-q-row, .px-qend, .px-qfoot) { margin-left: 0; margin-right: 0; }
+
+/* ======================================================================================================
+   Sound = m4r3-b's paper band, and paper all the way in. Card: paper, framed in b's 1.5 px line (here ink, so the paper
+   edge holds against the dark app); the band: b's title card over its double ink rule. Body: ink type on paper. Night
+   windows (each a picture set into the page: a 1.5 px ink frame and a small printed offset shadow):
+     the sky EQ (the big one), the level meter, the pitch moon's sky, the speed comet's sky, the preset pictures.
+   Everything else is paper: section heads, preset names, caption, effect rows, pitch & speed labels, the lock, Reset.
+   The panel paints its type with variables (--gold2, --lilac2, ...): set to ink on the paper, back to night inside the
+   windows, so nothing inside a window changes.
+   ====================================================================================================== */
+.ms-sound-bpaper .pb-qcard.pb-scard { background: linear-gradient(180deg, #f4f1e8 0%, #f2ede1 60%, #ece3cf 100%); border: 1.5px solid var(--mk-ink); border-radius: 3px;
+  box-shadow: 0 0 0 1px rgb(244 241 232 / .55), 0 30px 80px rgb(0 0 0 / .75); color: var(--mk-ink); }
+.ms-sound-bpaper .pb-qcard.pb-scard > header { background: var(--mk-paper); padding: 14px 12px 11px 18px; border-bottom: 3px double var(--mk-ink); }
+.ms-sound-bpaper .pb-qcard.pb-scard h2.pb-qtitle { font: 800 28px/1.08 'Shippori Mincho B1', Georgia, serif; color: var(--mk-ink); transform: scaleX(.8); transform-origin: left; }
+.ms-sound-bpaper .pb-qcard.pb-scard > header .px-ibtn { color: var(--mk-ink); }
+.ms-sound-bpaper .pb-scard :focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+.ms-sound-bpaper .pb-scard, .ms-sound-bpaper .pb-scard * { scrollbar-color: rgb(11 10 8 / .35) transparent; }
+/* the panel's type on paper */
+.ms-sound-bpaper .pb-scard .xs { --gold2: #0b0a08; --gold3: #0b0a08; --paper: #0b0a08; --lilac2: #3d362d; --lilac3: #433a31; color: var(--mk-ink); }
+/* ... and night again inside every window */
+.ms-sound-bpaper .pb-scard :is(.xs-sky, .xc-vu, .xs-moonbox, .xs-comet-track, .xb-art) { --gold2: #f4e2a6; --gold3: #fff1c2; --paper: #f4f1e8; --lilac2: #c2b0d8; --lilac3: #d8cdea; color: #f4f1e8; }
+.ms-sound-bpaper .pb-scard :is(.xs-sky, .xc-vu, .xs-moonbox, .xs-comet-track) { border-radius: 2px; box-shadow: 0 0 0 1.5px var(--mk-ink), 3px 4px 0 rgb(11 10 8 / .2); }
+.ms-sound-bpaper .pb-scard .xs-sky { margin: 0 1px; }
+/* power rocker: a paper switch plate in an ink frame; the cap is ink, its mark gold when on (gold on ink) */
+.ms-sound-bpaper .pb-scard .xc-rocker { background: var(--mk-paper); box-shadow: inset 0 0 0 1.5px var(--mk-ink); }
+.ms-sound-bpaper .pb-scard .xc-rocker > span { background: var(--mk-ink); box-shadow: none; }
+.ms-sound-bpaper .pb-scard .xc-power[aria-checked='true'] .xc-rocker > span { background: var(--mk-ink); }
+.ms-sound-bpaper .pb-scard .xc-rocker > span::after { background: #8a8172; }
+.ms-sound-bpaper .pb-scard .xc-power[aria-checked='true'] .xc-rocker > span::after { background: var(--mk-gold); box-shadow: none; }
+.ms-sound-bpaper .pb-scard .xc-power-text b { font: 800 19px/1.05 'Shippori Mincho B1', Georgia, serif; }
+.ms-sound-bpaper .pb-scard .xb-reset { background: transparent; color: var(--mk-ink); box-shadow: inset 0 0 0 1.5px var(--mk-ink); font-weight: 600; }
+.ms-sound-bpaper .pb-scard .xb-reset:disabled { opacity: 1; color: var(--mk-ink3); box-shadow: inset 0 0 0 1px rgb(11 10 8 / .3); }
+@media (hover: hover) { .ms-sound-bpaper .pb-scard .xb-reset:not(:disabled):hover { background: var(--mk-ink); color: var(--mk-gold); } }
+/* section heads: the band's squeezed serif, small, over a hairline rule */
+.ms-sound-bpaper .pb-scard .xs-h { font: 800 19px/1.1 'Shippori Mincho B1', Georgia, serif; padding-bottom: 5px; border-bottom: 1px solid rgb(11 10 8 / .28); }
+.ms-sound-bpaper .pb-scard .xs-h span { font-weight: 500; }
+/* presets: the pictures are framed prints on the page; the picked one is double-framed with its name underlined in red */
+.ms-sound-bpaper .pb-scard .is-squares .xb-tile { overflow: visible; }
+.ms-sound-bpaper .pb-scard .is-squares .xb-art { border-radius: 2px; box-shadow: 0 0 0 1.5px var(--mk-ink), 2px 3px 0 rgb(11 10 8 / .22); }
+@media (hover: hover) { .ms-sound-bpaper .pb-scard .is-squares button.xb-tile:hover .xb-art { box-shadow: 0 0 0 1.5px var(--mk-ink), 2px 5px 0 rgb(11 10 8 / .22); } }
+.ms-sound-bpaper .pb-scard .is-squares :is(.xb-tile[aria-checked='true'], .xb-tile.is-custom[data-on]) .xb-art { box-shadow: 0 0 0 1.5px var(--mk-ink), 0 0 0 4px var(--mk-paper), 0 0 0 5.5px var(--mk-ink); }
+.ms-sound-bpaper .pb-scard .xb-tile-name { color: var(--mk-ink); font-weight: 600; }
+.ms-sound-bpaper .pb-scard .is-squares :is(.xb-tile[aria-checked='true'], .xb-tile.is-custom[data-on]) .xb-tile-name { color: var(--mk-ink); font-weight: 800; text-decoration: underline 2px var(--mk-red); text-underline-offset: 3px; }
+.ms-sound-bpaper .pb-scard .xb-tile.is-custom { opacity: 1; }
+.ms-sound-bpaper .pb-scard .xb-tile.is-custom:not([data-on]) .xb-art { opacity: .45; }
+.ms-sound-bpaper .pb-scard .xb-tile.is-custom:not([data-on]) .xb-tile-name { color: var(--mk-ink3); font-weight: 500; }
+/* the caption: ink on paper behind b's red swash */
+.ms-sound-bpaper .pb-scard .xb-pre-cap { background: transparent; border-left: 0; box-shadow: inset 4px 0 0 var(--mk-red); padding: 8px 12px 8px 14px; color: var(--mk-ink2); border-radius: 0; }
+.ms-sound-bpaper .pb-scard .xb-pre-cap b { font: 800 15px/1 'Shippori Mincho B1', Georgia, serif; color: var(--mk-ink); }
+/* effect rows: ledger lines; the hot row gets b's slip (a red swash), the track is an ink rule with an ink fill */
+.ms-sound-bpaper .pb-scard .xb-track { background: transparent; border-radius: 0; border-bottom: 1px solid rgb(11 10 8 / .16); }
+.ms-sound-bpaper .pb-scard .xb-track[data-hot] { background: rgb(11 10 8 / .05); box-shadow: inset 4px 0 0 var(--mk-red); }
+.ms-sound-bpaper .pb-scard .xb-track-l b { font-weight: 700; }
+.ms-sound-bpaper .pb-scard .xb-track-line::before { height: 1.5px; background: rgb(11 10 8 / .4); }
+.ms-sound-bpaper .pb-scard .xb-track-fill { background: var(--mk-ink); box-shadow: none; height: 3px; }
+.ms-sound-bpaper .pb-scard .xb-track-dot { background: rgb(11 10 8 / .5); }
+.ms-sound-bpaper .pb-scard .xb-track-moon { background: var(--mk-paper); box-shadow: 0 0 0 2px var(--mk-ink); }
+.ms-sound-bpaper .pb-scard .xb-track-moon.is-set { background: var(--mk-ink); box-shadow: 0 0 0 2px var(--mk-paper), 0 0 0 3.5px var(--mk-ink); }
+.ms-sound-bpaper .pb-scard .xs-ol-v { font-weight: 700; }
+.ms-sound-bpaper .pb-scard .xb-undo { background: transparent; color: var(--mk-ink); box-shadow: inset 0 0 0 1.5px var(--mk-ink); border-radius: 2px; }
+/* at home: no frame (the frame says it can be pressed); the glyph stays readable */
+.ms-sound-bpaper .pb-scard .xb-undo:disabled { opacity: 1; color: var(--mk-ink3); box-shadow: none; }
+@media (hover: hover) { .ms-sound-bpaper .pb-scard .xb-undo:not(:disabled):hover { color: var(--mk-gold); background: var(--mk-ink); } }
+/* pitch & speed: paper boxes framing their night windows; the lock is an ink padlock on a paper plate (gold on ink when locked) */
+.ms-sound-bpaper .pb-scard .xs-unit { background: transparent; border-radius: 2px; box-shadow: inset 0 0 0 1px rgb(11 10 8 / .3); }
+.ms-sound-bpaper .pb-scard .xs-unit-name { font-weight: 700; }
+.ms-sound-bpaper .pb-scard .xb-link { border-top-color: rgb(11 10 8 / .45); }
+.ms-sound-bpaper .pb-scard .xb-lock[data-on] .xb-link { border-top: 2px solid var(--mk-ink); box-shadow: none; }
+.ms-sound-bpaper .pb-scard .xb-v2 .xb-lock-btn { background: var(--mk-paper); box-shadow: inset 0 0 0 1.5px var(--mk-ink), 2px 3px 0 rgb(11 10 8 / .18); }
+.ms-sound-bpaper .pb-scard .xb-v2 .xb-lock[data-on] .xb-lock-btn { background: var(--mk-ink); box-shadow: inset 0 0 0 1.5px var(--mk-ink), 2px 3px 0 rgb(11 10 8 / .18); }
+.ms-sound-bpaper .pb-scard .xb-v2 .xb-pad .xb-body { fill: var(--mk-paper); stroke: var(--mk-ink); }
+.ms-sound-bpaper .pb-scard .xb-v2 .xb-pad .xb-shackle { stroke: var(--mk-ink); }
+.ms-sound-bpaper .pb-scard .xb-v2 .xb-pad .xb-hole { fill: var(--mk-ink); }
+.ms-sound-bpaper .pb-scard .xb-v2 .xb-lock[data-on] .xb-pad .xb-body { fill: var(--mk-ink); stroke: var(--mk-gold); }
+.ms-sound-bpaper .pb-scard .xb-v2 .xb-lock[data-on] .xb-pad .xb-shackle { stroke: var(--mk-gold); }
+.ms-sound-bpaper .pb-scard .xb-v2 .xb-lock[data-on] .xb-pad .xb-hole { fill: var(--mk-gold); filter: none; }
+.ms-sound-bpaper .pb-scard .xb-lock-name { font: 800 14px/1.1 'Shippori Mincho B1', Georgia, serif; }
+
+/* ======================================================================================================
+   Lyrics = m4r3-d under b's paper band. d: paper in a 1.5 px ink edge, ledger rule over the source, the sung line kept on
+   the paper with a red swash and wax-red words. b: the header is the paper band (full width, the double ink rule under
+   it). No spine, no red tick: the "Lyrics" kicker stays in the band.
+   ====================================================================================================== */
+.ms-lyrics-dband .ly-pop.ly-skin-paper { border: 1.5px solid var(--mk-ink); border-radius: 2px; box-shadow: 0 0 0 1px rgb(244 241 232 / .55), 0 30px 80px rgb(0 0 0 / .75); background: linear-gradient(180deg, #f4f1e8 0%, #f2ede1 60%, #ece3cf 100%); }
+.ms-lyrics-dband .ly-pop .ly-sheet-h { margin: 0; padding: 16px 14px 12px 20px; background: var(--mk-paper); border-top: 0; border-bottom: 3px double var(--mk-ink); }
+.ms-lyrics-dband .ly-pop .ly-list-wrap::before { background: linear-gradient(#f4f1e8, rgb(244 241 232 / 0)); }
+.ms-lyrics-dband .ly-pop .ly-list-wrap::after { background: linear-gradient(rgb(236 227 207 / 0), #ece3cf); }
+.ms-lyrics-dband .ly-pop .ly-row.is-now { background: transparent; color: var(--mk-ink); --ly-w-rest: #433a31; box-shadow: inset 4px 0 0 var(--mk-red); padding-left: 18px; animation: none; }
+.ms-lyrics-dband .ly-pop .ly-row.is-now .ly-w { --ly-w-rest: #433a31; background-image: linear-gradient(90deg, var(--mk-wax) calc(var(--p, 0) * 100%), var(--ly-w-rest) calc(var(--p, 0) * 100%)); }
+.ms-lyrics-dband .ly-pop .ly-row.is-now::after { display: none; }
+.ms-lyrics-dband .ly-pop .ly-row.is-now .ly-gap { color: var(--mk-ink2); }
+.ms-lyrics-dband .ly-pop .ly-source { margin: 0 14px 0 20px; border-top: 1.5px solid var(--mk-ink); }
+
+/* ======================================================================================================
+   Other menus = m4r3-a (title-card paper): song ⋯ menu, filter phrase menus, filter sheet, Add to playlist.
+   ====================================================================================================== */
+.mk.ms-menus-a :is(.px-menu, .fx-pop, .fx-sheet:not(.snd-sheet), .cv-add) { color: var(--mk-ink); }
+.mk.ms-menus-a :is(.fx-sheet:not(.snd-sheet), .cv-add, .px-menu, .fx-pop) .px-ibtn { color: var(--mk-ink); }
+.mk.ms-menus-a :is(.fx-pop, .fx-sheet) :is(.fx-opt, .fx-opt-label) { color: var(--mk-ink); }
+.mk.ms-menus-a :is(.fx-pop, .fx-sheet) :is(.fx-opt-n, .fx-note, .fx-empty, .fx-pop-h small, .fx-sec-h small, .fx-barn, .fx-tile-n) { color: var(--mk-ink2); }
+.mk.ms-menus-a :is(.fx-pop, .fx-sheet) .fx-box { border-color: var(--mk-ink); color: var(--mk-paper); border-radius: 2px; }
+.mk.ms-menus-a :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] .fx-box { background: var(--mk-ink); border-color: var(--mk-ink); }
+.mk.ms-menus-a :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] .fx-opt-label { font-weight: 700; }
+.mk.ms-menus-a :is(.fx-pop, .fx-sheet) .fx-list-q { background: transparent; border: 0; border-bottom: 1.5px solid rgb(11 10 8 / .45); border-radius: 0; color: var(--mk-ink); }
+.mk.ms-menus-a :is(.fx-pop, .fx-sheet) .fx-list-q::placeholder { color: var(--mk-ink3); }
+.mk.ms-menus-a :is(.fx-pop, .fx-sheet) .fx-pop-h { color: var(--mk-ink); }
+.mk.ms-menus-a .fx-pop .fx-pop-foot { color: var(--mk-ink2); border-top-color: rgb(11 10 8 / .3); }
+@media (hover: hover) { .mk.ms-menus-a :is(.fx-pop, .fx-sheet) .fx-opt:not([aria-checked='true']):hover:not(:disabled) { background: rgb(11 10 8 / .07); } } /* a chosen row keeps its ink stamp under the pointer (M4-R4 fix: gold type on grey paper) */
+.mk.ms-menus-a .fx-sheet:not(.snd-sheet) :is(.fx-sheet-h h2, .fx-sec-h, .fx-barlabel, .fx-tile-l) { color: var(--mk-ink); }
+.mk.ms-menus-a .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile) { background: transparent; border: 1.5px solid rgb(11 10 8 / .55); border-radius: 2px; }
+.mk.ms-menus-a .fx-sheet:not(.snd-sheet) .fx-barfill { background: linear-gradient(180deg, #433a31, #0b0a08); border-radius: 1px; }
+.mk.ms-menus-a .fx-sheet:not(.snd-sheet) .fx-tile-g { color: var(--mk-ink2); }
+.mk.ms-menus-a .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile)[aria-pressed='true'] { background: var(--mk-ink); border-color: var(--mk-ink); }
+.mk.ms-menus-a .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile)[aria-pressed='true'] :is(.fx-barlabel, .fx-tile-l, .fx-tile-g) { color: var(--mk-gold); }
+.mk.ms-menus-a .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile)[aria-pressed='true'] :is(.fx-barn, .fx-tile-n) { color: #cfc6b2; }
+.mk.ms-menus-a .fx-sheet:not(.snd-sheet) .fx-barbtn[aria-pressed='true'] .fx-barfill { background: linear-gradient(180deg, #fff1c2, #d9a93c); }
+.mk.ms-menus-a .fx-sheet:not(.snd-sheet) .fx-sheet-f { border-top: 3px double var(--mk-ink); }
+.mk.ms-menus-a .fx-sheet:not(.snd-sheet) .fx-clear { color: var(--mk-ink); text-decoration: underline; text-underline-offset: 3px; }
+.mk.ms-menus-a .fx-sheet:not(.snd-sheet) .fx-clear:disabled { color: var(--mk-ink3); text-decoration: none; }
+.mk.ms-menus-a .fx-sheet:not(.snd-sheet) .fx-show { background: var(--mk-ink); color: var(--mk-gold); border-radius: 2px; }
+.mk.ms-menus-a .px-menu-item { color: var(--mk-ink); border-radius: 2px; }
+.mk.ms-menus-a .cv-add :is(.cv-add-h, .text-paper, .cv-add-row) { color: var(--mk-ink); }
+.mk.ms-menus-a .cv-add .text-lilac { color: var(--mk-ink2); }
+.mk.ms-menus-a .cv-add .cv-add-in { background: transparent; border: 0; border-bottom: 1.5px solid var(--mk-ink); border-radius: 0; color: var(--mk-ink); }
+.mk.ms-menus-a .cv-add .cv-add-in::placeholder { color: var(--mk-ink3); }
+.mk.ms-menus-a .cv-add .cv-add-go { background: var(--mk-ink); color: var(--mk-gold); border-radius: 2px; }
+/* (M4-R4 fix: a faint-grey hover rule here outranked the ink stamp below, leaving gold type on grey paper, about 1.5:1;
+   removed so a hovered Add to playlist row is stamped ink with gold type like the song menu's rows.) */
+.ms-menus-a :is(.fx-sheet:not(.snd-sheet), .cv-add, .px-menu) { background: linear-gradient(180deg, #f4f1e8 0%, #f2ede1 55%, #ece3cf 100%); border: 0; border-radius: 3px;
+  box-shadow: inset 0 0 0 5px #f4f1e8, inset 0 0 0 6.5px var(--mk-ink), 0 0 0 1px var(--mk-ink), 0 30px 80px rgb(0 0 0 / .75); }
+.ms-menus-a .px-menu { background: #f4f1e8; padding: 10px; box-shadow: inset 0 0 0 4px #f4f1e8, inset 0 0 0 5.5px var(--mk-ink), 0 0 0 1px var(--mk-ink), 0 18px 40px rgb(0 0 0 / .6); }
+.ms-menus-a .fx-sheet:not(.snd-sheet) .fx-sheet-h h2 { font: 800 28px/1.08 'Shippori Mincho B1', Georgia, serif; color: var(--mk-ink); transform: scaleX(.8); transform-origin: left; }
+.ms-menus-a .fx-sheet:not(.snd-sheet) .fx-sheet-h { margin: 16px 18px 6px 22px; padding: 10px 0 10px; border-top: 3px double var(--mk-ink); border-bottom: 3px double var(--mk-ink); }
+.ms-menus-a .fx-sheet:not(.snd-sheet) .fx-sheet-body { padding: 0 22px 12px; }
+.ms-menus-a .fx-sheet:not(.snd-sheet) .fx-sheet-f { margin: 0 18px 12px 22px; padding: 12px 0 4px; }
+.ms-menus-a .cv-add { padding: 22px 24px; }
+.ms-menus-a .cv-add .cv-add-h { font: 800 11px/1.2 'Barlow Condensed', 'Arial Narrow', sans-serif; letter-spacing: .32em; padding: 0 0 8px; border-bottom: 3px double var(--mk-ink); }
+.ms-menus-a :is(.px-menu-item:hover, .px-menu-item:focus-visible) { background: var(--mk-ink); color: var(--mk-gold); box-shadow: 3px 3px 0 rgb(11 10 8 / .16); }
+@media (hover: hover) { .ms-menus-a .cv-add .cv-add-row:hover { background: var(--mk-ink); color: var(--mk-gold); } .ms-menus-a .cv-add .cv-add-row:hover .text-lilac { color: #cfc6b2; } }
+.ms-menus-a :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] { background: var(--mk-ink); }
+.ms-menus-a :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] .fx-opt-label { color: var(--mk-gold); }
+.ms-menus-a :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] .fx-opt-n { color: #cfc6b2; }
+/* M9-R4 smart menus in the app (2026-12-13): a chosen row's hint ("92 to 128 BPM") is stamped too: light on the ink, 11:1
+   (it kept its paper-ink purple, about 1.6:1 on the ink band). */
+.ms-menus-a :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] .fx-opt-hint { color: #cfc6b2; }
+.ms-menus-a :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] .fx-box { border-color: var(--mk-gold); color: var(--mk-gold); }
+@media (hover: hover) { .ms-menus-a :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true']:hover:not(:disabled) { background: #1d1a15; } }
+.ms-menus-a .fx-pop.is-paper { border: 0; border-radius: 3px; padding: 12px 12px 12px; box-shadow: inset 0 0 0 4px #f4f1e8, inset 0 0 0 5.5px var(--mk-ink), 0 0 0 1px var(--mk-ink), 0 18px 44px rgb(0 0 0 / .55); }
+.ms-menus-a .fx-pop.is-paper::before { border-color: var(--mk-ink); top: -7px; }
+.ms-menus-a .fx-pop.is-paper.is-up::before { top: auto; bottom: -7px; }
+.ms-menus-a .fx-pop.is-paper .fx-pop-h { font: 800 20px/1.1 'Shippori Mincho B1', Georgia, serif; border-top: 3px double var(--mk-ink); border-bottom: 3px double var(--mk-ink); margin: 0 2px 6px; padding: 8px 2px 7px; }
+.ms-menus-a .cv-add:not(.snd-card) .px-pill:not(.is-gold) { color: var(--mk-ink); border-color: var(--mk-ink); border-radius: 2px; }
+.mk.ms-menus-a .fx-sheet:not(.snd-sheet) .fx-sheet-body { margin: 0 6px; padding-left: 16px; padding-right: 16px; }
+
+/* ======================================================================================================
+   Other menus = m4r3-b (paper band over the night body), the same four surfaces.
+   ====================================================================================================== */
+.ms-menus-b :is(.fx-sheet:not(.snd-sheet), .cv-add, .px-menu, .fx-pop) { background: #0a0826; border: 1.5px solid var(--mk-paper); border-radius: 3px; box-shadow: 0 30px 80px rgb(0 0 0 / .75); }
+.ms-menus-b .fx-sheet:not(.snd-sheet) .fx-sheet-h { background: var(--mk-paper); padding: 14px 12px 11px 18px; border-bottom: 3px double var(--mk-ink); }
+.ms-menus-b .cv-add .cv-add-h { margin: -20px -20px 12px; padding: 14px 20px 11px; background: var(--mk-paper); color: var(--mk-ink); border-bottom: 3px double var(--mk-ink);
+  font: 800 11px/1.2 'Barlow Condensed', 'Arial Narrow', sans-serif; letter-spacing: .32em; }
+.ms-menus-b .fx-sheet:not(.snd-sheet) .fx-sheet-h h2 { font: 800 28px/1.08 'Shippori Mincho B1', Georgia, serif; color: var(--mk-ink); transform: scaleX(.8); transform-origin: left; }
+.ms-menus-b header.fx-sheet-h.fx-sheet-h .px-ibtn { color: var(--mk-ink); }
+.ms-menus-b .px-menu { padding: 12px 6px 6px; border-top: 6px solid var(--mk-paper); }
+.ms-menus-b .fx-pop.is-paper { padding: 0 8px 8px; overflow: visible; }
+.ms-menus-b .fx-pop.is-paper .fx-pop-h { margin: 0 -8px 8px; padding: 12px 14px 9px; background: var(--mk-paper); color: var(--mk-ink); border-bottom: 3px double var(--mk-ink); font: 800 20px/1.1 'Shippori Mincho B1', Georgia, serif; border-top: 0; }
+.ms-menus-b .fx-pop.is-paper .fx-pop-h small { color: var(--mk-ink2); }
+.ms-menus-b .fx-pop.is-paper::before { border-color: var(--mk-paper); background: var(--mk-paper); top: -9px; }
+.ms-menus-b .fx-pop.is-paper.is-up::before { top: auto; bottom: -9px; background: #0a0826; }
+.ms-menus-b :is(.fx-pop, .fx-sheet) :is(.fx-opt, .fx-opt-label) { color: #f4f1e8; }
+.ms-menus-b :is(.fx-pop, .fx-sheet) :is(.fx-opt-n, .fx-note, .fx-empty, .fx-pop-foot, .fx-sec-h small, .fx-barn, .fx-tile-n, .sp-h span) { color: #c2b0d8; }
+.ms-menus-b :is(.fx-pop, .fx-sheet) .fx-box { border-color: #d8cdea; border-radius: 2px; color: var(--mk-ink); }
+.ms-menus-b :is(.fx-pop, .fx-sheet) .fx-list-q { background: #05041a; border: 1px solid rgb(244 241 232 / .45); border-radius: 2px; color: #f4f1e8; }
+.ms-menus-b :is(.fx-pop, .fx-sheet) .fx-list-q::placeholder { color: #c2b0d8; }
+.ms-menus-b :is(.px-menu-item:hover, .px-menu-item:focus-visible) { background: var(--mk-paper); color: var(--mk-ink); box-shadow: inset 4px 0 0 var(--mk-red); border-radius: 0; }
+@media (hover: hover) { .ms-menus-b .cv-add .cv-add-row:hover { background: var(--mk-paper); color: var(--mk-ink); box-shadow: inset 4px 0 0 var(--mk-red); border-radius: 0; } .ms-menus-b .cv-add .cv-add-row:hover .text-lilac { color: var(--mk-ink2); } }
+.ms-menus-b :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] { background: var(--mk-paper); box-shadow: inset 4px 0 0 var(--mk-red); border-radius: 0; }
+.ms-menus-b :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] :is(.fx-opt-label) { color: var(--mk-ink); font-weight: 700; }
+.ms-menus-b :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] .fx-opt-n { color: var(--mk-ink2); }
+.ms-menus-b :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true'] .fx-box { background: var(--mk-ink); border-color: var(--mk-ink); color: var(--mk-paper); }
+@media (hover: hover) { .ms-menus-b :is(.fx-pop, .fx-sheet) .fx-opt[aria-checked='true']:hover:not(:disabled) { background: #e9e4d6; } }
+.ms-menus-b .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile) { border-radius: 2px; }
+.ms-menus-b .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile)[aria-pressed='true'] { background: var(--mk-paper); border-color: var(--mk-paper); box-shadow: inset 0 -3px 0 var(--mk-red); }
+.ms-menus-b .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile)[aria-pressed='true'] :is(.fx-barlabel, .fx-tile-l, .fx-tile-g) { color: var(--mk-ink); }
+.ms-menus-b .fx-sheet:not(.snd-sheet) :is(.fx-barbtn, .fx-tile)[aria-pressed='true'] :is(.fx-barn, .fx-tile-n) { color: var(--mk-ink2); }
+.ms-menus-b .fx-sheet:not(.snd-sheet) .fx-barbtn[aria-pressed='true'] .fx-barfill { background: linear-gradient(180deg, #433a31, #0b0a08); }
+.ms-menus-b .fx-sheet:not(.snd-sheet) .fx-show, .ms-menus-b .cv-add .cv-add-go { background: var(--mk-paper); color: var(--mk-ink); border-radius: 2px; }
+.ms-menus-b .fx-sheet:not(.snd-sheet) .fx-sheet-f { border-top: 1.5px solid rgb(244 241 232 / .5); }
+.ms-menus-b .cv-add { border-radius: 3px; }
+.ms-menus-b .cv-add .cv-add-in { border-radius: 2px; border-color: rgb(244 241 232 / .45); }
+
+/* Disabled rows (a filter value with no songs, "Clear all" with nothing to clear): the app dims them to .4, which drops
+   their type under 7:1 (m4r3-a / -b did too). Here they stay at full strength in the muted ink of their ground, set in
+   italic with a dashed box, so they still read as "not now". The only place the menus differ from m4r3-a / -b. */
+.ms-menus-a :is(.fx-pop, .fx-sheet) .fx-opt:disabled, .ms-menus-b :is(.fx-pop, .fx-sheet) .fx-opt:disabled,
+.ms-menus-a .fx-sheet .fx-clear:disabled, .ms-menus-b .fx-sheet .fx-clear:disabled { opacity: 1; font-style: italic; }
+.ms-menus-a :is(.fx-pop, .fx-sheet) .fx-opt:disabled :is(.fx-opt-label, .fx-opt-n) { color: var(--mk-ink3); font-weight: 500; }
+.ms-menus-b :is(.fx-pop, .fx-sheet) .fx-opt:disabled :is(.fx-opt-label, .fx-opt-n) { color: #c2b0d8; font-weight: 500; }
+:is(.ms-menus-a, .ms-menus-b) :is(.fx-pop, .fx-sheet) .fx-opt:disabled .fx-box { border-style: dashed; }
+.ms-menus-b .fx-sheet .fx-clear:disabled { color: #c2b0d8; }
+
+/* ---------- phones: the cards keep their places (bar.css) ---------- */
+@container (max-width: 767px) {
+  .mk:is(.ms-menus-a, .ms-menus-b) .fx-sheet:not(.snd-sheet) { border-radius: 3px 3px 0 0; }
+}

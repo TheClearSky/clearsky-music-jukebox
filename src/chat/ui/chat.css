@@ -1,0 +1,145 @@
+/* M8 "Ask the jukebox". ClearSky rules: no green; cyan (#6fe3ff) only for focus rings; text >= 7:1 on its panel;
+   motion is transform/opacity only and reduced motion turns it off. Night panels (#0a0826): paper #f4f1e8 17:1,
+   gold-100 #f4e2a6 15:1, dim #c8b8de 10.5:1, gold #d9a93c 9.2:1. Paper strip (#f4f1e8): ink #0b0a08 18:1, violet ink
+   #4b3d7a 7.6:1, wax #8e1b1b 8.5:1. */
+.px-root {
+  --ck-ink: #f4f1e8; --ck-dim: #c8b8de; --ck-cap: #d9a93c; --ck-head: #f4e2a6; --ck-panel: #0a0826;
+  --ck-line: rgb(217 169 60 / .38); --ck-soft: rgb(130 106 183 / .2); --ck-user: rgb(217 169 60 / .14);
+  --ck-btn: #15112f; --ck-btn-line: rgb(217 169 60 / .5); --ck-gold: #d9a93c; --ck-gold-ink: #0b0a08;
+}
+:is(.ck-btn, .ck-chip, .ck-mini, .ck-undo, .ck-send, .ck-orb, .ck-tab, .ck-link, .ck-x):focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+
+/* ---------- the conversation ---------- */
+.ck-thread { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; color: var(--ck-ink); font-size: 14px; line-height: 1.45; }
+.ck-scroll { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
+.ck-user { align-self: flex-end; max-width: 85%; padding: 7px 12px; border-radius: 12px 12px 3px 12px; background: var(--ck-user); color: var(--ck-ink); white-space: pre-wrap; animation: ck-in .22s ease-out both; }
+.ck-bot { align-self: stretch; max-width: 100%; animation: ck-in .22s ease-out both; }
+.ck-bot-t { white-space: pre-wrap; color: var(--ck-ink); }
+.ck-bot.is-error .ck-bot-t { color: var(--ck-head); }
+.ck-bot.is-help .ck-bot-t { color: var(--ck-dim); }
+.ck-caret { display: inline-block; width: 7px; height: 1em; margin-left: 2px; vertical-align: -2px; background: var(--ck-cap); animation: ck-blink 1s steps(2) infinite; }
+.ck-dots { display: inline-flex; gap: 5px; padding: 6px 2px; }
+.ck-dots span { width: 6px; height: 6px; border-radius: 50%; background: var(--ck-cap); animation: ck-dot 1.2s ease-in-out infinite; }
+.ck-dots span:nth-child(2) { animation-delay: .15s; } .ck-dots span:nth-child(3) { animation-delay: .3s; }
+@keyframes ck-in { from { opacity: 0; transform: translateY(6px); } }
+@keyframes ck-blink { 50% { opacity: 0; } }
+@keyframes ck-dot { 0%, 100% { opacity: .35; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-3px); } }
+
+.ck-songs { margin-top: 6px; display: grid; gap: 2px; }
+.ck-song { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 6px; }
+@media (hover: hover) { .ck-song:hover { background: var(--ck-soft); } }
+.ck-song-t { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+.ck-song-t b { font-weight: 600; color: var(--ck-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ck-song-t span { font-size: 12px; color: var(--ck-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ck-song-d { font-size: 12px; color: var(--ck-dim); font-variant-numeric: tabular-nums; }
+.ck-mini { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; color: var(--ck-head); border: 1px solid var(--ck-btn-line); background: var(--ck-btn); flex-shrink: 0; }
+.ck-mini:disabled { opacity: .5; }
+.ck-more { font-size: 12px; color: var(--ck-dim); padding: 2px 6px; }
+.ck-help { margin-top: 6px; display: grid; gap: 4px; font-size: 12.5px; }
+.ck-help div { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 10px; }
+.ck-help dt { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--ck-head); }
+.ck-help dd { color: var(--ck-dim); }
+
+.ck-follow { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.ck-btn { padding: 5px 12px; border-radius: 6px; font-size: 13px; color: var(--ck-ink); background: var(--ck-btn); border: 1px solid var(--ck-btn-line); }
+@media (hover: hover) { .ck-btn:not(:disabled):hover { border-color: var(--ck-cap); } }
+.ck-btn.is-gold { background: var(--ck-gold); color: var(--ck-gold-ink); border-color: var(--ck-gold); font-weight: 600; }
+.ck-btn:disabled { opacity: .5; }
+.ck-chip { padding: 5px 11px; border-radius: 999px; font-size: 12.5px; color: var(--ck-ink); border: 1px solid var(--ck-btn-line); background: transparent; }
+@media (hover: hover) { .ck-chip:hover { background: var(--ck-soft); } }
+
+.ck-empty { padding: 6px 2px 2px; }
+.ck-empty-h { font: 600 21px/1.2 'Cormorant Garamond Variable', 'Cormorant Garamond', Georgia, serif; color: var(--ck-head); }
+.ck-empty-p { margin-top: 4px; font-size: 13px; color: var(--ck-dim); }
+
+/* approval card */
+.ck-action { align-self: stretch; padding: 10px 12px; border-radius: 6px; border: 1px solid var(--ck-line); background: rgb(217 169 60 / .06); animation: ck-in .22s ease-out both; }
+.ck-action.is-pending { border-color: var(--ck-cap); box-shadow: inset 3px 0 0 var(--ck-cap); }
+.ck-action.is-denied, .ck-action.is-undone { background: transparent; border-style: dashed; }
+.ck-action.is-failed { border-color: #c8102e; }
+.ck-action-cap { font-size: 10.5px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--ck-cap); }
+.ck-action-q { margin-top: 3px; color: var(--ck-ink); }
+.ck-action.is-denied .ck-action-q, .ck-action.is-undone .ck-action-q { color: var(--ck-dim); }
+.ck-action-songs { margin-top: 4px; font-size: 12px; color: var(--ck-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ck-action-btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.ck-action-run { margin-top: 4px; font-size: 12px; color: var(--ck-dim); }
+.ck-undo { position: relative; overflow: hidden; margin-top: 8px; padding: 4px 12px; border-radius: 6px; font-size: 13px; font-weight: 600; color: var(--ck-head); border: 1px solid var(--ck-btn-line); background: var(--ck-btn); }
+.ck-undo span { font-weight: 400; color: var(--ck-dim); }
+.ck-undo::after { content: ''; position: absolute; left: 0; bottom: 0; height: 2px; width: var(--ck-left, 100%); background: var(--ck-cap); transition: width .25s linear; }
+
+/* composer */
+.ck-compose { padding: 8px 12px 10px; border-top: 1px solid var(--ck-soft); }
+.ck-compose-row { display: flex; align-items: center; gap: 8px; }
+.ck-compose input { flex: 1; min-width: 0; padding: 9px 12px; border-radius: 6px; background: #05041a; border: 1px solid var(--ck-btn-line); color: var(--ck-ink); font-size: 14px; }
+.ck-compose input::placeholder { color: #a493c2; } /* 7.2:1 on #05041a */
+.ck-send { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 6px; background: var(--ck-gold); color: var(--ck-gold-ink); flex-shrink: 0; }
+.ck-send:disabled { opacity: .45; }
+.ck-stop { width: 12px; height: 12px; border-radius: 2px; background: currentColor; }
+.ck-mode { margin-top: 6px; font-size: 11px; color: var(--ck-dim); }
+
+.ck-head { display: flex; align-items: center; gap: 10px; padding: 12px 10px 10px 16px; color: var(--ck-cap); border-bottom: 1px solid var(--ck-soft); }
+.ck-title { font: 600 22px/1.15 'Cormorant Garamond Variable', 'Cormorant Garamond', Georgia, serif; color: var(--ck-head); flex: 1; min-width: 0; }
+.ck-close { margin-left: auto; color: #d8cdea; }
+
+/* ---------- a: orb + floating card ---------- */
+.ck-orb { position: absolute; z-index: 38; right: 20px; bottom: calc(var(--ck-bar-h, 96px) + 14px); width: 60px; height: 60px; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0;
+  color: #f4e2a6; background: radial-gradient(circle at 50% 35%, #2a1f5c, #0a0826 70%); border: 1.5px solid #d9a93c; box-shadow: 0 10px 30px rgb(0 0 0 / .6), 0 0 0 0 rgb(217 169 60 / .35); animation: ck-halo 3.2s ease-in-out infinite; }
+.ck-orb-label { font-size: 9.5px; letter-spacing: .14em; text-transform: uppercase; margin-top: -1px; }
+@keyframes ck-halo { 50% { box-shadow: 0 10px 30px rgb(0 0 0 / .6), 0 0 0 8px rgb(217 169 60 / 0); } 0%, 100% { box-shadow: 0 10px 30px rgb(0 0 0 / .6), 0 0 0 0 rgb(217 169 60 / .35); } }
+@media (hover: hover) { .ck-orb:hover { transform: translateY(-2px); } }
+.ck-card { position: absolute; z-index: 41; right: 16px; bottom: calc(var(--ck-bar-h, 96px) - 10px); width: min(420px, calc(100% - 24px)); height: min(600px, calc(100% - 120px)); display: flex; flex-direction: column;
+  border-radius: 6px; background: var(--ck-panel); border: 1px solid rgb(217 169 60 / .4); box-shadow: 0 30px 80px rgb(0 0 0 / .75); overflow: hidden; transform-origin: 100% 100%; animation: ck-rise .28s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes ck-rise { from { opacity: 0; transform: translateY(14px) scale(.96); } }
+
+/* ---------- b: a line in the title card + a paper strip ---------- */
+.ck-line { display: flex; align-items: center; gap: 8px; margin-top: 8px; width: min(440px, 100%); color: #0b0a08; }
+.ck-line-icon { display: grid; place-items: center; color: #8e1b1b; }
+.ck-line-compose { flex: 1; padding: 0; border: 0; }
+.ck-line-compose input { padding: 6px 2px; border-radius: 0; background: transparent; border: 0; border-bottom: 2px solid #0b0a08; color: #0b0a08; font: 500 15px/1.2 var(--font-ui); }
+.ck-line-compose input::placeholder { color: #4b3d7a; }
+/* No focus highlight on the ask line (M8-R1 pick: "remove the highlight on ask the jukebox input"); focus opens
+ * the answers strip instead, which is the visible cue. */
+.ck-line-compose input:focus-visible { outline: none; }
+.ck-line-compose .ck-send { width: 32px; height: 32px; background: #0b0a08; color: #f4f1e8; }
+.ck-strip { position: absolute; z-index: 41; /* above the Queue/Sound backdrop (40) so a fresh Undo stays clickable */ left: clamp(12px, 3.5%, 40px); width: min(560px, calc(100% - 24px)); max-height: min(380px, calc(100% - var(--ck-bar-h, 96px) - 200px)); min-height: 120px; display: flex; flex-direction: column;
+  --ck-ink: #0b0a08; --ck-dim: #4b3d7a; --ck-cap: #8e1b1b; --ck-head: #0b0a08; --ck-panel: #f4f1e8; --ck-line: rgb(11 10 8 / .4); --ck-soft: rgb(11 10 8 / .12); --ck-user: rgb(75 61 122 / .13);
+  --ck-btn: #fffdf6; --ck-btn-line: rgb(11 10 8 / .45); --ck-gold: #0b0a08; --ck-gold-ink: #f4f1e8;
+  background: #f4f1e8; color: #0b0a08; border: 1.5px solid #0b0a08; border-radius: 6px; box-shadow: 0 24px 60px rgb(0 0 0 / .55); animation: ck-drop .26s cubic-bezier(.2, .8, .2, 1) both; }
+.ck-strip.is-all { max-height: calc(100% - var(--ck-bar-h, 96px) - 120px); }
+.ck-strip::before { content: ''; position: absolute; top: -8px; left: 22px; width: 14px; height: 14px; background: #f4f1e8; border-left: 1.5px solid #0b0a08; border-top: 1.5px solid #0b0a08; transform: rotate(45deg); }
+.ck-strip-h { display: flex; align-items: center; gap: 10px; margin: 0 10px; padding: 8px 2px 6px; border-bottom: 2px solid #c8102e; }
+.ck-strip-cap { flex: 1; font: 600 19px/1.2 'Cormorant Garamond Variable', 'Cormorant Garamond', Georgia, serif; color: #0b0a08; }
+.ck-link { font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: #4b3d7a; }
+.ck-x { color: #0b0a08; display: grid; place-items: center; width: 28px; height: 28px; }
+.ck-strip .ck-mode { padding: 0 14px 10px; margin: 0; }
+.ck-strip .ck-action { background: rgb(142 27 27 / .05); }
+@keyframes ck-drop { from { opacity: 0; transform: translateY(-8px); } }
+
+/* ---------- c: bar button + side sheet ---------- */
+.pb-snd.ck-barbtn { display: none; }
+@container (min-width: 48rem) { .pb-snd.ck-barbtn { display: flex; } }
+.pb-snd.ck-barbtn.is-active { color: var(--cv-accent, #f4e2a6); }
+.ck-sheet { position: absolute; z-index: 40; right: 0; top: 0; bottom: var(--ck-bar-h, 96px); width: min(26rem, 100%); display: flex; flex-direction: column; background: var(--ck-panel);
+  border-left: 1px solid rgb(217 169 60 / .3); box-shadow: -24px 0 60px rgb(0 0 0 / .55); animation: ck-slide .35s cubic-bezier(.2, .8, .2, 1) both; }
+.ck-sheet-cap { font-size: 10.5px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; color: #d9a93c; }
+@keyframes ck-slide { from { transform: translateX(24px); opacity: 0; } }
+.ck-tab { position: absolute; z-index: 38; right: 0; top: 46%; width: 40px; height: 52px; display: grid; place-items: center; border-radius: 10px 0 0 10px; color: #f4e2a6; background: #0a0826; border: 1px solid rgb(217 169 60 / .55); border-right: 0; box-shadow: -8px 8px 24px rgb(0 0 0 / .5); }
+@container (min-width: 48rem) { .ck-tab { display: none; } }
+
+/* ---------- phones ---------- */
+@container (max-width: 47.99rem) {
+  /* (A container query cannot style its own container, so the phone bar height is set on the pieces.) */
+  .ck-orb, .ck-card, .ck-sheet, .ck-strip { --ck-bar-h: 132px; }
+  .ck-orb { right: 14px; width: 52px; height: 52px; }
+  .ck-orb-label { display: none; }
+  .ck-card { left: 8px; right: 8px; width: auto; bottom: calc(var(--ck-bar-h, 132px) - 6px); height: min(600px, calc(100% - 150px)); }
+  .ck-sheet { width: 100%; top: 56px; border-left: 0; border-top: 1px solid rgb(217 169 60 / .3); border-radius: 16px 16px 0 0; animation-name: ck-up; }
+  .ck-strip { left: 8px; width: calc(100% - 16px); }
+  .ck-line { width: 100%; }
+  .ck-thread { font-size: 15px; }
+}
+@keyframes ck-up { from { transform: translateY(24px); opacity: 0; } }
+
+[data-motion='reduced'] :is(.ck-user, .ck-bot, .ck-action, .ck-orb, .ck-card, .ck-strip, .ck-sheet, .ck-dots span, .ck-caret) { animation: none !important; transition: none !important; }
+[data-motion='reduced'] .ck-undo::after { transition: none; }
+@media (prefers-reduced-motion: reduce) { :is(.ck-user, .ck-bot, .ck-action, .ck-orb, .ck-card, .ck-strip, .ck-sheet, .ck-dots span, .ck-caret) { animation: none !important; } }

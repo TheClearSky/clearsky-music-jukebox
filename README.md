@@ -1,0 +1,98 @@
+<h1 align="center">✨ ClearSky Music Jukebox</h1>
+
+<p align="center">
+  <strong>Your music, under the night sky.</strong><br />
+  A private, local-first player for the songs already on your device. No accounts, no uploads, no server.
+</p>
+
+<p align="center">
+  <a href="https://theclearsky.github.io/clearsky-music-jukebox/"><img alt="Open the app" src="https://img.shields.io/badge/open%20the%20app-theclearsky.github.io-d9a93c?style=for-the-badge" /></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/TheClearSky/clearsky-music-jukebox/actions/workflows/pages.yml"><img alt="Deploy" src="https://github.com/TheClearSky/clearsky-music-jukebox/actions/workflows/pages.yml/badge.svg" /></a>
+  <img alt="local-first" src="https://img.shields.io/badge/local--first-your%20files%20stay%20yours-d9a93c" />
+  <img alt="no accounts" src="https://img.shields.io/badge/accounts-none-4b3d7a" />
+  <img alt="static site" src="https://img.shields.io/badge/hosting-GitHub%20Pages-797979" />
+  <a href="./LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-797979" /></a>
+</p>
+
+<p align="center">
+  <a href="https://theclearsky.github.io/clearsky-music-jukebox/">Open the app</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#privacy">Privacy</a> ·
+  <a href="#browser-support">Browsers</a> ·
+  <a href="#develop">Develop</a> ·
+  <a href="#built-with">Built with</a>
+</p>
+
+---
+
+> **Status: early development.** The app now wears its chosen look: the night-sky shell, filters you can read as a
+> sentence, the Sound panel and a 3D Now Playing stage.
+
+## Features
+
+|  |  |
+|---|---|
+| 📁 **Link a folder** | Point it at the folder where your music lives. Files are read where they are, never copied or uploaded. |
+| 🔎 **Find anything** | Fast, typo-tolerant search across titles, artists (featured ones too), albums and genres, plus filter chips for artist, vibe, length and playlist. |
+| 🎶 **A queue that makes sense** | Shuffle only mixes the songs still to come and never brings back what you've heard; turning it off puts them back in list order. Repeat all draws a fresh order every round and never plays the same song twice in a row. The queue says what it is playing from and what happens at the end. |
+| 🌌 **A stage for the song** | A 3D Now Playing stage (turntable, orrery, constellation) that moves with the music: kicks, snares, hi-hats and swells each drive their own motion, coloured from the cover art. |
+| 🎚️ **Sound** | A ten-band equalizer, presets (Slow+reverb, Big hall, Lo-fi radio…), echo, reverb, speed and pitch with a keep-pitch lock. |
+| 👥 **Several artists** | Songs with more than one artist list each one, and each name opens its own page. |
+| 📻 **Songs like this** | "More like this" and an endless Song radio from any song, from the audio itself: tempo, loudness, brightness and timbre measured on your device. Optionally an AI model that hears mood and instruments, and search by description ("rainy night piano"). |
+
+## Privacy
+
+Everything stays in your browser: the library index, likes, playlists, listening history and settings live in
+IndexedDB and local storage on your device. Nothing is sent anywhere, and there is no backend to send it to.
+
+## Optional models
+
+Nothing downloads until you turn a model on in Settings; each switch shows the download size first, the files stay in
+your browser (Cache Storage) and work offline after, and turning the switch off offers to delete them. Models only
+ever receive data on your device; nothing is sent back.
+
+| Model | Used for | Size | Licence |
+|---|---|---|---|
+| [LAION CLAP `larger_clap_music_and_speech`](https://huggingface.co/laion/larger_clap_music_and_speech) (ONNX, 8-bit, [Xenova conversion](https://huggingface.co/Xenova/larger_clap_music_and_speech)), audio half | "Listen with an AI model": songs that sound alike | 78 MB + 27 MB engine | Apache-2.0 |
+| the same model, text half | "Search by description" | 129 MB | Apache-2.0 |
+| [OpenAI Whisper `large-v3-turbo`](https://huggingface.co/openai/whisper-large-v3-turbo) (ONNX, 4-bit, [onnx-community conversion](https://huggingface.co/onnx-community/whisper-large-v3-turbo)) | Writing lyrics for songs that have none (WebGPU, desktop only) | 593 MB | MIT |
+| [Qwen3.5 2B](https://huggingface.co/Qwen/Qwen3.5-2B) (ONNX, 4-bit, [onnx-community conversion](https://huggingface.co/onnx-community/Qwen3.5-2B-ONNX-OPT)) | Chat requests the built-in rules don't understand (WebGPU, desktop only) | 1.43 GB | Apache-2.0 |
+
+The CLAP weights are Apache-2.0, but the model was trained on public audio collections (LAION-Audio-630K and music
+datasets) whose recordings carry their own, mixed licences; LAION does not guarantee the provenance of every training
+clip.
+
+The Whisper and Qwen files are format conversions (to ONNX, with 4-bit weights) of the original models, published by
+the onnx-community team on Hugging Face. Those copies do not state a licence of their own; they are treated as carrying
+the licence of the model they were converted from (MIT for Whisper, Apache-2.0 for Qwen3.5), which allows
+redistributing modified copies. Each file is pinned to a fixed revision. The models run with [transformers.js](https://github.com/huggingface/transformers.js) (Apache-2.0) and ONNX
+Runtime Web (MIT), bundled with the app.
+
+## Browser support
+
+Linking a folder uses the File System Access API: **Chrome and Edge on desktop** (and Chrome on Android). Other
+browsers can open files directly.
+
+## Develop
+
+```
+npm install
+npm run dev
+npm run type-check
+npm run test:unit
+npm run build        # type-check + production build + bundle checks
+```
+
+Every pull request runs type-check, unit tests and the build; a merge to `main` deploys to GitHub Pages.
+
+## Built with
+
+React, Vite, TypeScript, Tailwind CSS, three.js and the Web Audio API. Bundled third-party licenses are written to
+`THIRD_PARTY_LICENSES.txt` at build time.
+
+## License
+
+MIT. See [`LICENSE`](./LICENSE).

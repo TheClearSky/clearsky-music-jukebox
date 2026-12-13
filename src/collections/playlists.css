@@ -1,0 +1,182 @@
+/* M5 Playlists tab + temporary playlists (PlaylistsTab.tsx). New MIT code written to the ClearSky rules.
+   Text contrast (WCAG, measured): paper #f4f1e8 on #000 18.6:1; lilac-200 #cdbde0 on
+   #000 12.0:1; gold-100 #f4e2a6 on #000 16.3:1; ink #0b0a08 on paper #f4f1e8 17.5:1 / on card #efe6d2 15.9:1;
+   #3d3526 on #f4f1e8 10.7:1 / on #efe6d2 9.8:1; dark red #8e1b1b on #efe6d2 7.3:1 / on #f4f1e8 8.0:1; black on gold
+   #d9a93c 9.7:1; #e9e3f5 / #f4e2a6 on the queue card #0a0826 15.6 / 15.1:1. All >= 7:1.
+   No green; cyan (#6fe3ff) only for focus rings. Nothing follows the beat; motion is transform / opacity only and
+   off under reduced motion. Phones: container queries on .px-root (same breakpoint as the shell, 767 px). */
+
+.pl-root { height: 100%; overflow-y: auto; overflow-x: hidden; padding: 4px 0 40px; background: #000; color: #f4f1e8; }
+.pl-sec { padding: 0 28px; }
+.pl-sec + .pl-sec { margin-top: 10px; }
+.pl-h { display: flex; align-items: baseline; gap: 12px; margin: 22px 0 0; padding-bottom: 8px; border-bottom: 3px double #3a3352;
+  font: 800 12px/1 'Barlow Condensed', var(--font-ui); letter-spacing: .32em; text-transform: uppercase; color: #f4f1e8; }
+.pl-h-n { font: 700 13px/1 'Cinzel Variable', serif; letter-spacing: .08em; color: #f4e2a6; }
+.pl-h-note { margin-left: auto; font: 500 12px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; color: #cdbde0; text-align: right; }
+.pl-empty { padding: 16px 2px 6px; font-size: 13px; line-height: 1.5; color: #cdbde0; max-width: 60ch; }
+
+/* ink stamp on temporary playlists (no brightening, no colour beyond ink red on paper) */
+.pl-stamp { position: absolute; z-index: 2; top: 8px; right: 8px; padding: 3px 6px 2px; border: 1.5px solid #8e1b1b; border-radius: 3px; background: #efe6d2;
+  font: 800 10px/1 'Barlow Condensed', var(--font-ui); letter-spacing: .22em; text-transform: uppercase; color: #8e1b1b; transform: rotate(4deg); pointer-events: none; }
+
+/* small actions (Save / Remove) */
+.pl-acts { display: flex; gap: 6px; }
+.pl-act { padding: 4px 11px; border-radius: 999px; font-size: 12px; line-height: 1.2; color: #f4f1e8; border: 1px solid rgb(205 189 224 / .55); background: #07061a;
+  transition: transform .2s cubic-bezier(.2,.8,.2,1), border-color .2s; }
+@media (hover: hover) { .pl-act:hover { transform: translateY(-1px); border-color: #d9a93c; } }
+.pl-act:focus-visible, .pl-dcard-open:focus-visible, .pl-iopen:focus-visible, .pl-slip-open:focus-visible, .pl-sleeve-open:focus-visible, .pl-stand-art:focus-visible, .pl-from:focus-visible,
+
+/* the 2 x 2 cover mosaic */
+.pl-mosaic { display: grid; grid-template-columns: 1fr 1fr; width: 100%; aspect-ratio: 1; overflow: hidden; background: #07061a; }
+.pl-mosaic.is-one { display: block; }
+.pl-mosaic > * { width: 100% !important; height: 100% !important; border-radius: 0 !important; }
+
+/* ---------------- deck: the library's title-card deck ---------------- */
+.pl-ddeck { padding: 18px 0 8px; }
+.pl-dcard { position: relative; display: flex; flex-direction: column; gap: 8px; }
+.pl-dcard-open { display: block; width: 100%; text-align: left; animation-delay: calc(var(--i) * 45ms); }
+.pl-dtext { display: block; }
+.pl-dname { display: -webkit-box; }
+.pl-dacts { justify-content: center; }
+.pl-dcard.is-temp .pl-dcard-open { background: #f4f1e8; }
+/* the current one: a wide card, cover left */
+.pl-dfeature { padding: 18px 0 4px; max-width: 760px; }
+.pl-dcard.is-big { flex-direction: row; align-items: center; gap: 16px; }
+.pl-dcard.is-big .pl-dcard-open { display: flex; align-items: center; gap: 18px; padding: 14px 16px; flex: 1; min-width: 0; }
+.pl-dcard.is-big .pl-dwin { flex: 0 0 132px; display: block; }
+.pl-dcard.is-big .pl-dtext { flex: 1; min-width: 0; }
+.pl-dkick { display: block; font: 800 11px/1 'Barlow Condensed', var(--font-ui); letter-spacing: .3em; text-transform: uppercase; color: #3d3526; }
+.pl-dcard.is-big .pl-dname { margin-top: 6px; font: 800 30px/1.08 'Shippori Mincho B1', 'Cormorant Garamond', serif; }
+.pl-dcard.is-big .pl-dacts { flex-direction: column; }
+.pl-dcard.is-big .pl-stamp { top: 12px; right: 12px; }
+@media (hover: hover) { .pl-dcard.is-big .pl-dcard-open:hover { transform: translateY(-4px); } }
+
+/* ---------------- index: ruled contents page ---------------- */
+.pl-index { margin-top: 6px; }
+.pl-irow { display: flex; align-items: center; gap: 10px; min-height: 64px; border-bottom: 1px solid #2a2340; }
+.pl-iopen { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; min-height: 64px; padding: 6px 6px 6px 2px; text-align: left; transition: transform .2s cubic-bezier(.2,.8,.2,1); }
+@media (hover: hover) { .pl-iopen:hover { transform: translateX(6px); } .pl-iopen:hover .pl-iname { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; } }
+.pl-inum { width: 30px; flex-shrink: 0; font: 700 14px/1 'Cinzel Variable', serif; font-variant-numeric: lining-nums tabular-nums; color: #f4e2a6; text-align: right; }
+.pl-icover { width: 46px; flex-shrink: 0; outline: 1px solid #3a3352; }
+.pl-itext { display: flex; flex-direction: column; min-width: 0; flex: 0 1 auto; }
+.pl-iname { font: 600 22px/1.15 'Cormorant Garamond Variable', 'Cormorant Garamond', serif; color: #f4f1e8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-isub { font-size: 12px; color: #cdbde0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-irow.is-temp .pl-isub::before { content: 'Temporary · '; color: #f4e2a6; }
+.pl-ilead { flex: 1 1 40px; min-width: 24px; align-self: center; height: 1px; margin-top: 10px; background: radial-gradient(circle, #8a7fae 1px, transparent 1.2px) 0 0 / 7px 2px repeat-x; }
+.pl-icount { flex-shrink: 0; font: 600 12px/1 'Barlow Condensed', var(--font-ui); letter-spacing: .16em; text-transform: uppercase; color: #f4f1e8; }
+.pl-iacts { flex-shrink: 0; }
+/* the current one: a paper slip with double ink rules */
+.pl-slip { display: flex; align-items: center; gap: 14px; margin-top: 18px; padding: 12px 16px; background: #f4f1e8; color: #0b0a08; border-top: 3px double #0b0a08; border-bottom: 3px double #0b0a08;
+  animation: va-wipe .42s steps(7, end) both; }
+.pl-slip-open { display: flex; align-items: center; gap: 16px; flex: 1; min-width: 0; text-align: left; }
+.pl-slip-cover { width: 76px; flex-shrink: 0; outline: 1px solid #0b0a08; outline-offset: -1px; }
+.pl-slip-k { display: block; font: 800 11px/1.2 'Barlow Condensed', var(--font-ui); letter-spacing: .28em; text-transform: uppercase; color: #8e1b1b; }
+.pl-slip-t { display: block; margin-top: 4px; font: 800 28px/1.08 'Shippori Mincho B1', 'Cormorant Garamond', serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-slip-sub { display: block; margin-top: 4px; font-size: 12px; color: #3d3526; }
+.pl-slip .pl-act { color: #0b0a08; background: transparent; border-color: #0b0a08; }
+
+/* ---------------- shelf: record sleeves on shelves ---------------- */
+.pl-shelf { position: relative; margin-top: 12px; }
+.pl-shelf-row { display: flex; gap: 22px; padding: 14px 4px 0; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity; scrollbar-width: thin; scrollbar-color: #8a7fae #07061a; }
+.pl-ledge { display: block; height: 10px; margin-top: -2px; border-top: 2px solid #d9a93c; background: linear-gradient(180deg, #3b2a12, #120c04); box-shadow: 0 10px 18px rgb(0 0 0 / .7); }
+.pl-sleeve { position: relative; flex: 0 0 156px; display: flex; flex-direction: column; gap: 6px; padding-bottom: 12px; scroll-snap-align: start;
+  animation: pl-slide .45s cubic-bezier(.2,.8,.2,1) backwards; animation-delay: calc(var(--i) * 40ms); }
+@keyframes pl-slide { from { opacity: 0; transform: translateY(16px); } }
+.pl-sleeve-open { display: flex; flex-direction: column; gap: 6px; text-align: left; }
+.pl-sleeve-art { position: relative; display: block; width: 156px; box-shadow: 0 1px 0 #2a2340, 4px 0 0 #120e2a, 0 14px 22px rgb(0 0 0 / .6); transform-origin: 50% 100%;
+  transition: transform .3s cubic-bezier(.2,1.3,.4,1); }
+.pl-sleeve:nth-child(3n+1) .pl-sleeve-art { transform: rotate(-1.2deg); }
+.pl-sleeve:nth-child(3n+2) .pl-sleeve-art { transform: rotate(.8deg); }
+@media (hover: hover) { .pl-sleeve-open:hover .pl-sleeve-art { transform: translateY(-14px) rotate(0deg); } }
+.pl-sleeve-t { font: 600 16px/1.15 'Cormorant Garamond Variable', 'Cormorant Garamond', serif; color: #f4f1e8; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pl-sleeve-sub { font-size: 11.5px; color: #cdbde0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the current one: a big sleeve on a stand, its text beside it */
+.pl-stand { display: flex; align-items: flex-end; gap: 24px; margin-top: 18px; padding: 18px 20px 0; border-bottom: 2px solid #d9a93c;
+  background: linear-gradient(180deg, transparent 55%, rgb(59 42 18 / .55)); }
+.pl-stand-art { position: relative; flex: 0 0 196px; margin-bottom: -2px; box-shadow: 6px 0 0 #120e2a, 0 18px 30px rgb(0 0 0 / .7); transform: rotate(-2deg); transform-origin: 50% 100%;
+  transition: transform .3s cubic-bezier(.2,1.3,.4,1); }
+@media (hover: hover) { .pl-stand-art:hover { transform: rotate(0deg) translateY(-8px); } }
+.pl-stand-text { flex: 1; min-width: 0; padding-bottom: 18px; }
+.pl-stand-k { font: 800 11px/1.2 'Barlow Condensed', var(--font-ui); letter-spacing: .3em; text-transform: uppercase; color: #f4e2a6; }
+.pl-stand-t { margin-top: 6px; font: 800 34px/1.06 'Shippori Mincho B1', 'Cormorant Garamond', serif; color: #f4f1e8; overflow-wrap: anywhere; }
+.pl-stand-sub { margin-top: 6px; font-size: 12.5px; line-height: 1.45; color: #cdbde0; max-width: 58ch; }
+.pl-stand-btns { display: flex; gap: 8px; margin-top: 12px; }
+
+/* ---------------- the opened playlist (on top of the deck page styles in sound.css) ---------------- */
+.pl-page .pl-page-cover { width: 96px; flex-shrink: 0; outline: 1px solid #0b0a08; outline-offset: -1px; }
+
+/* ---------------- save dialog (paper) ---------------- */
+.pl-scrim { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgb(0 0 0 / .72); animation: px-fade .18s both; }
+.pl-save { width: min(420px, 100%); padding: 18px 20px 16px; background: #f4f1e8; color: #0b0a08; border-top: 3px double #0b0a08; border-bottom: 3px double #0b0a08;
+  box-shadow: 0 24px 60px rgb(0 0 0 / .7); animation: va-wipe .36s steps(6, end) both; }
+.pl-save-k { font: 800 12px/1 'Barlow Condensed', var(--font-ui); letter-spacing: .32em; text-transform: uppercase; }
+.pl-save-sub { margin-top: 6px; font-size: 12.5px; color: #3d3526; }
+.pl-save-l { display: block; margin-top: 14px; }
+.pl-save-l > span { display: block; font: 700 11px/1 'Barlow Condensed', var(--font-ui); letter-spacing: .2em; text-transform: uppercase; color: #3d3526; }
+.pl-save input { width: 100%; margin-top: 6px; padding: 8px 10px; border: 1px solid #0b0a08; border-radius: 4px; background: #fffdf6; color: #0b0a08;
+  font: 600 20px/1.2 'Cormorant Garamond Variable', 'Cormorant Garamond', serif; }
+.pl-save-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.pl-save .px-pill:not(.is-gold) { color: #0b0a08; border-color: #0b0a08; }
+.pl-save .px-pill.is-gold:disabled { opacity: 1; background: transparent; border-style: dashed; color: #0b0a08; }
+
+/* ---------------- queue card: "Playing from ‹name›" that opens it ---------------- */
+.pl-from { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; margin: 0 -10px; border-radius: 6px; text-align: left; font-size: 13px; color: #e9e3f5;
+  border: 1px solid transparent; transition: border-color .2s; }
+@media (hover: hover) { .pl-from:hover { border-color: rgb(217 169 60 / .6); } }
+.pl-from-t { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-from b { color: #f4e2a6; font-weight: 600; }
+.pl-from-tag { flex-shrink: 0; padding: 2px 6px 1px; border: 1px solid #f4e2a6; border-radius: 3px; font: 800 10px/1 'Barlow Condensed', var(--font-ui); letter-spacing: .18em; text-transform: uppercase; color: #f4e2a6; }
+.pl-from-go { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; font-size: 12px; color: #f4e2a6; }
+
+/* ---------------- phones ---------------- */
+@container (max-width: 767px) {
+  .pl-sec { padding: 0 12px; }
+  .pl-h { flex-wrap: wrap; row-gap: 6px; }
+  .pl-h-note { flex-basis: 100%; margin-left: 0; text-align: left; }
+  .pl-ddeck { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 18px 14px; }
+  .pl-dcard.is-big { flex-direction: column; align-items: stretch; gap: 8px; }
+  .pl-dcard.is-big .pl-dcard-open { gap: 12px; padding: 10px 12px; }
+  .pl-dcard.is-big .pl-dwin { flex-basis: 84px; }
+  .pl-dcard.is-big .pl-dname { font-size: 22px; }
+  .pl-dcard.is-big .pl-dacts { flex-direction: row; justify-content: flex-start; }
+  .pl-irow { flex-wrap: wrap; gap: 0 10px; }
+  .pl-iopen { flex-basis: 100%; gap: 12px; }
+  .pl-ilead, .pl-inum { display: none; }
+  .pl-icount { margin-left: auto; }
+  .pl-iname { font-size: 19px; }
+  .pl-iacts { margin: -4px 0 10px 58px; }
+  .pl-slip { flex-direction: column; align-items: stretch; gap: 8px; padding: 10px 12px; }
+  .pl-slip-cover { width: 60px; }
+  .pl-slip-t { font-size: 22px; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .pl-sleeve { flex-basis: 124px; }
+  .pl-sleeve-art { width: 124px; }
+  .pl-stand { align-items: flex-start; gap: 14px; padding: 14px 12px 0; }
+  .pl-stand-art { flex-basis: 104px; margin-bottom: 16px; }
+  .pl-stand-text { padding-bottom: 14px; }
+  .pl-stand-t { font-size: 24px; }
+  .pl-stand-sub { font-size: 12px; }
+  .pl-page .pl-page-cover { width: 64px !important; }
+}
+
+/* ---------------- reduced motion ---------------- */
+[data-motion='reduced'] :is(.pl-slip, .pl-sleeve, .pl-save, .pl-scrim, .pl-dcard-open) { animation: none; }
+[data-motion='reduced'] :is(.pl-act, .pl-iopen, .pl-sleeve-art, .pl-stand-art, .pl-from) { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  :is(.pl-slip, .pl-sleeve, .pl-save, .pl-scrim, .pl-dcard-open) { animation: none; }
+  :is(.pl-act, .pl-iopen, .pl-sleeve-art, .pl-stand-art, .pl-from) { transition: none; }
+}
+
+/* M5-R4 notes: rename on the playlist page (double-click the title or the pencil); the big deck card's Save sits inside it. */
+.pl-title { cursor: text; }
+/* Undo the title's scaleX(.76) so the icon keeps its shape. */
+.pl-pencil { display: inline-grid; place-items: center; width: 34px; height: 34px; margin-left: 10px; vertical-align: middle; border-radius: 999px; color: #0b0a08; transform: scaleX(1.316); }
+@media (hover: hover) { .pl-pencil:hover { background: rgb(11 10 8 / .08); } }
+.pl-pencil:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+.pl-title-edit { display: block; width: min(100%, 640px); margin-top: 8px; padding: 0 4px; border: 0; border-bottom: 2px solid #0b0a08; background: transparent; transform: none !important; outline: none; }
+.pl-dcard.is-big { position: relative; }
+.pl-dcard.is-big .pl-dcard-open { padding-right: 112px; }
+.pl-dcard.is-big .pl-dacts { position: absolute; right: 18px; top: 50%; translate: 0 -50%; }
+@container (max-width: 640px) {
+  .pl-dcard.is-big .pl-dcard-open { padding-right: 12px; padding-bottom: 46px; }
+  .pl-dcard.is-big .pl-dacts { top: auto; bottom: 10px; right: 12px; translate: none; }
+}
