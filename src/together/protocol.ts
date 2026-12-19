@@ -102,3 +102,4 @@ export const AckSchema = z.object({ id: z.number().int().min(0), ok: z.boolean()
 export type AckMessage = z.infer<typeof AckSchema>;
 
 export const HelloSchema = z.object({ want: z.literal('all') });
+

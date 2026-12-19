@@ -1,0 +1,139 @@
+/* Phone layout ("Easier on phone"). Every rule sits under `.ph` (App.tsx APP_PHONE: the bar keeps Previous / Play / Next
+   and a ⋯ menu) or a class only these layouts render, and only under 768 px of container width; PC widths are untouched.
+   The app's language: paper (#f4f1e8) title-card pieces with ink (#0b0a08) frames and double rules, gold on ink or night
+   only (never on cream), red only as a rule, no green, cyan only as the focus ring on buttons, text >= 7:1 (measured),
+   motion transform/opacity only and none under reduced motion, nothing follows the beat. */
+
+.pb-phone { display: none; }
+/* the app only (.ph-app): the "Filters ▾" key is a phone key; PC keeps "+ Filter" and "All filters" (the board m14r1-a is
+   left exactly as it was shown) */
+.ph-app .ph-fwrap { display: none; }
+.ph-tabbar { display: none; }
+
+@container (max-width: 767px) {
+  /* the bar: the board's row replaces the usual one (seek ribbon, sections ribbon and top strips stay) */
+  .ph .pb > .pb-row { display: none; }
+  .ph .pb-phone { display: block; position: relative; z-index: 2; }
+  .ph-app .ph-fwrap { display: inline-block; }
+
+  /* the search line: the board's key(s) replace "+ Filter" and "All filters" (a, b, c) */
+  .ph:is(.ph-l-menu, .ph-l-sheet, .ph-l-tworow) .fx-tsearch > :is(.fx-add, .fx-allf) { display: none; }
+  .ph:is(.ph-l-menu, .ph-l-sheet, .ph-l-tworow) .fx-tsearch { flex-wrap: nowrap; }
+  .ph:is(.ph-l-menu, .ph-l-sheet, .ph-l-tworow) .fx-tsearch:has(.fx-token) { flex-wrap: wrap; }
+  .ph:is(.ph-l-menu, .ph-l-sheet, .ph-l-tworow) .fx-tinput { min-width: 0; flex: 1 1 90px; }
+  .ph .fx-tinput input { text-overflow: ellipsis; }
+
+  /* d: the bottom tabs become the hub */
+  .ph-l-tabbar .sa .sa-tabs, .ph-l-tabbar .sa-tabs { display: none; }
+  .ph-l-tabbar .ph-tabbar { display: flex; }
+}
+
+/* ---------- shared: rows, keys, the song line ---------- */
+.ph-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ph-key { display: inline-grid; place-items: center; width: 44px; height: 44px; flex-shrink: 0; border-radius: 10px; color: color-mix(in oklab, var(--cv-accent2) 35%, #e9e3f5); }
+@media (hover: hover) { .ph-key:hover { color: #fff; } }
+.ph-key[aria-expanded='true'] { color: var(--cv-accent); }
+.ph-key:focus-visible, .ph-now:focus-visible, .ph-mi:focus-visible, .ph-tile:focus-visible, .ph-tab:focus-visible, .ph-disc:focus-visible, .ph-fkey:focus-visible, .ph-grab:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+.ph-now { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; min-height: 48px; text-align: left; }
+.ph-now-t { display: block; min-width: 0; }
+.ph-title { display: block; font-size: 14px; color: #f4f1e8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-artist { display: block; font-size: 12px; color: color-mix(in oklab, var(--cv-accent) 55%, #f4f1e8); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-badge { min-width: 17px; height: 17px; padding: 0 5px; border-radius: 999px; background: #1a1450; color: #fff1c2; font: 700 10px/17px var(--font-ui); text-align: center; }
+
+/* ---------- paper popups (menus and sheets): the title-card paper of the Queue card ---------- */
+.ph-paper { background: linear-gradient(180deg, #f4f1e8 0%, #f2ede1 55%, #ece3cf 100%); color: #0b0a08; border-radius: 3px;
+  box-shadow: inset 0 0 0 4px #f4f1e8, inset 0 0 0 5.5px #0b0a08, 0 0 0 1px #0b0a08, 0 24px 60px rgb(0 0 0 / .7); }
+.ph-paper-h, .ph-sheet-h { margin: 4px 10px 6px; padding: 7px 4px 6px; border-top: 3px double #0b0a08; border-bottom: 3px double #0b0a08;
+  font: 800 19px/1 'Shippori Mincho B1', Georgia, serif; transform: scaleX(.86); transform-origin: left; }
+.ph-menu { position: absolute; z-index: 45; width: min(290px, calc(100cqw - 16px)); padding: 8px 6px; display: flex; flex-direction: column; animation: ph-rise .22s cubic-bezier(.2,.8,.2,1) both; }
+.ph-menu-up { right: 0; bottom: calc(100% + 10px); }
+.ph-menu-down { right: 0; top: calc(100% + 8px); }
+@keyframes ph-rise { from { opacity: 0; transform: translateY(8px); } }
+.ph-mi { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 10px; border-radius: 2px; text-align: left; color: #0b0a08; font-size: 15px; font-weight: 600; }
+.ph-mi + .ph-mi { border-top: 1px solid rgb(11 10 8 / .14); }
+.ph-mi-ic { display: inline-grid; place-items: center; width: 24px; flex-shrink: 0; font-size: 20px; font-weight: 500; }
+.ph-mi-t { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.ph-mi-t small { font-size: 12px; font-weight: 500; color: #3d362d; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-mi.is-on { background: #0b0a08; color: #f4f1e8; }
+.ph-mi.is-on small { color: #d8cdea; }
+.ph-mi-dot { width: 7px; height: 7px; border-radius: 50%; background: #d9a93c; flex-shrink: 0; }
+.ph-mi:disabled { color: #4a4238; cursor: not-allowed; }
+@media (hover: hover) { .ph-mi:not(:disabled):not(.is-on):hover { background: rgb(11 10 8 / .07); } }
+
+/* ---------- a: ⋯ menu ---------- */
+.ph-a { position: relative; }
+.ph-dots { border: 1px solid color-mix(in srgb, var(--cv-accent) 55%, transparent); border-radius: 999px; }
+/* the app (2026-12-19: "have a next and previous button besides too, rest is good"): Previous and Next beside Play.
+   Keys 40 px wide (>= 40 px tap targets), tighter gaps, so the title keeps ~60 px at 320 px. */
+.ph-a-tp { gap: 4px; }
+.ph-a-tp .ph-tp { width: 40px; }
+.ph-a-tp .ph-dots { width: 40px; height: 40px; margin-left: 2px; }
+.ph-a-tp .ph-now { gap: 8px; }
+.ph-fwrap { position: relative; flex-shrink: 0; }
+.ph-fkey { display: inline-flex; align-items: center; gap: 5px; min-height: 40px; padding: 0 10px; border: 1px solid #0b0a08; border-radius: 6px; color: #0b0a08; font-size: 13px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+.ph-fkey[aria-expanded='true'], .ph-fkey.is-pressed { background: #0b0a08; color: #f4f1e8; }
+.ph-fkey[aria-expanded='true'] .ph-badge, .ph-fkey.is-pressed .ph-badge { background: #f4f1e8; color: #0b0a08; }
+@media (hover: hover) { .ph-fkey:hover { background: #0b0a08; color: #f4f1e8; } }
+.ph-fkey.is-icon { position: relative; width: 40px; padding: 0; justify-content: center; }
+.ph-fkey.is-icon .ph-badge { position: absolute; top: -7px; right: -7px; }
+
+/* ---------- b: bottom action sheet ---------- */
+.ph-grip { display: inline-flex; flex-direction: column; gap: 0; width: 52px; font-size: 10px; letter-spacing: .06em; color: #d8cdea; }
+.ph-scrim { position: absolute; inset: 0; z-index: 70; background: rgb(2 2 20 / .62); animation: px-fade .2s both; }
+.ph-scrim.is-out { opacity: 0; transition: opacity .2s; }
+.ph-sheet { position: absolute; left: 6px; right: 6px; bottom: 6px; z-index: 71; max-height: calc(100% - 40px); overflow-y: auto; padding: 4px 14px 16px; outline: none;
+  animation: ph-sheet-in .28s cubic-bezier(.2,.8,.2,1) both; }
+.ph-sheet.is-out { transform: translateY(105%); transition: transform .22s cubic-bezier(.4,0,.8,.4); }
+@keyframes ph-sheet-in { from { transform: translateY(105%); } }
+.ph-grab { display: grid; place-items: center; width: 100%; height: 40px; }
+.ph-grab span { width: 44px; height: 4px; border-radius: 2px; background: #0b0a08; }
+.ph-sheet-song { display: flex; align-items: center; gap: 12px; padding: 6px 2px 12px; border-bottom: 3px double #0b0a08; }
+.ph-sheet-song .px-ibtn, .ph-sheet-song button { color: #0b0a08; }
+.ph-sheet-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font: 800 19px/1.12 'Shippori Mincho B1', Georgia, serif; overflow-wrap: anywhere; }
+.ph-sheet-artist { display: block; margin-top: 3px; font-size: 13px; color: #3d362d; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-sheet-tp { display: flex; align-items: center; justify-content: center; gap: 26px; padding: 12px 0; }
+.ph-sheet-tp .ph-key { color: #0b0a08; }
+.ph-sheet .px-play.ph-sheet-play { background: #0b0a08; color: #f4e2a6; box-shadow: 0 0 0 1px #0b0a08; }
+.ph-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.ph-tiles.is-two { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 10px; }
+.ph-tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 92px; padding: 10px 6px; border: 1.5px solid #0b0a08; border-radius: 2px;
+  color: #0b0a08; font-size: 13px; font-weight: 700; text-align: center; transition: transform .2s cubic-bezier(.2,.8,.2,1); }
+.ph-tile small { font-size: 11px; font-weight: 500; color: #3d362d; line-height: 1.2; overflow-wrap: anywhere; }
+.ph-tile.is-on { background: #0b0a08; color: #f4f1e8; }
+.ph-tile.is-on small { color: #d8cdea; }
+.ph-tile.is-on svg { color: #d9a93c; }
+.ph-tile:disabled { border-style: dashed; color: #4a4238; }
+.ph-tile:active:not(:disabled) { transform: scale(.97); }
+.ph-tile-big { font-size: 26px; line-height: 1; font-weight: 500; }
+
+/* ---------- c: two-row bar ---------- */
+.ph-c { display: flex; flex-direction: column; gap: 4px; }
+.ph-c-top { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; }
+.ph-c-top > button:not(.ph-now) { flex-shrink: 0; }
+.ph-c-top .px-ibtn { width: 44px; height: 44px; }
+.ph-c-keys { display: flex; align-items: center; justify-content: space-between; padding: 2px 0 0; border-top: 1px solid color-mix(in srgb, var(--cv-accent) 22%, transparent); }
+.ph-labelled { display: inline-flex; flex-direction: column; gap: 1px; width: 56px; height: 48px; font-size: 10px; letter-spacing: .06em; color: #d8cdea; }
+.ph-labelled.is-active { color: var(--cv-accent); }
+.ph-ikeys { display: inline-flex; gap: 6px; flex-shrink: 0; }
+.ph-plus { font-size: 22px; line-height: 1; font-weight: 500; }
+
+/* ---------- d: tab-bar hub ---------- */
+.ph-d .ph-now { min-height: 44px; }
+.ph-tabbar { order: 3; flex-shrink: 0; align-items: stretch; justify-content: space-around; padding: 0 4px; background: #05041a; border-top: 1px solid #2a2340; }
+.ph-tabwrap { position: relative; display: flex; flex: 1; }
+.ph-tab { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-width: 0; min-height: 56px; padding: 6px 2px;
+  color: #c2b0d8; font-size: 11px; letter-spacing: .04em; }
+.ph-tab span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-tab[aria-current='true'] { color: #f4e2a6; box-shadow: inset 0 2px 0 #c8102e; }
+@media (hover: hover) { .ph-tab:hover { color: #fff; } }
+.ph-disc { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; flex: 1; margin-top: -16px; min-width: 0; color: #f4e2a6; font-size: 11px; }
+.ph-disc-in { position: relative; display: grid; place-items: center; width: 58px; height: 58px; border-radius: 50%; overflow: hidden; background: #0a0826;
+  box-shadow: 0 0 0 3px #05041a, 0 8px 20px rgb(0 0 0 / .6); }
+/* the progress ring: a conic stroke round the cover (static between position updates; no beat motion) */
+.ph-disc-in::before { content: ''; position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(#d9a93c var(--p, 0%), rgb(217 169 60 / .2) 0); }
+.ph-disc-in > * { position: relative; width: 48px !important; height: 48px !important; border-radius: 50% !important; overflow: hidden; }
+.ph-disc-l { line-height: 1; }
+.ph-menu-tab { right: 4px; bottom: calc(100% + 8px); }
+
+[data-motion='reduced'] :is(.ph-menu, .ph-sheet, .ph-scrim, .ph-tile) { animation: none !important; transition: none !important; }
+[data-motion='reduced'] .ph-sheet.is-out { transform: none; }

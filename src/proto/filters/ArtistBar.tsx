@@ -32,7 +32,7 @@ export function ArtistBar({ artists, selected, onToggle, onClear, lead }: { arti
                   ✓
                 </span>
               </span>
-              {a.artist}
+              <span className="fx-achip-name">{a.artist}</span>
               <span className="fx-achip-n">{a.tracks.length}</span>
             </button>
           );

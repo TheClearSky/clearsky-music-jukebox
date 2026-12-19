@@ -63,7 +63,10 @@
 /* menus */
 .px-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; min-width: 190px; padding: 6px; border-radius: 12px; background: #0a0826; border: 1px solid rgb(217 169 60 / .35);
   box-shadow: 0 18px 40px rgb(0 0 0 / .6); transform-origin: top right; animation: px-pop .2s cubic-bezier(.2,.8,.2,1) both; }
-.px-menu-item { display: block; width: 100%; text-align: left; padding: 8px 10px; border-radius: 8px; font-size: 13px; color: #f4f1e8; white-space: nowrap; }
+.px-menu-item { display: block; width: 100%; text-align: left; padding: 8px 10px; border-radius: 8px; font-size: 13px; color: #f4f1e8; white-space: nowrap;
+  /* M14 phone survey: a long "Go to <artist>" row made the menu wider than a phone (497 px); the menu now stops at the
+     screen edge (SongMenu's maxWidth) and a long row ends in an ellipsis */
+  overflow: hidden; text-overflow: ellipsis; }
 .px-menu-item:hover, .px-menu-item:focus-visible { background: rgb(106 79 208 / .22); outline: none; }
 @keyframes px-pop { from { opacity: 0; transform: scale(.92) translateY(-4px); } to { opacity: 1; transform: none; } }
 
@@ -125,6 +128,10 @@
 .px-toast { position: absolute; left: 50%; bottom: 96px; z-index: 60; translate: -50% 0; padding: 9px 16px; border-radius: 999px; font-size: 13px; color: #000; background: #f4e2a6;
   box-shadow: 0 10px 30px rgb(0 0 0 / .5); white-space: nowrap; max-width: calc(100% - 32px); overflow: hidden; text-overflow: ellipsis; animation: px-toast 1.8s cubic-bezier(.2,.8,.2,1) both; }
 .px-toast.has-act { animation-duration: 5s; }
+/* M14 phone survey: a long message pushed the action (Undo) out of the toast; the message now ellipsises before it */
+.px-toast.has-act { display: flex; align-items: center; }
+.px-toast-msg { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.px-toast.has-act .px-toast-act { flex-shrink: 0; }
 .px-toast-act { margin-left: 12px; font-weight: 700; color: #0b0a08; text-decoration: underline; text-underline-offset: 3px; }
 @keyframes px-toast { 0% { opacity: 0; transform: translateY(10px); } 12%, 82% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translateY(-4px); } }
 
@@ -209,6 +216,9 @@ input[type='search']::-webkit-search-cancel-button { -webkit-appearance: none; w
 .px-alink { display: inline; color: inherit; text-align: left; }
 @media (hover: hover) { .px-alink:hover { color: #f4e2a6; text-decoration: underline; text-underline-offset: 3px; } }
 .px-alink:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; border-radius: 2px; }
+/* M14 phone survey: a button is an atomic box, so a .truncate line could not ellipsise a long name inside it (Now
+   Playing cut "The Extraordinarily Long Named…" mid-letter); the link ends in its own ellipsis */
+.truncate > .px-alink { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: top; }
 
 /* Shuffle / Repeat on vs off must read at a glance on ANY cover colour (2026-12-12, shufflebug.png: "cant tell
    loop is clicked"). Not hue alone: off is dimmed; on is full colour + a soft pill behind + a dot under the icon. */

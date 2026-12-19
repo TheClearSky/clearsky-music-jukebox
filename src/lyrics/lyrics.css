@@ -103,7 +103,7 @@
 .ly-row.is-now { color: #f4e2a6; font-size: 22px; font-weight: 700; --ly-w-rest: #c8b8de; }
 .ly-row.is-now .ly-w { --ly-w-rest: #c8b8de; }
 @media (hover: hover) { .ly-row:not(.is-now):hover { color: #f4f1e8; background: rgb(130 106 183 / .1); } }
-.ly-now-pill { position: absolute; z-index: 2; left: 50%; bottom: 14px; transform: translateX(-50%); background: #1a1450; border-color: #d9a93c; color: #f4e2a6; box-shadow: 0 8px 24px rgb(0 0 0 / .5); }
+.ly-now-pill { position: absolute; z-index: 2; left: 50%; bottom: 14px; translate: -50% 0; /* not transform: the shared .px-pill hover sets transform and threw the centring away (it slid half its width on hover) */ background: #1a1450; border-color: #d9a93c; color: #f4e2a6; box-shadow: 0 8px 24px rgb(0 0 0 / .5); }
 
 /* ---------- d: bar line ---------- */
 .ly-strip { position: relative; z-index: 2; display: flex; align-items: baseline; gap: 10px; width: 100%; min-width: 0; margin: -4px 0 8px; padding: 3px 4px; text-align: left; color: #f4f1e8; border-radius: 8px; }

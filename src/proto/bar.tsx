@@ -28,7 +28,9 @@ export type BarLook = 'aura' | 'frost' | 'ribbon' | 'glow';
  */
 export type BarAddon = { className?: string; top?: ReactNode; seek?: ReactNode; under?: ReactNode; aside?: ReactNode; now?: ReactNode };
 
-export function PlayerBar({ look, onOpen, onQueue, queueOpen, onSound, soundOpen, addon }: { look: BarLook; onOpen: () => void; onQueue: () => void; queueOpen: boolean; onSound: () => void; soundOpen: boolean; addon?: BarAddon }) {
+/** `phone` (picker round m14r1): a board's own row for phone widths (shown under 768 px, the usual row hidden there;
+ * phone/phone.css). Absent = the bar exactly as before. */
+export function PlayerBar({ look, onOpen, onQueue, queueOpen, onSound, soundOpen, addon, phone }: { look: BarLook; onOpen: () => void; onQueue: () => void; queueOpen: boolean; onSound: () => void; soundOpen: boolean; addon?: BarAddon; phone?: () => ReactNode }) {
   const fxOn = useSound();
   const shaped = fxOn.on && !isNeutral(fxOn);
   const t = useTrack();
@@ -78,6 +80,7 @@ export function PlayerBar({ look, onOpen, onQueue, queueOpen, onSound, soundOpen
         </button>
         <QueueFan onClick={onQueue} open={queueOpen} />
       </div>
+      {phone && <div className="pb-phone">{phone()}</div>}
     </div>
   );
 }

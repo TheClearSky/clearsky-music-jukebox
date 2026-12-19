@@ -154,7 +154,7 @@ let curveFx: ReturnType<typeof createFx> | null = null;
 function EqCurve({ s }: { s: Sound }) {
   const path = useMemo(() => {
     if (typeof OfflineAudioContext === 'undefined') return '';
-    curveFx ??= createFx(new OfflineAudioContext(1, 128, 48000), undefined, { pitch: false });
+    curveFx ??= createFx(new OfflineAudioContext(1, 128, 48000), { pitch: false });
     // Read the response from the target values directly (no glide on an idle offline context).
     curveFx.apply({ ...(s.on ? s : { ...s, eq: s.eq.map(() => 0), lowcut: LOWCUT.min, highcut: HIGHCUT.max }), speed: 1 }, true);
     const r = curveFx.response(CURVE_FREQS);

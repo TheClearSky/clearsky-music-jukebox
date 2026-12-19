@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { formatLibraryLength } from '@/lib/format';
 import { FACET_LABEL, NO_FILTERS, activeCount, filtersLabel, filtersOrigin, toggle, type FacetKind, type Filters, type Suggestion } from '@/library/filters';
 import { player, useQueue } from '@/player/player';
 import { isSameList, type ListOrigin } from '@/player/queue';
@@ -9,14 +10,15 @@ import { ArtistBar } from './filters/ArtistBar';
 import { AllFiltersButton, FilterPalette, FilterSheet, PaletteButton, SentenceLine, TokenSearch, type AllFiltersAt } from './filters/FilterModes';
 import { ActiveChips, FacetList, KindIcon, Popover, SuggestRows, useFilterModel, useSuggestKeys } from './filters/FilterUi';
 import {
-  AddHost, Cover, EmptyLibrary, I, NowPlayingOverlay, PlayAll, PrefsPanel, SongList, Toaster, formatDuration, go, playInOrder, shufflePlay, toast, trackId, useBoot, useData, useEscape,
-  useMotionAttr, useSearch, type Track,
+  AddHost, Cover, EmptyLibrary, I, NowPlayingOverlay, PlayAll, PrefsPanel, ScanKicker, ScanLine, ScanningLibrary, SongList, Toaster, formatDuration, go, playInOrder, shufflePlay, toast, trackId, useBoot, useData, useEscape,
+  useMotionAttr, useSearch, type ArtistGroup, type Track,
 } from './kit';
 import { DescribeRow, SoundResultsHost, type SoundLook } from '@/understand/ui/SoundResults';
 import { PlaylistPageHost, PlaylistsTab, usePlaylistCounts, type PlaylistsLook } from '@/collections/PlaylistsTab';
 import { playlistsView } from '@/collections/playlistsView';
 import { MENU_EVENT, POPOVER_EVENT, TAB_EVENT, menuSkinClass, type MenuMix, type MenuSkin } from './menuSkin';
 import { SmartHiddenNote, SmartSongList, SmartTop, useSmartShown, type SmartLook } from '@/understand/ui/SmartFilters';
+import type { PhoneBarCtx, PhoneSlots } from './phone/slots';
 import './shells.css';
 import './filters/filters.css';
 
@@ -72,9 +74,12 @@ type AnyTab = Tab | 'extra';
 /** `allFilters` (picker round m3r5, "All filters button"): where a button that opens the filter sheet sits in the tokens +
  * sentence shell (FilterModes.tsx `AllFiltersAt`). Absent = no way to the sheet, the app exactly as before. The sheet
  * opens and closes at once (no view transition) and gives focus back to what opened it. */
-export function ProtoA3({ mode, sentence, soundVariant = 'classic', startSound = false, square = false, stageVariant, barAddon, npAddon, startNp = false, npLayer, npTop, rootAddon, soundLook = 'card', cardAddon, startQueue = false, queueFooter, menuSkin, playlists, startTab = 'songs', smart, extraTab, allFilters }: { mode: FilterMode; sentence?: 'paper' | 'shelf'; soundVariant?: SoundVariant; startSound?: boolean; square?: boolean; stageVariant?: StageVariant; barAddon?: BarAddon; npAddon?: ReactNode; startNp?: boolean; npLayer?: ReactNode; npTop?: ReactNode; rootAddon?: ReactNode; soundLook?: SoundLook; cardAddon?: ReactNode; startQueue?: boolean; queueFooter?: (close: () => void) => ReactNode; menuSkin?: MenuSkin | MenuMix; playlists?: PlaylistsLook; startTab?: AnyTab; smart?: SmartLook; extraTab?: ExtraTab; allFilters?: AllFiltersAt }) {
+/** `phone` (picker round m14r1, "easier on phone"): board-only pieces that lay out the phone widths differently
+ * (phone/slots.ts). Absent = the app exactly as before. */
+export function ProtoA3({ mode, sentence, soundVariant = 'classic', startSound = false, square = false, stageVariant, barAddon, npAddon, startNp = false, npLayer, npTop, rootAddon, soundLook = 'card', cardAddon, startQueue = false, queueFooter, menuSkin, playlists, startTab = 'songs', smart, extraTab, allFilters, phone }: { mode: FilterMode; sentence?: 'paper' | 'shelf'; soundVariant?: SoundVariant; startSound?: boolean; square?: boolean; stageVariant?: StageVariant; barAddon?: BarAddon; npAddon?: ReactNode; startNp?: boolean; npLayer?: ReactNode; npTop?: ReactNode; rootAddon?: ReactNode; soundLook?: SoundLook; cardAddon?: ReactNode; startQueue?: boolean; queueFooter?: (close: () => void) => ReactNode; menuSkin?: MenuSkin | MenuMix; playlists?: PlaylistsLook; startTab?: AnyTab; smart?: SmartLook; extraTab?: ExtraTab; allFilters?: AllFiltersAt; phone?: PhoneSlots }) {
   useBoot();
-  const { lib, songs, artists, hours } = useData();
+  const { lib, songs, artists, totalMs } = useData();
+  const rankRef = useRankSize();
   const [tab, setTab] = useState<AnyTab>((startTab === 'playlists' && !playlists) || (startTab === 'extra' && !extraTab) ? 'songs' : startTab);
   const baseTabs: { id: AnyTab; label: string }[] = playlists ? TABS : TABS.filter((t) => t.id !== 'playlists');
   const tabs = extraTab ? baseTabs.flatMap((t) => (t.id === (playlists ? 'playlists' : 'artists') ? [t, { id: 'extra' as const, label: extraTab.label }] : [t])) : baseTabs;
@@ -204,7 +209,14 @@ export function ProtoA3({ mode, sentence, soundVariant = 'classic', startSound =
   const nFilters = activeCount(filters);
   const narrowed = nFilters > 0 || query.trim() !== '';
   const count = tab === 'extra' ? (extraTab?.count ?? 0) : showArtist ? artist.tracks.length : tab === 'artists' ? artists.length : tab === 'playlists' ? plCounts.total : m.shown.length;
-  const kicker = tab === 'extra' && extraTab
+  // M14 item 7: while a folder is scanned the kicker says so on every tab but Together (its kicker is the session's
+  // state), and a line on the card's rule shows how far it got. The numeral counts up without replaying its fill.
+  const scan = lib.scan;
+  const scanFolder = scan ? (lib.folders.find((f) => f.id === scan.folderId)?.name ?? 'your folder') : null;
+  const rankKey = `${tab}-${artistKey}-${scan ? 'scan' : count}`;
+  const kicker: ReactNode = scan && tab !== 'extra'
+    ? <ScanKicker />
+    : tab === 'extra' && extraTab
     ? extraTab.kicker
     : tab === 'playlists'
     ? `Playlists · ${plCounts.saved} saved · ${plCounts.temporary} temporary`
@@ -213,8 +225,10 @@ export function ProtoA3({ mode, sentence, soundVariant = 'classic', startSound =
     : tab === 'artists'
       ? 'Artists · A to Z'
       : narrowed
-        ? `Showing ${m.shown.length} of ${lib.tracks.length} songs`
-        : `Library · ${lib.tracks.length} songs · ${hours} hours`;
+        ? <><span className="ax-scan-long">Showing </span>{m.shown.length} of {lib.tracks.length} songs</>
+        : <><span className="ax-scan-long">Library · </span>{lib.tracks.length} songs · {formatLibraryLength(totalMs)}</>;
+  // M14 (2026-12-19): phones drop the kicker's first word (ax-scan-long), like the scan kicker, so it stays one line down
+  // to 320 px and the card does not change height when a scan ends; "1 hour" / "45 min" instead of "1 hours" / "0 hours".
   const title = tab === 'extra' && extraTab ? extraTab.title : showArtist ? artist.artist : tab === 'artists' ? 'Artists' : tab === 'playlists' ? 'Playlists' : tab === 'settings' ? 'Settings' : query.trim() ? `“${query.trim()}”` : 'All Songs';
   const typing = (v: string) => {
     setQuery(v);
@@ -251,7 +265,14 @@ export function ProtoA3({ mode, sentence, soundVariant = 'classic', startSound =
         onToggle={onToggle}
         sentenceOpen={sentOpen}
         onSentence={sentence ? () => go(() => (setSentOpen((o) => !o), setMenu(null), setShelf(null))) : undefined}
-        after={allFilters === 'search' ? <AllFiltersButton at="search" n={nFilters} open={sheet} onOpen={openSheet} /> : undefined}
+        after={
+          allFilters === 'search' || phone?.searchAfter ? (
+            <>
+              {allFilters === 'search' && <AllFiltersButton at="search" n={nFilters} open={sheet} onOpen={openSheet} />}
+              {phone?.searchAfter?.({ nFilters, sentOpen, toggleSentence: () => go(() => (setSentOpen((o) => !o), setMenu(null), setShelf(null))), openSheet, sheetOpen: sheet })}
+            </>
+          ) : undefined
+        }
       />
     ) : mode === 'palette' ? (
       <PaletteButton onOpen={() => setPalette(true)} query={query} onClearQuery={() => setQuery('')} />
@@ -288,13 +309,16 @@ export function ProtoA3({ mode, sentence, soundVariant = 'classic', startSound =
   );
 
   const kinds: FacetKind[] = ['duration', 'vibe', 'playlist', ...(m.hasGenres ? (['genre'] as const) : [])];
+  const openNp = () => go(() => (setQueueRaw(false), setSndRaw(false), setNp(true)));
+  const barCtx: PhoneBarCtx = { onOpen: openNp, onQueue: () => setQueue(!queue), queueOpen: queue, onSound: () => setSnd(!snd), soundOpen: snd, addon: barAddon };
 
   return (
-    <div className={`px-root sa ax ax-hybrid fx fxm-${mode} ${sentence ? `fxs-${sentence}` : ''} ${square ? 'pb-square' : ''}${allFilters ? ` fxa fxa-${allFilters}` : ''}${menuSkinClass(menuSkin)}`} {...motion}>
+    <div className={`px-root sa ax ax-hybrid fx fxm-${mode} ${sentence ? `fxs-${sentence}` : ''} ${square ? 'pb-square' : ''}${allFilters ? ` fxa fxa-${allFilters}` : ''}${menuSkinClass(menuSkin)}${phone ? ` ${phone.className}` : ''}`} {...motion}>
       <div className="sa-shell">
         <header className="va-titlecard ax-card">
           {back}
           <p className="va-kicker">{kicker}</p>
+          {scan && <ScanLine />}
           <h1 className="va-title ax-title">{title}</h1>
           {mode === 'sentence' && tab === 'songs' && (
             <SentenceLine m={m} filters={filters} preview={query.trim() ? (m.suggestions[0] ?? null) : null} onOpen={(kind, anchor) => setMenu({ kind, anchor })} />
@@ -339,7 +363,7 @@ export function ProtoA3({ mode, sentence, soundVariant = 'classic', startSound =
           {tab !== 'settings' && !(tab === 'extra' && extraTab?.count === undefined) && (allFilters === 'count' && tab === 'songs' ? (
             // m3r5-d: the song count is the door to every filter.
             <button type="button" className="fx-allf-count" aria-haspopup="dialog" aria-expanded={sheet} onClick={(e) => openSheet(e.currentTarget)} aria-label={`All filters: ${count === 1 ? '1 song' : `${count} songs`} shown${nFilters ? `, ${nFilters} ${nFilters === 1 ? 'filter' : 'filters'} on` : ''}`}>
-              <span key={`${tab}-${artistKey}-${count}`} className="va-rank ax-rank" aria-hidden>
+              <span key={rankKey} className="va-rank ax-rank" aria-hidden>
                 {count}
               </span>
               <span className="fx-allf-cap" aria-hidden>
@@ -349,7 +373,7 @@ export function ProtoA3({ mode, sentence, soundVariant = 'classic', startSound =
               </span>
             </button>
           ) : (
-            <span key={`${tab}-${artistKey}-${count}`} className="va-rank ax-rank" aria-hidden>
+            <span key={rankKey} ref={rankRef} className={`va-rank ax-rank ax-rank-d${Math.min(5, String(count).length)}`} aria-hidden>
               {count}
             </span>
           ))}
@@ -362,10 +386,11 @@ export function ProtoA3({ mode, sentence, soundVariant = 'classic', startSound =
             </button>
           ))}
         </nav>
+        {phone?.tabs?.({ tabs, tab, pick: (id) => pick(id as AnyTab), onOpenNp: openNp, bar: barCtx })}
 
         <main className="sa-main">
           {!lib.ready ? null : lib.tracks.length === 0 && tab !== 'settings' && tab !== 'extra' ? (
-            <EmptyLibrary />
+            scan ? <ScanningLibrary name={scanFolder ?? ''} /> : <EmptyLibrary />
           ) : (
             <>
               <section className="sa-pane" hidden={tab !== 'songs'}>
@@ -423,7 +448,9 @@ export function ProtoA3({ mode, sentence, soundVariant = 'classic', startSound =
                 )}
                 <DescribeRow query={query} noTextHits={query.trim() !== '' && m.shown.length === 0} />
                 {smart && <SmartHiddenNote m={m} onToggle={onToggle} />}
-                {differs && <StillPlaying shown={m.shown} label={listLabel} origin={listOrigin} />}
+                {/* Not while a scan adds songs: the list playing would "differ" at every join and the strip would push the
+                    list down under the finger. It shows once the scan ends, as it did before. */}
+                {differs && !scan && <StillPlaying shown={m.shown} label={listLabel} origin={listOrigin} />}
                 {smart === 'c' ? (
                   <SmartSongList m={m} tracks={m.shown} filters={filters} onToggle={onToggle} source={query.trim() ? 'search' : 'songs'} label={listLabel} origin={listOrigin} onArtist={openArtist} className="min-h-0 flex-1" empty={narrowed ? 'No songs match these filters. Remove one, or Clear all.' : 'No songs.'} />
                 ) : (
@@ -438,24 +465,7 @@ export function ProtoA3({ mode, sentence, soundVariant = 'classic', startSound =
                 />
                 )}
               </section>
-              <section className="sa-pane" hidden={tab !== 'artists' || !!artist}>
-                <div className="h-full overflow-y-auto">
-                  <div className="va-deck sa-deck">
-                    {artists.map((a, i) => (
-                      <button key={a.key} type="button" className="va-card text-left" style={{ ['--i' as string]: Math.min(i, 12) }} onClick={() => go(() => setArtistKey(a.key))}>
-                        <div className="va-window">
-                          <Cover coverId={a.coverId} size={160} label={a.artist} fill />
-                        </div>
-                        <h3 className="va-name">{a.artist}</h3>
-                        <p className="va-foot">
-                          <span>{a.tracks.length === 1 ? '1 song' : `${a.tracks.length} songs`}</span>
-                          <span>✦</span>
-                        </p>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </section>
+              <ArtistDeck artists={artists} hidden={tab !== 'artists' || !!artist} onPick={setArtistKey} />
               {tab === 'artists' && artist && (
                 <section className="sa-pane">
                   <PlayAll tracks={artist.tracks} source="artist" label={artist.artist} origin="artist" className="ax-inset py-3" />
@@ -479,7 +489,7 @@ export function ProtoA3({ mode, sentence, soundVariant = 'classic', startSound =
             </>
           )}
         </main>
-        <PlayerBar look="glow" onOpen={() => go(() => (setQueueRaw(false), setSndRaw(false), setNp(true)))} onQueue={() => setQueue(!queue)} queueOpen={queue} onSound={() => setSnd(!snd)} soundOpen={snd} addon={barAddon} />
+        <PlayerBar look="glow" onOpen={openNp} onQueue={barCtx.onQueue} queueOpen={queue} onSound={barCtx.onSound} soundOpen={snd} addon={barAddon} phone={phone?.bar && (() => phone.bar!(barCtx))} />
       </div>
 
       {mode === 'rail' && searchFocus && query.trim() !== '' && m.suggestions.length > 0 && searchRef.current && (
@@ -526,7 +536,63 @@ export function ProtoA3({ mode, sentence, soundVariant = 'classic', startSound =
   );
 }
 
+/**
+ * The Artists tab's card deck. It stays mounted while hidden (its scroll position is kept), but a hidden deck does not
+ * re-render: while a scan adds songs about once a second, every card was rebuilt each time on whatever tab was open
+ * (M14 item 7). Shown again, it renders the current artists. `onPick` must be stable (a state setter).
+ */
+const ArtistDeck = memo(
+  function ArtistDeck({ artists, hidden, onPick }: { artists: readonly ArtistGroup[]; hidden: boolean; onPick: (key: string) => void }) {
+    return (
+      <section className="sa-pane" hidden={hidden}>
+        <div className="h-full overflow-y-auto">
+          <div className="va-deck sa-deck">
+            {artists.map((a, i) => (
+              <button key={a.key} type="button" className="va-card text-left" style={{ ['--i' as string]: Math.min(i, 12) }} onClick={() => go(() => onPick(a.key))}>
+                <div className="va-window">
+                  <Cover coverId={a.coverId} size={160} label={a.artist} fill />
+                </div>
+                <h3 className="va-name">{a.artist}</h3>
+                <p className="va-foot">
+                  <span>{a.tracks.length === 1 ? '1 song' : `${a.tracks.length} songs`}</span>
+                  <span>✦</span>
+                </p>
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+    );
+  },
+  (a, b) => (a.hidden && b.hidden) || (a.artists === b.artists && a.hidden === b.hidden && a.onPick === b.onPick),
+);
+
 /** True while something is loaded and the List it plays is not the one this screen shows (by name or by songs). */
+/**
+ * M14 (2026-12-19): the title card's numeral size as `--rank-w` / `--rank-h` on the card, so the Listen together seal
+ * can sit beside it (PC) or under it (phones) without ever covering it, whatever its digit count (together.css). Written
+ * straight on the element (no re-render); a ResizeObserver follows font loading and count changes (the span remounts
+ * per count, so the ref runs again).
+ */
+function useRankSize() {
+  const ro = useRef<ResizeObserver | null>(null);
+  const was = useRef<HTMLElement | null>(null);
+  return useCallback((el: HTMLElement | null) => {
+    ro.current?.disconnect();
+    ro.current = null;
+    // No numeral (Settings): back to the seal's own place (the CSS fallbacks).
+    was.current?.style.removeProperty('--rank-w');
+    was.current?.style.removeProperty('--rank-h');
+    const card = (was.current = el?.closest<HTMLElement>('.va-titlecard') ?? null);
+    if (!el || !card) return;
+    const put = () => (card.style.setProperty('--rank-w', `${el.offsetWidth}px`), card.style.setProperty('--rank-h', `${el.offsetHeight}px`));
+    put();
+    if (typeof ResizeObserver === 'undefined') return;
+    ro.current = new ResizeObserver(put);
+    ro.current.observe(el);
+  }, []);
+}
+
 function useListDiffers(shown: readonly Track[], label: string): boolean {
   const q = useQueue();
   return useMemo(() => q.current !== null && !isSameList(q, shown.map(trackId), label), [q, shown, label]);

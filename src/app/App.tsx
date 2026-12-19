@@ -14,6 +14,8 @@ import type { AllFiltersAt } from '@/proto/filters/FilterModes';
 import '@/proto/menu-skins.css';
 import '@/proto/menu-mix.css';
 import { TogetherInCard, TogetherInRoot } from '@/together/ui/inApp';
+import { menuSlots } from '@/proto/phone/PhoneMenu';
+import type { PhoneSlots } from '@/proto/phone/slots';
 
 /**
  * The app as picked in M3 (R4, 2026-12-12):
@@ -29,6 +31,7 @@ import { TogetherInCard, TogetherInRoot } from '@/together/ui/inApp';
  *   menus    M4-R4 picked a (Paper menus, mixed: menus like the queue) (APP_MENU_SKIN below)
  *   smart    M9-R4 picked a (measured kinds as phrases in the + Filter sentence) (APP_SMART below)
  *   all filters M3-R5 picked b (an "All filters" key next to "+ Filter") (APP_ALL_FILTERS below)
+ *   phone   M14-R1 picked a (⋯ overflow menu) + Previous / Next in the bar (APP_PHONE below)
  * The prototypes stay at #/proto/<id> and #/picker; the old M1 library screen is at #/classic.
  */
 /** Loading look while sections are found: M9-R2 e Paint-in ("paint in looks perfect"). Always passed: the
@@ -77,12 +80,18 @@ const APP_ALL_FILTERS: AllFiltersAt = 'search';
  * for; the relay notice is behind an i. Both pieces load lazily (src/together/ui/inApp.tsx); #/listen/<code> opens here
  * with Join ready. One switch: APP_TOGETHER (false = the app without it). */
 const APP_TOGETHER = true;
+/** Phone layout (M14 item 3): M14-R1 picked m14r1-a · ⋯ overflow menu (2026-12-19): "have a next and previous button
+ * besides too, rest is good". Under 768 px the bar keeps the cover, the title, Previous, Play and Next, and one ⋯ paper
+ * menu holds Queue, Sound, Lyrics, More like this and Listen together; the search line's "+ Filter" and "All filters"
+ * fold into one "Filters ▾" key (the sentence or the filter sheet). PC widths are unchanged. The board m14r1-a stays as
+ * shown (without Previous / Next). One switch: APP_PHONE (undefined = the phone layout from before the round). */
+const APP_PHONE: PhoneSlots | undefined = menuSlots({ transport: true });
 
 export function App() {
   const shell = chatShellProps(APP_CHAT, APP_LYRICS, APP_SECTIONS, APP_LYRICS_SHEET);
   return (
     <div className="h-full">
-      <ProtoA3 mode="tokens" sentence="paper" soundVariant="final" square stageVariant="j" soundLook={APP_SOUND_LOOK} playlists={APP_PLAYLISTS} menuSkin={APP_MENU_SKIN} smart={APP_SMART} allFilters={APP_ALL_FILTERS} {...shell} {...(APP_TOGETHER ? { cardAddon: <>{'cardAddon' in shell ? shell.cardAddon : null}<TogetherInCard /></>, rootAddon: <>{shell.rootAddon}<TogetherInRoot /></> } : {})} barAddon={{ ...shell.barAddon, top: <>{shell.barAddon.top}<QueueEndPrompt /></>, now: <TitleChip /> }} />
+      <ProtoA3 mode="tokens" sentence="paper" soundVariant="final" square stageVariant="j" soundLook={APP_SOUND_LOOK} playlists={APP_PLAYLISTS} menuSkin={APP_MENU_SKIN} smart={APP_SMART} allFilters={APP_ALL_FILTERS} {...shell} {...(APP_TOGETHER ? { cardAddon: <>{'cardAddon' in shell ? shell.cardAddon : null}<TogetherInCard /></>, rootAddon: <>{shell.rootAddon}<TogetherInRoot /></> } : {})} barAddon={{ ...shell.barAddon, top: <>{shell.barAddon.top}<QueueEndPrompt /></>, now: <TitleChip /> }} phone={APP_PHONE} />
     </div>
   );
 }

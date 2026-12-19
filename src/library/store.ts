@@ -5,7 +5,7 @@ import { openLibraryDb, type LibraryDb, type StoredFolder } from './db';
 import type { Track } from './model';
 import type { ScanProgress } from './scan';
 import { startScan, type ScanHandle } from './scanClient';
-import { buildIndex, loadIndex } from './search';
+import { buildIndex, loadIndex, patchIndex, trackId } from './search';
 
 /**
  * The library as the UI sees it. One module-level store (useSyncExternalStore), loaded from IndexedDB on
@@ -18,7 +18,9 @@ export type LibraryState = {
   folders: (StoredFolder & { access: FolderAccessState })[];
   tracks: Track[];
   index: MiniSearch | null;
-  scan: { folderId: string; progress: ScanProgress } | null;
+  /** The folder being scanned. Its live progress (every ~200 ms) is in `scanProgressStore`, apart from this state, so a
+   * progress tick re-renders only what shows it, not every screen that reads the library (M14 item 7). */
+  scan: { folderId: string } | null;
   error: string | null;
 };
 
@@ -37,6 +39,29 @@ export const libraryStore = {
 };
 export function useLibrary(): LibraryState {
   return useSyncExternalStore(libraryStore.subscribe, libraryStore.get);
+}
+/** True while a folder is being scanned; re-renders only when that flips (not on every progress tick). */
+export function useScanning(): boolean {
+  return useSyncExternalStore(libraryStore.subscribe, () => state.scan !== null);
+}
+
+export type ScanState = { folderId: string; progress: ScanProgress };
+let progress: ScanState | null = null;
+const progressListeners = new Set<() => void>();
+const setProgress = (p: ScanState | null) => {
+  progress = p;
+  for (const l of progressListeners) l();
+};
+/** The running scan's live progress (null when none runs). */
+export const scanProgressStore = {
+  get: () => progress,
+  subscribe(l: () => void) {
+    progressListeners.add(l);
+    return () => progressListeners.delete(l);
+  },
+};
+export function useScanProgress(): ScanState | null {
+  return useSyncExternalStore(scanProgressStore.subscribe, scanProgressStore.get);
 }
 
 /** Files of folders opened with the fallback input; they exist only for this visit. */
@@ -93,6 +118,87 @@ export function uniqueTracks(tracks: readonly Track[], playable: (folderId: stri
   return tracks.length === best.size ? [...tracks] : tracks.filter((t) => best.get(t.trackKey) === t);
 }
 
+/**
+ * Songs a running scan just saved, merged into the shown list (2026-12-18: "songs dont appear as they are scanned, all
+ * at the end"). The same rules as reload(): a song replaces its own copy (same folder and file), a folder no longer in
+ * the library never shows, and one copy of each song (uniqueTracks). New songs go at the end (screens sort anyway).
+ * Pure, unit-tested; returns `tracks` itself when nothing changes.
+ */
+export function mergeScanned(tracks: readonly Track[], incoming: readonly Track[], known: ReadonlySet<string>, playable: (folderId: string) => boolean = () => true): Track[] {
+  const add = new Map<string, Track>();
+  for (const t of incoming) if (known.has(t.folderId)) add.set(trackId(t), t);
+  if (!add.size) return tracks as Track[];
+  const out = tracks.map((t) => {
+    const id = trackId(t);
+    const n = add.get(id);
+    if (!n) return t;
+    add.delete(id);
+    return n;
+  });
+  for (const t of add.values()) out.push(t);
+  return uniqueTracks(out, playable);
+}
+
+/**
+ * How often songs found by a running scan join the list and the search index: the first batch at once (the first songs
+ * show as soon as they are saved), then at most once per `flushMs`. Each join re-sorts and regroups the whole library,
+ * so a big library's joins are spaced further apart: never more than `maxShare` of the time goes to joins (a join that
+ * took 150 ms waits 1.5 s). Mutable for tests and measuring (M14 item 7).
+ */
+export const scanTuning = { flushMs: 1000, maxShare: 0.1 };
+/** How long the last join held the main thread: the merge, the index patch and the render that runs at once (measured
+ * to the next task; while scanning, the screens render the songs themselves in background slices, useData in kit.tsx). */
+let joinCost = 0;
+
+/**
+ * Collects the scan's batches between joins (a song saved twice keeps its newest copy) and hands them to `flush`, at
+ * once when the last join is `ms` old, else when it will be. `stop()` drops what is waiting: the reload at the
+ * end of the scan reads everything from the database, which stays the source of truth.
+ */
+export function scanBatcher(flush: (tracks: Track[]) => void, ms: number | (() => number) = scanTuning.flushMs, now: () => number = () => Date.now()) {
+  let pending = new Map<string, Track>();
+  let last = -Infinity;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
+  const run = () => {
+    timer = null;
+    if (stopped || !pending.size) return;
+    last = now();
+    const out = [...pending.values()];
+    pending = new Map();
+    flush(out);
+  };
+  return {
+    add(tracks: readonly Track[]) {
+      if (stopped) return;
+      for (const t of tracks) pending.set(trackId(t), t);
+      if (timer) return;
+      const wait = last + (typeof ms === 'number' ? ms : ms()) - now();
+      if (wait <= 0) run();
+      else timer = setTimeout(run, wait);
+    },
+    stop() {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      pending = new Map();
+    },
+  };
+}
+
+/** A scan's batch joins the shown list; the search index is patched (not rebuilt) so a join costs about its own size. */
+function applyScanned(incoming: Track[]): void {
+  const known = new Set(state.folders.map((f) => f.id));
+  const canPlay = new Set(state.folders.filter((f) => f.access === 'granted' || f.access === 'session').map((f) => f.id));
+  const tracks = mergeScanned(state.tracks, incoming, known, (id) => canPlay.has(id));
+  if (tracks === state.tracks) return;
+  const t0 = performance.now();
+  const index = state.index ? patchIndex(state.index, state.tracks, tracks) : buildIndex(tracks);
+  set({ tracks, index });
+  // React renders the change in a microtask; the next task sees the join's whole cost.
+  setTimeout(() => (joinCost = performance.now() - t0), 0);
+}
+
 /** Folders linked twice, or one linked folder inside another: keep one (the older, or the outer), drop the rest. */
 async function mergeOverlappingFolders(): Promise<void> {
   const d = await db();
@@ -134,7 +240,9 @@ async function stopScanOf(folderId: string): Promise<void> {
   await h.done.catch(() => {});
 }
 
-async function reload(): Promise<void> {
+/** Read the library from IndexedDB. `extra` lands in the same update (the end of a scan clears `scan` with the final
+ * list, so listeners see the new songs and the finished scan together). */
+async function reload(extra: Partial<LibraryState> = {}): Promise<void> {
   const d = await db();
   const [stored, all, json] = await Promise.all([d.getAll('folders'), d.getAll('tracks'), d.get('meta', 'searchIndex')]);
   const folders = await Promise.all(stored.map(async (f) => ({ ...f, access: await accessOf(f) })));
@@ -149,7 +257,7 @@ async function reload(): Promise<void> {
   } catch {
     index = tracks.length ? buildIndex(tracks) : null;
   }
-  set({ ready: true, folders, tracks, index });
+  set({ ready: true, folders, tracks, index, ...extra });
 }
 
 export type LinkResult = { kind: 'added' } | { kind: 'same'; name: string } | { kind: 'inside'; name: string } | { kind: 'replaced'; names: string[] };
@@ -158,7 +266,7 @@ export const library = {
   load: () =>
     mergeOverlappingFolders()
       .catch(() => {})
-      .then(reload)
+      .then(() => reload())
       .catch((e: unknown) => set({ ready: true, error: String(e) })),
 
   /**
@@ -227,17 +335,38 @@ export const library = {
     if (!f) return;
     current?.cancel();
     const source = f.handle ? { folderId, handle: f.handle } : { folderId, files: files ?? [...(sessionFiles.get(folderId)?.values() ?? [])] };
-    set({ scan: { folderId, progress: { phase: 'listing', found: 0, done: 0, added: 0, updated: 0, unchanged: 0, failed: 0, removed: 0 } }, error: null });
-    const handle = startScan(source, (progress) => set({ scan: { folderId, progress } }));
+    setProgress({ folderId, progress: { phase: 'listing', found: 0, done: 0, added: 0, updated: 0, unchanged: 0, failed: 0, removed: 0 } });
+    set({ scan: { folderId }, error: null });
+    // Songs show while the scan runs (batches join the list about once a second); a scan that another one replaced
+    // stops updating the screen at once.
+    joinCost = 0;
+    const batcher = scanBatcher(
+      (tracks) => current === handle && applyScanned(tracks),
+      () => Math.max(scanTuning.flushMs, joinCost / scanTuning.maxShare),
+    );
+    const handle: ScanHandle = startScan(
+      source,
+      (progress) => current === handle && setProgress({ folderId, progress }),
+      (tracks) => current === handle && batcher.add(tracks),
+    );
     current = handle;
     try {
       await handle.done;
     } catch (e) {
       set({ error: e instanceof Error ? e.message : String(e) });
     } finally {
+      batcher.stop();
       if (current === handle) current = null;
-      set({ scan: null });
-      await reload();
+      // The final list comes from the database (the source of truth), in the same update that ends the scan. A newer
+      // scan already running keeps its own progress.
+      try {
+        await reload(current ? {} : { scan: null });
+      } finally {
+        if (!current) {
+          if (state.scan) set({ scan: null });
+          setProgress(null);
+        }
+      }
     }
   },
 

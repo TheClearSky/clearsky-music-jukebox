@@ -1,4 +1,4 @@
-import type { RouteObject } from 'react-router';
+import { Navigate, type RouteObject } from 'react-router';
 import { App } from './app/App';
 import { ListenRoute } from './together/ui/ListenRoute';
 
@@ -13,4 +13,6 @@ export const routes: RouteObject[] = [
   // M10 Listen together: an invite link (keeps the code for the Join form; never joins by itself).
   { path: '/listen/:code', element: <ListenRoute /> },
   ...devRoutes,
+  // Anything else (an old #/picker or #/proto link from before release 2) goes to the app, not the router's error page.
+  { path: '*', element: <Navigate to="/" replace /> },
 ];

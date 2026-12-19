@@ -11,13 +11,17 @@ import { lyricsStore } from '@/lyrics/store';
 import { analysisQueue } from '@/analysis/analysisService';
 import { coverUrl, libraryDb, libraryStore } from '@/library/store';
 import { trackId } from '@/library/search';
-import { getFx, player, playerStore } from '@/player/player';
+import { getFx, player, playerStore, restoreMediaSession } from '@/player/player';
 import { sound } from '@/player/sound';
 import { prefs } from '@/prefs/prefs';
 import { displaySections, sectionName } from '@/sections/sections';
 import { stageSafe } from '@/stage/variants';
 import { nowPalette } from '@/theme/nowPalette';
 import { codeKind, controlDecision, deriveView, estimateDelay, heardPosition, inviteLinkFor, median, relayHosts, resample, shareLyrics, startCode, statsDelay, type EnvFrame, type LevelSample, type Role, type TogetherView } from './model';
+import { togetherLog } from './debugLog';
+import { clearGuestMediaSession, createAnchor, setGuestPosition, updateGuestMediaSession, type Anchor } from './guestMedia';
+import { watchLifecycle } from './lifecycle';
+import { createReconnector, type Reconnector, type ReconnectResult } from './reconnect';
 import { AckSchema, CHANNELS, ControlSchema, CoverSchema, EnvSchema, HelloSchema, LyricsSchema, NowSchema, type AckMessage, type ControlAction, type ControlMessage, type CoverMessage, type EnvMessage, type LyricsMessage, type NowMessage, type SharedSection } from './protocol';
 
 /**
@@ -49,7 +53,11 @@ type Lib = typeof import('@theclearsky/easy-peer-room');
 let libPromise: Promise<Lib> | null = null;
 let libSync: Lib | null = null;
 /** The library chunk (lazy). Fetching it contacts only this site; importing it has no side effects. */
-export const loadTogetherLib = () => (libPromise ??= import('@theclearsky/easy-peer-room').then((m) => (libSync = m)));
+export const loadTogetherLib = () =>
+  (libPromise ??= import('@theclearsky/easy-peer-room').then((m) => {
+    togetherLog.attach(m.createLogBuffer); // the debug log's store is the library's buffer (0.0.3, ask #13)
+    return (libSync = m);
+  }));
 
 /** The room code in what someone typed or pasted (a link, a readable code, a long code), or null. The library's own
  *  parser (any `#/<route>/<code>` link, so our `#/listen/<code>` too); null until its chunk has loaded. */
@@ -99,6 +107,10 @@ export type TogetherState = {
   error: string | null;
   /** Guest: the last refused request (a toast). */
   refused: { reason: string; n: number } | null;
+  /** M12: the library's direct-link status for the other device (waiting / trying / linked / failed), when it has one. */
+  linkStatus: { state: 'waiting' | 'trying' | 'linked' | 'failed'; feasible: boolean | null; reason: string | null; nextTryAt: number | null } | null;
+  /** M12 WP1: "Reconnect now" is running (`busy`), or what the last try said when it did not work. */
+  reconnect: { busy: boolean; result: Exclude<ReconnectResult, 'ok'> | 'slow' | null };
 };
 
 export type Delay = { ms: number | null; rttMs: number | null; estimates: number; source: 'stats' | 'envelope' | null; jitterMs: number | null; netMs: number | null };
@@ -136,6 +148,8 @@ let state: TogetherState = {
   busy: false,
   error: null,
   refused: null,
+  linkStatus: null,
+  reconnect: { busy: false, result: null },
 };
 const listeners = new Set<() => void>();
 function set(patch: Partial<TogetherState>) {
@@ -185,6 +199,8 @@ type Live = {
   lyricsSent?: string;
   // guest
   audio?: HTMLAudioElement;
+  /** M12 WP3: the looping near-silent element with a real src that gets Android's media notification (guestMedia.ts). */
+  anchor?: Anchor | null;
   ctx?: AudioContext;
   analyser?: AnalyserNode;
   streamSource?: MediaStreamAudioSourceNode;
@@ -201,8 +217,26 @@ type Live = {
   helloAt?: number;
   helloTries?: { id: string; n: number };
   hostName?: string;
+  /** M12: fresh WebRTC connections on request (button) or once when the page comes back. */
+  reconnector: Reconnector;
+  /** M12: what the log last said about the view and the link status (log only changes). */
+  logged?: string;
+  loggedLink?: string;
 };
 let live: Live | null = null;
+
+/** M12 WP2: one line in the debug log from the session (never a song title, a name or an address). */
+const slog = (event: string, data?: Record<string, unknown>) => togetherLog.add('app', event, data);
+/** Every title / artist / album / up-next name seen in this page's sessions: the copied log replaces them. */
+const seenNames = new Set<string>();
+function rememberNames(n: NowMessage | null) {
+  if (!n) return;
+  const add = (x: string | undefined) => x && seenNames.size < 1000 && seenNames.add(x);
+  add(n.track?.title);
+  add(n.track?.artist);
+  add(n.track?.album);
+  for (const u of n.upNext) (add(u.title), add(u.artist));
+}
 
 const page = () => `${location.origin}${location.pathname}`;
 const save = (s: Saved | null) => {
@@ -223,7 +257,13 @@ const readSaved = (): Saved | null => {
 };
 
 function makeRoom(lib: Lib, name: string, role: 'host' | 'guest'): Live {
-  const room = lib.createPeerRoom({ name: name.trim().slice(0, 40) || (role === 'host' ? 'Host' : 'Guest'), namespace: NAMESPACE, inviteLink: (code) => inviteLinkFor(code, page()) });
+  const room = lib.createPeerRoom({
+    name: name.trim().slice(0, 40) || (role === 'host' ? 'Host' : 'Guest'),
+    namespace: NAMESPACE,
+    inviteLink: (code) => inviteLinkFor(code, page()),
+    // M12 WP2: the library's own diagnostics into the debug log (it masks public IPs; the log masks every IP again).
+    logger: togetherLog.logger,
+  });
   const ch = {
     now: room.channel(CHANNELS.now, NowSchema),
     cover: room.channel(CHANNELS.cover, CoverSchema),
@@ -233,12 +273,58 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest'): Live {
     ctl: room.channel(CHANNELS.ctl, ControlSchema),
     hello: room.channel(CHANNELS.hello, HelloSchema),
   };
-  const l: Live = { room, role, ch, offs: [], timers: [], hostId: null, seenHost: false, hostLeft: false, guestsSeen: new Set() };
+  const reconnector = createReconnector({
+    // easy-peer-room 0.0.3 (ask #14) tells the other members over the bus that this side restarted, and they drop
+    // their old connection to it: our own jb.rst ("restart too") from 0.0.2 days is gone.
+    restart: () => room.restartTransport(),
+    log: slog,
+    onBusy: (busy, result) => {
+      if (live !== l) return;
+      if (busy || result !== 'ok') return void set({ reconnect: { busy, result: busy ? null : (result as Exclude<ReconnectResult, 'ok'>) } });
+      // restartTransport resolves as soon as the new connections are being made (~150 ms); the path itself takes some
+      // seconds more. "Reconnecting…" stays until `waitForDirect` says the path is back (ask #16), or 15 s pass.
+      set({ reconnect: { busy: true, result: null } });
+      const peer = state.view.peer?.id ?? (l.role === 'guest' ? l.hostId : null);
+      const wait = peer ? room.waitForDirect(peer, 15_000) : Promise.resolve(false);
+      const t0 = Date.now();
+      void wait.then(
+        (ok) => {
+          slog('reconnect: waitForDirect', { direct: ok, ms: Date.now() - t0 });
+          if (live !== l || !state.reconnect.busy || l.reconnector.busy) return;
+          set({ reconnect: { busy: false, result: ok ? null : 'slow' } });
+        },
+        () => live === l && set({ reconnect: { busy: false, result: 'slow' } }),
+      );
+    },
+  });
+  const l: Live = { room, role, ch, offs: [], timers: [], hostId: null, seenHost: false, hostLeft: false, guestsSeen: new Set(), reconnector };
+  slog('session made', { role, build: buildName() });
   l.offs.push(room.subscribe(() => refresh()));
+  // M12: the library's direct-link status (the rescue that tries a direct path when there is none) into the view + log.
+  l.offs.push(lib.subscribeLinkStatus(() => refresh()));
+  // M12: the page lifecycle into the log; coming back arms one automatic reconnect (fired from refresh() only if the
+  // direct path is gone) and, on the guest, gets a paused stream playing again.
+  l.offs.push(
+    watchLifecycle(slog, (why, hiddenMs) => {
+      if (live !== l) return;
+      slog('page back', { why, hiddenMs });
+      l.reconnector.arm();
+      if (l.role === 'guest') wakeGuestAudio(l, why);
+      refresh();
+    }),
+  );
   l.offs.push(
     room.onPeer((e) => {
       // The host ended the room on purpose (`leave({ end: true })`); a dropped host may still come back.
       if (e.type === 'gone' && e.reason === 'ended' && l.role === 'guest' && (!l.hostId || e.memberId === l.hostId)) l.hostLeft = true;
+      slog(`peer ${e.type}`, { member: e.memberId?.slice(0, 6) ?? null, direct: e.direct, ...(e.type === 'gone' ? { reason: e.reason } : {}) });
+      // A guest's path came back (a new connection, or the old one revived after the phone thawed): tell it what plays
+      // at once, without waiting for the 4 s beat. The stream itself is re-sent by the library to a new connection;
+      // a revived one still carries the old tracks (the library never stops them).
+      if (l.role === 'host' && e.type === 'active' && e.memberId && l.lastSent && live === l) {
+        sendNow(l, e.memberId);
+        void sendCover(l, e.memberId);
+      }
       refresh();
     }),
   );
@@ -316,7 +402,31 @@ function refresh() {
       patch.delay = { ...state.delay, rttMs: clock.rtt };
     }
   }
-  if (view.kind !== state.view.kind || view.direct !== state.view.direct || view.requests.length !== state.view.requests.length || view.peer?.id !== state.view.peer?.id || view.peer?.name !== state.view.peer?.name || code !== state.code || patch.delay?.rttMs !== state.delay.rttMs) set(patch);
+  // M12: the direct-link status for the other device (the library's rescue), for the copy and the log.
+  const ls = view.peer && libSync ? libSync.getLinkStatus(view.peer.id) : null;
+  const link = ls ? { state: ls.state, feasible: ls.feasible ?? null, reason: ls.reason ?? null, nextTryAt: ls.state === 'failed' ? (ls.nextTryAt ?? null) : null } : null;
+  const linkSig = link ? `${link.state}|${link.feasible}|${link.reason}|${link.nextTryAt}` : 'none';
+  if (linkSig !== l.loggedLink) {
+    if (link || l.loggedLink) slog('link status', link ? { ...link, nextTryAt: undefined, retryInS: link.nextTryAt ? Math.round((link.nextTryAt - Date.now()) / 1000) : null, plan: ls?.plan ?? null } : { state: 'none' });
+    l.loggedLink = linkSig;
+    patch.linkStatus = link;
+  }
+  // M12: view changes into the log; the armed automatic reconnect fires here when the path is not direct.
+  const sig = `${view.kind}|${view.direct}`;
+  if (sig !== l.logged) {
+    slog('view', { kind: view.kind, direct: view.direct, status: snap.status.kind, members: members.length, online: snap.online.size });
+    l.logged = sig;
+  }
+  // Direct again (or the session moved on): "Reconnecting…" and any old result line go away.
+  const settled = (view.kind === 'live' && view.direct) || (view.kind !== 'live' && view.kind !== 'reconnecting');
+  if (settled && (state.reconnect.result || (state.reconnect.busy && !l.reconnector.busy))) {
+    patch.reconnect = { busy: false, result: null };
+    if (state.reconnect.busy) slog('reconnect: direct again');
+  }
+  const notDirect = (view.kind === 'live' && !view.direct) || view.kind === 'reconnecting';
+  // (A path that still reads direct right after the page comes back may die a few seconds later: the arm window waits.)
+  void l.reconnector.check(notDirect);
+  if (patch.reconnect || 'linkStatus' in patch || view.kind !== state.view.kind || view.direct !== state.view.direct || view.requests.length !== state.view.requests.length || view.peer?.id !== state.view.peer?.id || view.peer?.name !== state.view.peer?.name || code !== state.code || patch.delay?.rttMs !== state.delay.rttMs) set(patch);
 }
 type ViewInputStatus = Parameters<typeof deriveView>[0]['status'];
 
@@ -376,6 +486,10 @@ function tapAudio(l: Live) {
   const fx = getFx();
   if (!fx) return;
   const ctx = fx.output.context as AudioContext;
+  slog('host audio tapped', { ctx: ctx.state });
+  const onCtx = () => slog('host AudioContext state', { state: ctx.state });
+  ctx.addEventListener('statechange', onCtx);
+  l.offs.push(() => ctx.removeEventListener('statechange', onCtx));
   l.dest = ctx.createMediaStreamDestination();
   fx.output.connect(l.dest);
   l.envAnalyser = ctx.createAnalyser();
@@ -394,6 +508,7 @@ function updateStreamTargets(l: Live, guests: string[]) {
   l.sendTargets = key;
   l.sendHandle?.stop();
   l.sendHandle = guests.length ? l.room.sendStream(l.dest.stream, { to: guests, metadata: { kind: 'music' } }) : null;
+  slog('stream offered', { guests: guests.length });
 }
 
 function onHostPlayer(l: Live) {
@@ -461,6 +576,7 @@ function safeSend(send: () => boolean) {
 function sendNow(l: Live, to?: string) {
   if (live !== l) return;
   const msg = buildNow(l);
+  rememberNames(msg);
   l.lastSent = { id: msg.track?.id ?? null, playing: msg.playing, pos: msg.position, at: msg.at, rate: msg.rate, queue: playerStore.get().queue, allow: msg.allowControl };
   if (l.room.getSnapshot().status.kind === 'in-room') safeSend(() => l.ch.now.send(msg, to));
   set({ now: msg });
@@ -592,10 +708,21 @@ function attachGuest(l: Live) {
   audio.autoplay = true;
   audio.volume = state.volume;
   l.audio = audio;
+  l.anchor = createAnchor(slog);
+  // M12 WP2: what the audible element does (a phone pausing it in the background shows up here).
+  for (const ev of ['play', 'playing', 'pause', 'waiting', 'stalled', 'suspend', 'emptied', 'ended', 'error'] as const) {
+    const h = () => slog(`audio ${ev}`, { paused: audio.paused, readyState: audio.readyState, ...(ev === 'error' ? { code: audio.error?.code ?? null } : {}) });
+    audio.addEventListener(ev, h);
+    l.offs.push(() => audio.removeEventListener(ev, h));
+  }
   try {
-    l.ctx = new AudioContext();
-    l.analyser = l.ctx.createAnalyser();
+    const ctx = new AudioContext();
+    l.ctx = ctx;
+    l.analyser = ctx.createAnalyser();
     l.analyser.fftSize = 1024;
+    const onCtx = () => slog('guest AudioContext state', { state: ctx.state });
+    ctx.addEventListener('statechange', onCtx);
+    l.offs.push(() => ctx.removeEventListener('statechange', onCtx));
   } catch {
     // no Web Audio: the stream still plays; no delay measurement
   }
@@ -605,14 +732,16 @@ function attachGuest(l: Live) {
       if (state.now && state.now.seq >= msg.seq && state.now.host === msg.host) return;
       const cover = msg.track ? (l.covers!.get(msg.track.id) ?? (state.now?.track?.id === msg.track.id ? state.cover : null)) : null;
       const lyrics = msg.track ? (l.lyricsById!.get(msg.track.id) ?? null) : null;
+      rememberNames(msg);
       set({ now: msg, cover, lyrics });
+      syncGuestMedia(l);
     }),
   );
   l.offs.push(
     l.ch.cover.on((msg, from) => {
       if (l.hostId && from.memberId !== l.hostId) return;
       l.covers!.set(msg.id, msg.url);
-      if (state.now?.track?.id === msg.id) set({ cover: msg.url });
+      if (state.now?.track?.id === msg.id) (set({ cover: msg.url }), syncGuestMedia(l));
     }),
   );
   l.offs.push(
@@ -639,6 +768,10 @@ function attachGuest(l: Live) {
       if (own !== state.ownMusic) {
         if (l.audio) l.audio.muted = own;
         set({ ownMusic: own });
+        slog('own music', { playing: own });
+        // The phone's media controls follow what is heard: the guest's own player while it plays, else the session.
+        if (own) (l.anchor?.pause(), clearGuestMediaSession(), restoreMediaSession());
+        else (syncGuestMedia(l), l.audio?.srcObject && void l.anchor?.play());
       }
     }),
   );
@@ -648,6 +781,39 @@ function attachGuest(l: Live) {
   const unblock = () => state.stream.blocked && unblockAudio();
   window.addEventListener('pointerdown', unblock);
   l.offs.push(() => window.removeEventListener('pointerdown', unblock));
+  syncGuestMedia(l);
+}
+
+/** M12 WP3: the guest's Media Session from jb.now (lock screen / notification controls). */
+function syncGuestMedia(l: Live) {
+  if (live !== l || l.role !== 'guest' || state.ownMusic) return;
+  const n = state.now;
+  const ask = (a: ControlAction) => (n?.allowControl ? () => void sendControl(a) : null);
+  updateGuestMediaSession(n, state.cover, {
+    // With guest control the phone's play / pause asks the host; without it they pause / play this device only.
+    play: () => (n?.allowControl ? void sendControl('play') : unblockAudio()),
+    pause: () => (n?.allowControl ? void sendControl('pause') : (l.audio?.pause(), l.anchor?.pause())),
+    next: ask('next'),
+    prev: ask('prev'),
+  });
+  setGuestPosition(n, sharedPosition());
+}
+
+/**
+ * M12 WP3: the page came back (visible / pageshow / resume). A browser may have paused the element or suspended the
+ * AudioContext while the tab was in the background: play again (this is not autoplay: the element already played in
+ * this page) and resume the context (it only feeds the meter). Logged either way.
+ */
+function wakeGuestAudio(l: Live, why: string) {
+  const a = l.audio;
+  if (!a) return;
+  slog('guest audio on return', { why, paused: a.paused, hasStream: !!a.srcObject, ctx: l.ctx?.state ?? null, track: (a.srcObject as MediaStream | null)?.getAudioTracks()[0]?.readyState ?? null });
+  if (l.ctx && l.ctx.state !== 'running') void l.ctx.resume().catch(() => {});
+  if (a.srcObject && !state.ownMusic) void l.anchor?.play();
+  if (a.srcObject && a.paused && !state.ownMusic) void a.play().then(
+    () => slog('guest audio playing again'),
+    (e: unknown) => (slog('guest audio play refused', { error: e instanceof Error ? e.name : String(e) }), set({ stream: { ...state.stream, blocked: true } })),
+  );
 }
 
 function playStream(l: Live, stream: MediaStream) {
@@ -656,10 +822,22 @@ function playStream(l: Live, stream: MediaStream) {
   const track = stream.getAudioTracks()[0];
   const mark = () => set({ stream: { live: !!track && track.readyState === 'live', blocked: state.stream.blocked } });
   track?.addEventListener('ended', mark);
+  slog('stream arrived', { tracks: stream.getAudioTracks().length, track: track?.readyState ?? null, muted: track?.muted ?? null });
+  if (track) {
+    for (const ev of ['ended', 'mute', 'unmute'] as const) {
+      const h = () => slog(`stream track ${ev}`, { readyState: track.readyState });
+      track.addEventListener(ev, h);
+      l.offs.push(() => track.removeEventListener(ev, h));
+    }
+  }
   mark();
   void audio.play().then(
-    () => set({ stream: { ...state.stream, blocked: false } }),
-    () => set({ stream: { ...state.stream, blocked: true } }),
+    () => {
+      set({ stream: { ...state.stream, blocked: false } });
+      slog('stream playing');
+      if (!state.ownMusic) void l.anchor?.play();
+    },
+    (e: unknown) => (set({ stream: { ...state.stream, blocked: true } }), slog('stream blocked', { error: e instanceof Error ? e.name : String(e) })),
   );
   if (l.ctx && l.analyser) {
     try {
@@ -750,10 +928,12 @@ export async function startSession(opts: { long?: boolean } = {}): Promise<void>
     live = l;
     set({ role: 'host', ready: true, relays: relayHosts(l.room.relaysInUse), short: !opts.long, now: null, cover: null, lyrics: null, resumed: false });
     attachHost(l);
+    slog('start pressed', { long: !!opts.long });
     const code = await l.room.create(wanted);
     save({ role: 'host', name: state.name, code, short: codeKind(code) === 'short', hostId: null });
     refresh();
   } catch (e) {
+    slog('session failed', { error: e instanceof Error ? e.message : String(e) });
     await endSession();
     set({ error: e instanceof Error ? e.message : String(e) });
   } finally {
@@ -780,10 +960,12 @@ export async function joinSession(input: string): Promise<boolean> {
     set({ role: 'guest', ready: true, relays: relayHosts(l.room.relaysInUse), short: codeKind(code) === 'short', code, now: null, cover: null, lyrics: null, delay: noDelay, stream: { live: false, blocked: false } });
     attachGuest(l);
     save({ role: 'guest', name: state.name, code, short: codeKind(code) === 'short', hostId: null });
+    slog('join pressed', { short: codeKind(code) === 'short' });
     await l.room.join(code);
     refresh();
     return true;
   } catch (e) {
+    slog('session failed', { error: e instanceof Error ? e.message : String(e) });
     await endSession();
     set({ error: e instanceof Error ? e.message : String(e) });
     return false;
@@ -799,6 +981,8 @@ export async function endSession(): Promise<void> {
   live = null;
   save(null);
   if (l) {
+    slog('session end', { role: l.role, view: state.view.kind });
+    if (l.role === 'guest') (clearGuestMediaSession(), restoreMediaSession());
     for (const off of l.offs) off();
     for (const t of l.timers) clearInterval(t);
     l.sendHandle?.stop();
@@ -813,11 +997,12 @@ export async function endSession(): Promise<void> {
       l.audio.pause();
       l.audio.srcObject = null;
     }
+    l.anchor?.stop();
     void l.ctx?.close().catch(() => {});
     if (l.hostId) l.room.clock(l.hostId).stop();
     await l.room.leave(l.role === 'host' ? { end: true } : {}).catch(() => {});
   }
-  set({ role: 'none', view: idleView, code: null, link: null, now: null, cover: null, lyrics: null, resumed: false, sending: false, stream: { live: false, blocked: false }, delay: noDelay, ownMusic: false, refused: null });
+  set({ role: 'none', view: idleView, code: null, link: null, now: null, cover: null, lyrics: null, resumed: false, sending: false, stream: { live: false, blocked: false }, delay: noDelay, ownMusic: false, refused: null, linkStatus: null, reconnect: { busy: false, result: null } });
 }
 
 export const approveGuest = (id: string) => void live?.room.approve(id);
@@ -838,14 +1023,59 @@ export function setSessionVolume(v: number) {
   set({ volume: vol });
 }
 
+/** M12 WP1: "Reconnect now": fresh WebRTC connections without leaving (one at a time; the result lands in `reconnect`). */
+export function reconnectNow(): Promise<ReconnectResult | null> {
+  const l = live;
+  if (!l) return Promise.resolve(null);
+  slog('reconnect button', { view: state.view.kind, direct: state.view.direct });
+  return l.reconnector.now();
+}
+
+/** The entry script's file name (it changes with every build): which version of the app wrote the log. */
+function buildName(): string {
+  if (typeof document === 'undefined') return '';
+  const src = document.querySelector<HTMLScriptElement>('script[type="module"][src*="/assets/"]')?.src ?? '';
+  return src ? (src.split('/').pop()?.split('?')[0] ?? '') : 'dev server';
+}
+
+/** M12 WP2: the debug log as text, for "Copy debug log": a header, then the lines. No song names, no full IPs. */
+export function debugLogText(): string {
+  const s = state;
+  const nav = typeof navigator === 'undefined' ? null : navigator;
+  const conn = (nav as (Navigator & { connection?: { effectiveType?: string; type?: string } }) | null)?.connection;
+  rememberNames(s.now);
+  return togetherLog.format(
+    {
+      app: `clearsky-music-jukebox ${buildName() || import.meta.env.MODE}`,
+      role: s.role,
+      view: `${s.view.kind}${s.view.kind === 'live' ? (s.view.direct ? ' direct' : ' no audio path') : ''}`,
+      stream: `live=${s.stream.live} blocked=${s.stream.blocked}`,
+      'direct link': s.linkStatus ? `${s.linkStatus.state}${s.linkStatus.feasible === false ? ' (not possible)' : ''}${s.linkStatus.nextTryAt ? ` · next try in ${Math.max(0, Math.round((s.linkStatus.nextTryAt - Date.now()) / 1000))} s` : ''}${s.linkStatus.reason ? ` · ${s.linkStatus.reason}` : ''}` : null,
+      reconnect: s.reconnect.busy ? 'running' : (s.reconnect.result ?? 'idle'),
+      sending: s.role === 'host' ? s.sending : undefined,
+      delayMs: s.delay.ms === null ? null : Math.round(s.delay.ms),
+      rttMs: s.delay.rttMs === null ? null : Math.round(s.delay.rttMs),
+      visibility: typeof document === 'undefined' ? '' : document.visibilityState,
+      online: nav?.onLine ?? null,
+      network: conn ? `${conn.type ?? '?'} ${conn.effectiveType ?? ''}`.trim() : null,
+      'media session': nav && 'mediaSession' in nav ? nav.mediaSession.playbackState : 'none',
+    },
+    seenNames,
+  );
+}
+
 /** Guest: the browser blocked sound (autoplay rules); a tap calls this. */
 export function unblockAudio() {
   const l = live;
   if (!l?.audio) return;
   void l.ctx?.resume().catch(() => {});
   void l.audio.play().then(
-    () => set({ stream: { ...state.stream, blocked: false } }),
-    () => {},
+    () => {
+      set({ stream: { ...state.stream, blocked: false } });
+      slog('tap: stream playing');
+      if (!state.ownMusic) void l.anchor?.play();
+    },
+    (e: unknown) => slog('tap: play refused', { error: e instanceof Error ? e.name : String(e) }),
   );
 }
 
@@ -898,7 +1128,7 @@ export function bootTogether(): void {
   const saved = readSaved();
   if (saved) resuming = resumeSaved(saved);
   // Tests and the e2e script read the session through this (state only; no controls).
-  (window as unknown as Record<string, unknown>).__jukeboxTogether = { state: () => together.get(), level: receivedLevel, position: sharedPosition, roomStatus: () => live?.room.getSnapshot().status.kind ?? null };
+  (window as unknown as Record<string, unknown>).__jukeboxTogether = { state: () => together.get(), level: receivedLevel, position: sharedPosition, roomStatus: () => live?.room.getSnapshot().status.kind ?? null, debugLog: debugLogText };
 }
 
 function pickUpInvite() {
@@ -926,6 +1156,7 @@ async function resumeSaved(saved: Saved) {
     set({ role: saved.role, ready: true, relays: relayHosts(l.room.relaysInUse), short: saved.short, code: saved.code, resumed: saved.role === 'host' });
     if (saved.role === 'host') attachHost(l);
     else attachGuest(l);
+    slog('resume after reload', { role: saved.role });
     if (!(await l.room.resume())) {
       console.info('[together] nothing to resume (the room was left)');
       await endSession();
@@ -933,6 +1164,7 @@ async function resumeSaved(saved: Saved) {
     }
     refresh();
   } catch (e) {
+    slog('session failed', { error: e instanceof Error ? e.message : String(e) });
     await endSession();
     set({ error: e instanceof Error ? e.message : String(e) });
   } finally {
