@@ -2,12 +2,16 @@
 // (No `/// <reference lib="webworker" />`: it clashes with the DOM lib the app compiles with.)
 import { openLibraryDb, putBatch, removeMissing, tracksInFolder } from './db';
 import { dirFromFiles, dirFromHandle } from './dirSources';
+import type { Track } from './model';
 import { scanFolder, type ScanProgress } from './scan';
 import { buildIndex, serialiseIndex } from './search';
 
 export type ScanRequest = { type: 'scan'; folderId: string; handle?: FileSystemDirectoryHandle; files?: File[] } | { type: 'cancel' };
 export type ScanMessage =
   | { type: 'progress'; progress: ScanProgress }
+  /** Tracks just saved (new or changed ones only: an unchanged file is never re-saved), so the list can grow while the
+   * scan runs. Their covers are already in IndexedDB. */
+  | { type: 'batch'; tracks: Track[] }
   | { type: 'done'; progress: ScanProgress & { unreadable: number }; trackCount: number }
   | { type: 'error'; message: string };
 
@@ -28,7 +32,10 @@ self.onmessage = async (event: MessageEvent<ScanRequest>) => {
     let last = 0;
     const result = await scanFolder(root, req.folderId, {
       existing: new Map(existing.map((t) => [t.fileKey, t])),
-      saveBatch: (tracks, covers) => putBatch(db, tracks, covers),
+      saveBatch: async (tracks, covers) => {
+        await putBatch(db, tracks, covers);
+        if (tracks.length) post({ type: 'batch', tracks });
+      },
       removeMissing: async (keep) => (await removeMissing(db, req.folderId, keep)).tracks,
       progress: (progress) => {
         const now = performance.now();

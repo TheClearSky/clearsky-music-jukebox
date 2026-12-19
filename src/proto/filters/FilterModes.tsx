@@ -34,7 +34,7 @@ export function TokenSearch({ m, filters, query, onQuery, onAccept, onToggle, se
         {tokens.map(({ k, v }) => (
           <button key={`${k}:${v}`} type="button" className="fx-token" onClick={() => onToggle(k, v)} aria-label={`Remove filter ${FACET_LABEL[k]}: ${m.label(k, v)}`}>
             <KindIcon kind={k} size={12} />
-            {m.label(k, v)}
+            <span className="fx-token-l">{m.label(k, v)}</span>
             <span aria-hidden>×</span>
           </button>
         ))}

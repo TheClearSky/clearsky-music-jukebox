@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { createFx, probeFx, probePitch, type Fx } from './fx';
 import { sound } from './sound';
+import { audioLog } from './audioLog';
+import { createClockWatch, createRateOwner, type RateOwner } from './rate';
 import { folderPermission } from '@theclearsky/easy-folder-management-ui';
 import { logPlay } from '@/library/db';
 import type { Track } from '@/library/model';
@@ -80,41 +82,197 @@ let stageAnalyser: AnalyserNode | null = null;
 export const getStageAnalyser = () => stageAnalyser;
 let objectUrl: string | null = null;
 
+/* ---------- speed: one owner, checked (M14 item 4) ---------- */
+/** The ONLY writer of the element's playbackRate / defaultPlaybackRate / preservesPitch (rate.ts explains why). */
+const rateOwner: RateOwner = createRateOwner({ el: () => audio, sound: () => sound.get(), log: (e, d) => audioLog.add(e, d) });
+/** How fast the song really moves vs the wall clock (catches a browser that plays an element fast on its own). */
+const clockWatch = createClockWatch();
+/** Per file: how often the clock watch already reloaded it in place (at most once; never a loop). */
+let clockReloads = 0;
+/** Steady = nothing that legitimately breaks the media clock happened since the last sample. */
+let clockSteady = false;
+let lastInput: { type: string; t: number } = { type: 'none', t: 0 };
+let lastSound = sound.get();
+let lastCheck = 0;
+
+/** Sound settings changed: the chain (if built) and the speed owner follow; a speed change is logged with its cause. */
+sound.subscribe(() => {
+  const s = sound.get();
+  fx?.apply(s);
+  if (s.speed !== lastSound.speed || s.keepPitch !== lastSound.keepPitch || s.on !== lastSound.on) {
+    const recent = performance.now() - lastInput.t < 1500 ? lastInput.type : 'no recent input';
+    audioLog.add('speed setting changed', { from: lastSound.on ? lastSound.speed : 1, to: s.on ? s.speed : 1, keepPitch: s.keepPitch, on: s.on, preset: s.preset, input: recent });
+  }
+  lastSound = s;
+  rateOwner.apply('settings');
+  clockSteady = false;
+});
+
+/** The page-wide checks: the rate invariant, the AudioContext, the clock. `why` goes into the log. */
+function checkAudio(why: string) {
+  if (!audio || demo) return;
+  lastCheck = performance.now();
+  rateOwner.check(why);
+  if (ctx) {
+    const c = ctx as AudioContext & { outputLatency?: number };
+    if (ctx.sampleRate !== ctxInfo.sampleRate) {
+      // The spec says a context's rate never changes; if a browser ever does it, the log must show it.
+      audioLog.add('AudioContext sample rate changed', { from: ctxInfo.sampleRate, to: ctx.sampleRate, why });
+      ctxInfo.sampleRate = ctx.sampleRate;
+    }
+    const out = typeof c.outputLatency === 'number' ? c.outputLatency : null;
+    // (0 = not known yet: the first real figure arrives once the output runs; that is not a change.)
+    if (out !== null && ctxInfo.outputLatency && out > 0 && Math.abs(out - ctxInfo.outputLatency) > 0.02) {
+      // A Bluetooth connect / disconnect or a call moves the output latency a lot: a sign the audio route changed.
+      audioLog.add('output latency changed (audio route?)', { fromMs: ctxInfo.outputLatency * 1000, toMs: out * 1000, why });
+    }
+    if (out !== null) ctxInfo.outputLatency = out;
+    if (!audio.paused && ctx.state !== 'running' && ctx.state !== 'closed' && document.visibilityState === 'visible') {
+      audioLog.add('AudioContext not running while the song plays: resume', { state: ctx.state, why });
+      void ctx.resume().catch((e: unknown) => audioLog.add('AudioContext resume refused', { error: e instanceof Error ? e.name : String(e) }));
+    }
+  }
+}
+const ctxInfo: { sampleRate: number; outputLatency: number | null } = { sampleRate: 0, outputLatency: null };
+
+/** Feed the clock watch and act on what it finds. */
+function watchClock() {
+  if (!audio || demo) return;
+  const el = audio;
+  const steady = clockSteady && !el.paused && !el.seeking && el.readyState >= 3;
+  const v = clockWatch.feed({ wall: performance.now(), media: el.currentTime, ctx: ctx ? ctx.currentTime : null, rate: el.playbackRate, steady });
+  clockSteady = !el.paused && !el.seeking;
+  if (!v) return;
+  if (v.kind === 'ok') {
+    if (v.run === 1) audioLog.add('clock ok', { media: v.media, ctx: v.ctx, rate: v.rate });
+    return;
+  }
+  audioLog.add(`clock ${v.kind}`, { media: v.media, ctx: v.ctx, rate: v.rate, spanMs: v.spanMs, run: v.run, ctxState: ctx?.state ?? null, ctxRate: ctx?.sampleRate ?? null, hidden: document.hidden });
+  if (v.kind === 'fast') {
+    // 1st window: make sure the element's own values are right. 2nd in a row: the browser's pipeline plays the file
+    // too fast by itself: load the same file again at the same spot (Chrome then redoes its sample-rate handshake).
+    rateOwner.check('clock fast');
+    if (v.run >= 2 && clockReloads < 1) {
+      clockReloads++;
+      reloadInPlace('clock fast');
+    }
+  } else if (v.kind === 'ctx-slow') checkAudio('clock ctx-slow');
+}
+
+/** Load the same file again at the same position (and keep playing): a fresh pipeline for the element. */
+function reloadInPlace(why: string) {
+  const el = audio;
+  if (!el || !objectUrl) return;
+  const at = el.currentTime, wasPlaying = !el.paused;
+  audioLog.add('reload in place', { why, at, wasPlaying });
+  clockWatch.reset();
+  clockSteady = false;
+  el.src = objectUrl;
+  el.currentTime = at;
+  rateOwner.apply('reload');
+  if (wasPlaying) void el.play().catch((e: unknown) => audioLog.add('play after reload refused', { error: e instanceof Error ? e.name : String(e) }));
+}
+
+/** A new file went into the element: the clock starts over and the speed is written again. */
+function newFile() {
+  clockWatch.reset();
+  clockSteady = false;
+  clockReloads = 0;
+  rateOwner.apply('new file');
+}
+
 function ensureAudio(): HTMLAudioElement {
   if (audio) return audio;
   audio = new Audio();
   audio.preload = 'auto';
+  rateOwner.apply('new element');
   audio.addEventListener('timeupdate', () => {
     if (demo) return;
     set({ position: audio!.currentTime });
     tracker?.position(audio!.currentTime * 1000);
+    watchClock();
+    if (performance.now() - lastCheck > 1000) checkAudio('playing');
   });
-  audio.addEventListener('durationchange', () => !demo && set({ duration: Number.isFinite(audio!.duration) ? audio!.duration : 0 }));
+  audio.addEventListener('durationchange', () => {
+    if (demo) return;
+    set({ duration: Number.isFinite(audio!.duration) ? audio!.duration : 0 });
+    updatePositionState();
+  });
+  audio.addEventListener('loadedmetadata', () => checkAudio('loadedmetadata'));
+  audio.addEventListener('play', () => {
+    audioLog.add('element play', { ctx: ctx?.state ?? null });
+    checkAudio('play');
+  });
   audio.addEventListener('playing', () => {
+    audioLog.add('element playing');
     if (demo) return;
     tracker?.playing(Date.now());
     set({ playing: true });
+    setPlaybackState('playing');
     updatePositionState();
   });
   audio.addEventListener('pause', () => {
+    audioLog.add('element pause', { ended: audio!.ended, hidden: document.hidden });
+    clockSteady = false;
     tracker?.paused(Date.now(), !audio!.ended);
     if (demo) return;
     set({ playing: false });
+    setPlaybackState('paused');
+    updatePositionState();
   });
-  audio.addEventListener('waiting', () => tracker?.paused(Date.now(), false));
+  audio.addEventListener('waiting', () => {
+    audioLog.add('element waiting');
+    clockSteady = false;
+    tracker?.paused(Date.now(), false);
+  });
+  for (const ev of ['stalled', 'emptied'] as const) audio.addEventListener(ev, () => audioLog.add(`element ${ev}`));
+  audio.addEventListener('seeking', () => (clockSteady = false));
   audio.addEventListener('seeked', () => {
+    clockSteady = false;
     tracker?.seeked(Date.now(), audio!.currentTime * 1000);
     if (!audio!.paused) tracker?.playing(Date.now());
     updatePositionState();
   });
-  audio.addEventListener('ratechange', () => tracker?.rateChanged(Date.now(), audio!.playbackRate));
-  audio.addEventListener('ended', () => void advance(true));
+  audio.addEventListener('ratechange', () => {
+    clockSteady = false;
+    tracker?.rateChanged(Date.now(), audio!.playbackRate);
+    // A rate the settings did not ask for (any other writer, or the browser) is put back here and logged.
+    checkAudio('ratechange');
+    updatePositionState();
+  });
+  audio.addEventListener('ended', () => {
+    audioLog.add('element ended');
+    void advance(true);
+  });
   audio.addEventListener('error', () => {
+    audioLog.add('element error', { code: audio!.error?.code ?? null });
     set({ error: 'This file could not be played here.' });
     void advance(false, 'error'); // not `auto`: Repeat one must not replay a file that can't play
   });
   document.addEventListener('visibilitychange', () => tracker?.visibility(Date.now(), document.hidden));
+  watchPage();
   return audio;
+}
+
+/** Page lifecycle + output devices: logged, and each one re-checks the invariant (a phone lock, a Bluetooth switch). */
+let pageWatched = false;
+function watchPage() {
+  if (pageWatched || typeof window === 'undefined' || typeof document === 'undefined') return;
+  pageWatched = true;
+  const on = (target: EventTarget | undefined, ev: string, fn: () => void, capture = false) => target?.addEventListener?.(ev, fn, capture);
+  on(document, 'visibilitychange', () => {
+    audioLog.add(`page ${document.visibilityState}`, { playing: !!audio && !audio.paused, ctx: ctx?.state ?? null });
+    clockSteady = false;
+    checkAudio('visibility');
+  });
+  on(window, 'pagehide', () => audioLog.add('pagehide'));
+  on(window, 'pageshow', () => (audioLog.add('pageshow'), checkAudio('pageshow')));
+  on(document, 'freeze', () => audioLog.add('page frozen'));
+  on(document, 'resume', () => (audioLog.add('page resumed'), (clockSteady = false), checkAudio('resume')));
+  const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+  on(md, 'devicechange', () => (audioLog.add('output devices changed'), (clockSteady = false), checkAudio('devicechange')));
+  // Which kind of input came last (a touch right before a speed change says "a finger moved the control").
+  for (const ev of ['pointerdown', 'keydown'] as const) on(window, ev, (e?: Event) => void (lastInput = { type: ev === 'keydown' ? 'key' : ((e as PointerEvent | undefined)?.pointerType ?? 'pointer'), t: performance.now() }), true);
 }
 
 /** What the listener hears: the volume, or 0 while muted. */
@@ -128,15 +286,34 @@ function ensureGraph() {
   if (ctx || !audio) return;
   try {
     ctx = new AudioContext();
+    const c = ctx as AudioContext & { outputLatency?: number };
+    ctxInfo.sampleRate = ctx.sampleRate;
+    ctxInfo.outputLatency = typeof c.outputLatency === 'number' ? c.outputLatency : null;
+    audioLog.add('AudioContext created', { sampleRate: ctx.sampleRate, baseLatencyMs: (ctx.baseLatency ?? 0) * 1000, state: ctx.state });
+    // M12 WP3: the element plays INTO this context, so a context the browser suspended in the background (iOS Safari's
+    // "interrupted" on a lock or a call) leaves a "playing" song silent. Coming back while the song plays: resume it.
+    const wake = () => {
+      if (document.visibilityState === 'visible' && ctx && ctx.state !== 'running' && ctx.state !== 'closed' && audio && !audio.paused) {
+        audioLog.add('AudioContext resume on return', { state: ctx.state });
+        void ctx.resume().catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('pageshow', wake);
+    ctx.addEventListener('statechange', () => {
+      audioLog.add('AudioContext state', { state: ctx?.state ?? null, playing: !!audio && !audio.paused, hidden: document.hidden });
+      clockSteady = false;
+      wake();
+    });
     const src = ctx.createMediaElementSource(audio);
     gain = ctx.createGain();
     gain.gain.value = heard();
     analyser = ctx.createAnalyser();
     analyser.fftSize = 2048;
-    // EQ / filters / effects sit between the song and the volume (fx.ts); flat = transparent.
-    fx = createFx(ctx, audio);
+    // EQ / filters / effects sit between the song and the volume (fx.ts); flat = transparent. The speed is not fx's:
+    // rateOwner writes it (and the sound subscription above re-applies both).
+    fx = createFx(ctx);
     fx.apply(sound.get());
-    sound.subscribe(() => fx?.apply(sound.get()));
     src.connect(fx.input);
     fx.output.connect(gain);
     gain.connect(ctx.destination);
@@ -163,8 +340,10 @@ function ensureGraph() {
     split.connect(r, 1);
     l.connect(sideAnalyser);
     r.connect(sideAnalyser);
-  } catch {
-    // Web Audio unavailable: play straight through the element (no stage reactivity).
+  } catch (e) {
+    // Web Audio unavailable: play straight through the element (no stage reactivity). The speed still applies: the
+    // rate owner writes the element whether or not a graph exists.
+    audioLog.add('Web Audio unavailable', { error: e instanceof Error ? e.name : String(e) });
     ctx = null;
     audio.volume = heard();
   }
@@ -256,6 +435,7 @@ async function load(id: string | null, autoplay: boolean, startSec = 0, chain?: 
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     objectUrl = URL.createObjectURL(file);
     el.src = objectUrl;
+    newFile();
     if (startSec) el.currentTime = startSec;
     if (autoplay) openPlay(t, startSec);
     updateMediaSession(t);
@@ -456,6 +636,23 @@ export const player = {
       await el.play().catch((e: unknown) => set({ error: String(e) }));
     } else el.pause();
   },
+  /**
+   * M14 item 2: exactly "play" (a phone's lock-screen / notification Play, a headset button). Already playing: it only
+   * makes sure the AudioContext runs (a "playing" song in a suspended context is silent); it never pauses.
+   */
+  async play() {
+    if (demo) return void (!state.playing && demoToggle());
+    if (audio && !audio.paused) {
+      if (ctx && ctx.state !== 'running' && ctx.state !== 'closed') await ctx.resume().catch(() => {});
+      return;
+    }
+    await player.toggle();
+  },
+  /** Exactly "pause": already paused does nothing (never starts the song). */
+  pause() {
+    if (demo) return void (state.playing && demoToggle());
+    if (audio && !audio.paused) audio.pause();
+  },
   next: () => (demo ? Promise.resolve() : advance(false, 'next')),
   async prev() {
     if (demo) return void set({ position: 0 });
@@ -570,26 +767,84 @@ export const demoClock = {
 };
 
 // ---------- media session ----------
+/**
+ * The phone's lock screen / media notification and hardware media keys. M14 item 2 (2026-12-18: "Register phone
+ * controls, keep alive even on lock screen"): Play and Pause are EXACT (both used to call toggle(), so a lock-screen
+ * Play pressed while the song played paused it). Each action is logged.
+ *
+ * Background on Android (researched 2026-12-18, Chromium source): an <audio> element routed into Web Audio
+ * (createMediaElementSource) is still a normal media player to Chrome. WebMediaPlayerImpl reports it playing with
+ * audio (DidPlay with a content type from its duration, so a song is "persistent" and gets the media notification) and
+ * ShouldPausePlaybackWhenHidden() keeps an audio-only player whose audio "is being captured" (by Web Audio) playing in
+ * the background. So solo playback needs no anchor element (the guest needs one only because a MediaStream player is
+ * "one-shot"; see together/guestMedia.ts). The element's own volume stays 1 (volume lives on the GainNode), so Chrome
+ * never sees it as "always muted" (which would drop the notification) nor pauses it as muted background audio.
+ */
+const ms = () => (typeof navigator !== 'undefined' && 'mediaSession' in navigator ? navigator.mediaSession : null);
+function mediaAction(action: string, run: () => unknown) {
+  return () => {
+    audioLog.add('media session action', { action, playing: !!audio && !audio.paused });
+    void run();
+  };
+}
 function updateMediaSession(t: Track) {
-  if (!('mediaSession' in navigator)) return;
+  const session = ms();
+  if (!session) return;
   const setMeta = (art?: string) => {
-    navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: [t.artist, ...t.featuring].join(', '), album: t.album ?? '', artwork: art ? [{ src: art, sizes: '512x512' }] : [] });
+    session.metadata = new MediaMetadata({ title: t.title, artist: [t.artist, ...t.featuring].join(', '), album: t.album ?? '', artwork: art ? [{ src: art, sizes: '512x512' }] : [] });
   };
   setMeta();
   if (t.coverId) void coverUrl(t.coverId).then((u) => u && state.track === t && setMeta(u));
-  const ms = navigator.mediaSession;
-  ms.setActionHandler('play', () => void player.toggle());
-  ms.setActionHandler('pause', () => void player.toggle());
-  ms.setActionHandler('nexttrack', () => void player.next());
-  ms.setActionHandler('previoustrack', () => void player.prev());
-  ms.setActionHandler('seekto', (d) => d.seekTime !== undefined && player.seek(d.seekTime));
-  ms.setActionHandler('seekbackward', (d) => player.seek((audio?.currentTime ?? 0) - (d.seekOffset ?? 10)));
-  ms.setActionHandler('seekforward', (d) => player.seek((audio?.currentTime ?? 0) + (d.seekOffset ?? 10)));
+  const handle = (a: MediaSessionAction, h: MediaSessionActionHandler | null) => {
+    try {
+      session.setActionHandler(a, h);
+    } catch {
+      // an action this browser does not know
+    }
+  };
+  handle('play', mediaAction('play', () => player.play()));
+  handle('pause', mediaAction('pause', () => player.pause()));
+  handle('stop', mediaAction('stop', () => player.pause()));
+  handle('nexttrack', mediaAction('next', () => player.next()));
+  handle('previoustrack', mediaAction('previous', () => player.prev()));
+  handle('seekto', (d) => {
+    audioLog.add('media session action', { action: 'seekto', seekTime: d.seekTime ?? null });
+    if (d.seekTime !== undefined) player.seek(d.seekTime);
+  });
+  handle('seekbackward', (d) => {
+    audioLog.add('media session action', { action: 'seekbackward' });
+    player.seek((audio?.currentTime ?? 0) - (d.seekOffset ?? 10));
+  });
+  handle('seekforward', (d) => {
+    audioLog.add('media session action', { action: 'seekforward' });
+    player.seek((audio?.currentTime ?? 0) + (d.seekOffset ?? 10));
+  });
+  setPlaybackState(audio && !audio.paused ? 'playing' : 'paused');
+  updatePositionState();
 }
-function updatePositionState() {
-  if (!audio || !('mediaSession' in navigator) || !Number.isFinite(audio.duration)) return;
+/** M12 WP3: say playing / paused explicitly (the phone's media controls and lock screen read it; with Web Audio in the
+ *  chain the browser cannot always tell by itself). */
+function setPlaybackState(v: MediaSessionPlaybackState) {
+  const session = ms();
+  if (!session) return;
   try {
-    navigator.mediaSession.setPositionState({ duration: audio.duration, position: Math.min(audio.currentTime, audio.duration), playbackRate: audio.playbackRate });
+    session.playbackState = v;
+  } catch {
+    // older browsers
+  }
+}
+/** M12: Listen together borrowed the Media Session (the guest's controls); give it back to this player. */
+export function restoreMediaSession() {
+  if (!ms()) return;
+  if (state.track) updateMediaSession(state.track);
+  setPlaybackState(audio && !audio.paused ? 'playing' : state.track ? 'paused' : 'none');
+}
+/** The lock screen's progress bar: kept in step on play, pause, seek, rate and duration changes. */
+function updatePositionState() {
+  const session = ms();
+  if (!audio || !session || !Number.isFinite(audio.duration) || !(audio.duration > 0)) return;
+  try {
+    session.setPositionState({ duration: audio.duration, position: Math.max(0, Math.min(audio.currentTime, audio.duration)), playbackRate: audio.playbackRate > 0 ? audio.playbackRate : 1 });
   } catch {
     // position briefly beyond duration while seeking
   }
@@ -658,6 +913,7 @@ export async function restoreResume(): Promise<void> {
       if (loadSeq !== seq) return; // a song was started while the file was read
       objectUrl = URL.createObjectURL(file);
       el.src = objectUrl;
+      newFile();
       el.currentTime = position;
     } catch (e) {
       // A deleted file: skip to the next playable song, still paused. Otherwise the play button tries again (and may ask).
@@ -678,14 +934,20 @@ export function handlePlayerKey(e: KeyboardEvent): boolean {
   const el = e.target as HTMLElement | null;
   if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return false;
   if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return false;
-  // A focused button/link/row handles Space and Enter itself (activating it must not also toggle playback).
-  if (e.code === 'Space' && el?.closest('button, a, [role="button"], [role="tab"], [role="option"], [role="menuitem"], [role="radio"], [role="switch"]')) return false;
-  if (e.code === 'Space') void player.toggle();
-  else if (e.key === 'ArrowRight' && e.shiftKey) void player.next();
-  else if (e.key === 'ArrowLeft' && e.shiftKey) void player.prev();
-  else if (e.key === 'ArrowRight') player.seek((demo ? state.position : (audio?.currentTime ?? 0)) + 5);
-  else if (e.key === 'ArrowLeft') player.seek((demo ? state.position : (audio?.currentTime ?? 0)) - 5);
-  else return false;
+  // 2026-12-18: "Space for pause and play, next and previous arrows to switch tracks".
+  // Space plays / pauses even when a button or row has focus (a clicked row kept focus and Space replayed it instead
+  // of pausing); Enter still presses the focused button. preventDefault on keydown stops the button's own Space click.
+  // Left / Right switch songs (Shift: seek 5 s), except where arrows already move something: a slider, tabs, radios,
+  // a menu or a listbox keep their arrows.
+  if (e.code === 'Space') {
+    if (el?.closest('[role="slider"], [role="switch"], [role="checkbox"]')) return false;
+    void player.toggle();
+  } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+    if (el?.closest('[role="slider"], [role="tablist"], [role="radiogroup"], [role="menu"], [role="menubar"], [role="listbox"]')) return false;
+    const fwd = e.key === 'ArrowRight';
+    if (e.shiftKey) player.seek((demo ? state.position : (audio?.currentTime ?? 0)) + (fwd ? 5 : -5));
+    else void (fwd ? player.next() : player.prev());
+  } else return false;
   e.preventDefault();
   return true;
 }

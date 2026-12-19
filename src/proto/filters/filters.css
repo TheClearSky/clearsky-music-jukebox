@@ -27,7 +27,10 @@
 .fx-achip-tick { position: absolute; inset: 0; display: grid; place-items: center; border-radius: 50%; background: rgb(217 169 60 / .88); color: #0b0a08; font-size: 13px; font-weight: 700;
   opacity: 0; transform: scale(.5); transition: opacity .2s, transform .3s cubic-bezier(.2,1.4,.4,1); }
 .fx-achip[aria-pressed='true'] .fx-achip-tick { opacity: 1; transform: scale(1); }
-.fx-achip-n { font-size: 11px; color: #9c8fbf; font-variant-numeric: tabular-nums; }
+/* M14 (2026-12-19): #9c8fbf measured 6.35:1 on the chip; 10 % lighter = 7.0+:1 */
+.fx-achip-n { font-size: 11px; color: #a69ac5; font-variant-numeric: tabular-nums; }
+/* M14 phone survey: a long artist name made a chip wider than a phone (up to 507 px); the name stops at 220 px */
+.fx-achip-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 .fx-achip[aria-pressed='true'] .fx-achip-n { color: #f4e2a6; }
 .fx-filters-btn { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; padding: 7px 14px; border-radius: 999px; background: #f4e2a6; color: #0b0a08; font-size: 13px; font-weight: 600; }
 .fx-badge { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: #c8102e; color: #fff; font-size: 11px; display: grid; place-items: center; }
@@ -89,9 +92,14 @@
 .fx-token { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 6px; background: #1a1450; color: #fff1c2; font-size: 12px; font-weight: 500; flex-shrink: 0;
   animation: fx-pop .3s cubic-bezier(.2,1.4,.4,1); }
 .fx-token span { color: #f4e2a6; }
+/* M14 phone survey: a long token (a multi-artist credit, 468 px) ran past the title card's edge; it now stops at the
+   search line's width and its label ends in an ellipsis */
+.fx-token { max-width: 100%; min-width: 0; }
+.fx-token .fx-token-l { color: inherit; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (hover: hover) { .fx-token:hover { background: #c8102e; color: #fff; } }
 .fx-tinput { position: relative; flex: 1; min-width: 160px; display: flex; }
-.fx-tinput input { flex: 1; min-width: 0; background: transparent; outline: none; font: 500 15px/1.2 var(--font-ui); color: #0b0a08; position: relative; z-index: 1; }
+.fx-tinput input { flex: 1; min-width: 0; background: transparent; outline: none; font: 500 15px/1.2 var(--font-ui); color: #0b0a08; position: relative; z-index: 1;
+  text-overflow: ellipsis; /* M14 phone survey: the hint was cut mid-letter on phones (56-115 px hidden) */ }
 .fx-ghost { position: absolute; left: 0; top: 50%; translate: 0 -50%; font: 500 15px/1.2 var(--font-ui); color: rgb(75 61 122 / .55); white-space: pre; pointer-events: none; }
 .fx-ghost-pad { visibility: hidden; }
 .fx-tab-hint { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: #4b3d7a; white-space: nowrap; }

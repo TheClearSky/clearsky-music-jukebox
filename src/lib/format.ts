@@ -14,3 +14,14 @@ export function formatDuration(ms: number): string {
   if (hours > 0) return `${hours}:${String(minutes).padStart(2, '0')}:${ss}`;
   return `${minutes}:${ss}`;
 }
+
+/**
+ * A whole library's length for the title card's kicker: "45 min" under an hour, then "1 hour", "12 hours" (rounded to
+ * the nearest minute / hour). M14 (2026-12-19): it said "1 hours", and "0 hours" under an hour.
+ */
+export function formatLibraryLength(ms: number): string {
+  const min = Number.isFinite(ms) && ms > 0 ? Math.round(ms / 60_000) : 0;
+  if (min < 60) return `${min} min`;
+  const h = Math.round(ms / 3_600_000);
+  return h === 1 ? '1 hour' : `${h} hours`;
+}

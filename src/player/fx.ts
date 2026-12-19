@@ -34,7 +34,11 @@ function loadPitch(ctx: BaseAudioContext): Promise<void> {
 
 const db = (x: number) => 10 ** (x / 20);
 
-export function createFx(ctx: BaseAudioContext, media?: HTMLMediaElement, opts: { pitch?: boolean } = {}): Fx {
+/**
+ * The chain never touches the song element: its speed (playbackRate, defaultPlaybackRate, preservesPitch) has ONE
+ * owner, rate.ts (M14: two writers of playbackRate could fight; a unit test keeps every other file from writing them).
+ */
+export function createFx(ctx: BaseAudioContext, opts: { pitch?: boolean } = {}): Fx {
   const input = ctx.createGain();
   // Pitch: dry path normally; the worklet path takes over (20 ms crossfade) when pitch is not 0.
   const pitchDry = ctx.createGain(), pitchWet = ctx.createGain();
@@ -191,12 +195,6 @@ export function createFx(ctx: BaseAudioContext, media?: HTMLMediaElement, opts: 
       if (roomTimer) clearTimeout(roomTimer);
       if (now) buildRoom(s.room);
       else roomTimer = setTimeout(() => buildRoom(s.room), 150);
-    }
-    if (media) {
-      media.preservesPitch = s.keepPitch;
-      // defaultPlaybackRate too: a new file resets playbackRate to it, which dropped slow+reverb to normal speed at every song change.
-      media.defaultPlaybackRate = s.speed;
-      media.playbackRate = s.speed;
     }
   };
 

@@ -4,7 +4,7 @@
  * New MIT code written to the ClearSky rules (design-lessons-clearsky.md); nothing copied.
  */
 import { paletteVars, useNowPalette } from '@/theme/nowPalette';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { canLinkFolders, pickFolder } from '@theclearsky/easy-folder-management-ui';
 import { collections, useCollections } from '@/collections/collections';
@@ -15,9 +15,9 @@ import { formatDuration } from '@/lib/format';
 import type { Track } from '@/library/model';
 import type { StageVariant } from '@/stage/variants';
 import { searchTracks, trackId } from '@/library/search';
-import { library, useLibrary, type LinkResult } from '@/library/store';
+import { library, useLibrary, useScanning, useScanProgress, type LinkResult } from '@/library/store';
 import { Cover } from '@/library/ui/Cover';
-import { byTitle, groupArtists, type ArtistGroup } from '@/library/ui/groups';
+import { groupArtists, sortByTitle, type ArtistGroup } from '@/library/ui/groups';
 import { VirtualList } from '@/library/ui/VirtualList';
 import { handlePlayerKey, player, recoverCheckpoint, restoreResume, useCurrentId, usePlayer, usePlayerSel, useQueue, useTrack, type ListOpts } from '@/player/player';
 import { queueView, roundSongs, type ListOrigin, type QueueRow } from '@/player/queue';
@@ -79,15 +79,39 @@ export function useEscape(active: boolean, fn: () => void) {
   }, [active]);
 }
 
+/**
+ * What the screens derive from the library's tracks, worked out ONCE per tracks array however many components call
+ * useData (the shell, search, the filter model, the bar and the queue each did it again: M14 item 7 measured it while a
+ * scan adds songs about once a second).
+ */
+type Derived = { songs: Track[]; artists: ArtistGroup[]; artistsAZ: ArtistGroup[]; byId: Map<string, Track>; recent: Track[]; hours: number; totalMs: number };
+const derivedCache = new WeakMap<readonly Track[], Derived>();
+function derive(tracks: readonly Track[]): Derived {
+  let d = derivedCache.get(tracks);
+  if (!d) {
+    const artists = groupArtists(tracks);
+    const totalMs = tracks.reduce((s, t) => s + t.durationMs, 0);
+    d = {
+      songs: sortByTitle(tracks),
+      artists,
+      artistsAZ: [...artists].sort((a, b) => azKey(a.artist).localeCompare(azKey(b.artist)) || collator.compare(azName(a.artist), azName(b.artist))),
+      byId: new Map(tracks.map((t) => [trackId(t), t])),
+      recent: [...tracks].sort((a, b) => b.lastModified - a.lastModified),
+      hours: Math.round(totalMs / 3_600_000),
+      totalMs,
+    };
+    derivedCache.set(tracks, d);
+  }
+  return d;
+}
+
 export function useData() {
-  const lib = useLibrary();
-  const songs = useMemo(() => [...lib.tracks].sort(byTitle), [lib.tracks]);
-  const artists = useMemo(() => groupArtists(lib.tracks), [lib.tracks]);
-  const artistsAZ = useMemo(() => [...artists].sort((a, b) => azKey(a.artist).localeCompare(azKey(b.artist)) || collator.compare(azName(a.artist), azName(b.artist))), [artists]);
-  const byId = useMemo(() => new Map(lib.tracks.map((t) => [trackId(t), t])), [lib.tracks]);
-  const recent = useMemo(() => [...lib.tracks].sort((a, b) => b.lastModified - a.lastModified), [lib.tracks]);
-  const hours = Math.round(lib.tracks.reduce((s, t) => s + t.durationMs, 0) / 3_600_000);
-  return { lib, songs, artists, artistsAZ, byId, recent, hours };
+  const live = useLibrary();
+  // While a scan adds songs (about once a second), each join renders in the background, in slices that give way to
+  // scrolling and taps, instead of as one long task (M14 item 7). Otherwise the library shows at once, as before.
+  const deferred = useDeferredValue(live);
+  const lib = live.scan ? deferred : live;
+  return { lib, ...derive(lib.tracks) };
 }
 
 const fold = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
@@ -214,7 +238,7 @@ export function Toaster({ className }: { className?: string }) {
     <div role="status" aria-live="polite" className={`px-toast ${msg.action ? 'has-act' : ''} ${className ?? ''}`} key={msg.n}
       // Long messages stay up long enough to read (about 14 characters a second, 1.8 to 5 s).
       style={msg.action ? undefined : { animationDuration: `${Math.min(5, Math.max(1.8, msg.text.length / 14))}s` }}>
-      {msg.text}
+      {msg.action ? <span className="px-toast-msg">{msg.text}</span> : msg.text}
       {msg.action && (
         <button type="button" className="px-toast-act" onClick={() => (msg.action!.run(), setMsg(null))}>
           {msg.action.label}
@@ -372,7 +396,7 @@ export const openAddToPlaylist = (t: Track) => openAdd?.(t);
  * also lands right inside the picker's scaled device frame.
  */
 export function SongMenu({ t, onArtist }: { t: Track; onArtist?: (name: string) => void }) {
-  const [open, setOpen] = useState<null | { root: HTMLElement; x: number; y: number; up: boolean }>(null);
+  const [open, setOpen] = useState<null | { root: HTMLElement; x: number; y: number; up: boolean; room: number }>(null);
   const { likes } = useCollections();
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -387,7 +411,9 @@ export function SongMenu({ t, onArtist }: { t: Track; onArtist?: (name: string) 
     window.addEventListener('pointerdown', close);
     window.addEventListener('keydown', esc);
     window.addEventListener('scroll', scroll, true);
-    menu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    // preventScroll: on a short phone the first row could sit outside the shell, and focusing it scrolled the shell,
+    // which closed the menu at once (M14 phone survey, 320 x 568).
+    menu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
     return () => {
       window.removeEventListener('pointerdown', close);
       window.removeEventListener('keydown', esc);
@@ -403,8 +429,11 @@ export function SongMenu({ t, onArtist }: { t: Track; onArtist?: (name: string) 
     const br = b.getBoundingClientRect();
     const k = rr.width / root.offsetWidth || 1;
     const y = (br.bottom - rr.top) / k;
-    const up = y + 300 > root.offsetHeight;
-    setOpen({ root, x: (rr.right - br.right) / k, y: up ? (rr.bottom - br.top) / k : y, up });
+    // Open toward the side with room; on a short phone neither side may hold the whole menu, so it scrolls inside.
+    const below = root.offsetHeight - y;
+    const above = (br.top - rr.top) / k;
+    const up = y + 300 > root.offsetHeight && above > below;
+    setOpen({ root, x: (rr.right - br.right) / k, y: up ? (rr.bottom - br.top) / k : y, up, room: Math.max(120, (up ? above : below) - 12) });
   };
   const item = (label: string, fn: () => void) => (
     <button type="button" role="menuitem" onClick={(e) => (e.stopPropagation(), setOpen(null), fn())} className="px-menu-item">
@@ -418,7 +447,7 @@ export function SongMenu({ t, onArtist }: { t: Track; onArtist?: (name: string) 
       </button>
       {open &&
         createPortal(
-        <div ref={menu} role="menu" aria-label={`Actions for ${t.title}`} className={`px-menu ${open.up ? 'is-up' : ''}`} style={open.up ? { right: open.x, bottom: open.y + 4 } : { right: open.x, top: open.y + 4 }} onClick={(e) => e.stopPropagation()}>
+        <div ref={menu} role="menu" aria-label={`Actions for ${t.title}`} className={`px-menu ${open.up ? 'is-up' : ''}`} style={{ ...(open.up ? { right: open.x, bottom: open.y + 4 } : { right: open.x, top: open.y + 4 }), maxWidth: `calc(100cqw - ${Math.round(open.x) + 8}px)`, maxHeight: open.room, overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
           {item('Play next', () => (playNext(t), toast(`“${t.title}” plays next`)))}
           {item('Add to queue', () => (addToQueue(t), toast(`Added “${t.title}” to the queue`)))}
           {item('Add to playlist…', () => openAdd?.(t))}
@@ -444,7 +473,8 @@ export function SongMenu({ t, onArtist }: { t: Track; onArtist?: (name: string) 
 export function SongRow({ t, index, onPlay, onArtist, showIndex = true, extra }: { t: Track; index: number; onPlay: () => void; onArtist?: (name: string) => void; showIndex?: boolean; extra?: ReactNode }) {
   const isCur = useCurrentId() === trackId(t);
   return (
-    <div role="button" tabIndex={0} onClick={onPlay} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onPlay())} className={`px-row ${index % 2 ? 'is-odd' : ''} ${isCur ? 'is-current' : ''}`}>
+    // Enter plays the row; Space is left to the player's play / pause (2026-12-18: a clicked row kept focus and Space replayed it).
+    <div role="button" tabIndex={0} onClick={onPlay} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), onPlay())} className={`px-row ${index % 2 ? 'is-odd' : ''} ${isCur ? 'is-current' : ''}`}>
       {showIndex && <span className="px-row-n">{isCur ? <span className="px-eq" aria-label="Playing"><i /><i /><i /></span> : index + 1}</span>}
       <Cover coverId={t.coverId} size={40} label={t.title} />
       <div className="min-w-0 flex-1">
@@ -463,8 +493,10 @@ export function SongRow({ t, index, onPlay, onArtist, showIndex = true, extra }:
 }
 
 export function SongList({ tracks, source, onArtist, className, empty = 'No songs.', label, origin }: { tracks: readonly Track[]; source: SourceKind; onArtist?: (name: string) => void; className?: string; empty?: string; label?: string; origin?: ListOrigin }) {
+  // While a scan adds songs, a list scrolled down keeps its top row in place (VirtualList `anchor`).
+  const scanning = useScanning();
   if (tracks.length === 0) return <p className="p-6 text-sm text-lilac">{empty}</p>;
-  return <VirtualList items={tracks} rowHeight={56} className={className ?? 'h-full'} render={(t, i) => <SongRow t={t} index={i} onPlay={() => play(tracks, i, source, { label, origin })} onArtist={onArtist} />} />;
+  return <VirtualList items={tracks} rowHeight={56} className={className ?? 'h-full'} itemKey={trackId} anchor={scanning} render={(t, i) => <SongRow t={t} index={i} onPlay={() => play(tracks, i, source, { label, origin })} onArtist={onArtist} />} />;
 }
 
 /** "Play" + "Shuffle" pills for a list header ("Play these N" while the music plays a different List: H3). */
@@ -815,9 +847,11 @@ export function PrefsPanel() {
         <h3 className="px-cap">Music folders</h3>
         <ul className="mb-2 grid gap-1">
           {lib.folders.map((f) => (
-            <li key={f.id} className="flex items-center justify-between gap-2 text-sm">
-              <span className="truncate text-paper">{f.name}</span>
-              <span className="shrink-0 text-xs text-lilac">{f.trackCount} songs · {f.access === 'granted' ? 'linked' : f.access === 'prompt' ? 'needs a tap' : f.access === 'session' ? 'this visit' : 'closed'}</span>
+            <li key={f.id} className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-sm">
+              {/* M14 (2026-12-19): on a phone the row (name, count, Rescan or "Scanning n/m", Remove or Stop) was wider than the screen; the keys wrap under the name. */}
+              <span className="min-w-0 flex-1 basis-32 truncate text-paper">{f.name}</span>
+              {/* M14: during a scan the saved count is the old one (0 for a new folder); the row counts the songs joined so far. */}
+              <span className="shrink-0 text-xs text-lilac">{lib.scan?.folderId === f.id ? <FolderSoFar n={lib.tracks.reduce((k, t) => k + (t.folderId === f.id ? 1 : 0), 0)} /> : `${f.trackCount} songs`} · {f.access === 'granted' ? 'linked' : f.access === 'prompt' ? 'needs a tap' : f.access === 'session' ? 'this visit' : 'closed'}</span>
               {/* Re-read the folder: new songs, removed ones, and better artist/title parsing after an app update.
                   Likes, playlists and stats stay (a known file keeps its identity). */}
               {removing === f.id ? (
@@ -838,13 +872,20 @@ export function PrefsPanel() {
                       onClick={() => void (async () => ((f.access !== 'prompt' || (await library.reconnect(f.id))) ? library.rescan(f.id) : undefined))()}
                       className="px-pill shrink-0 !px-3 !py-1 text-xs"
                     >
-                      {lib.scan?.folderId === f.id ? `Scanning ${lib.scan.progress.done}/${lib.scan.progress.found || '…'}` : 'Rescan'}
+                      {lib.scan?.folderId === f.id ? <ScanCount /> : 'Rescan'}
                     </button>
                   )}
-                  {/* 2026-12-12: "you cant remove a folder once added". Two taps: Remove, then confirm. */}
-                  <button type="button" onClick={() => setRemoving(f.id)} aria-label={`Remove ${f.name} from the library`} className="px-pill shrink-0 !px-3 !py-1 text-xs">
-                    Remove
-                  </button>
+                  {/* 2026-12-12: "you cant remove a folder once added". Two taps: Remove, then confirm. While this folder
+                      is scanned, Stop takes Remove's place (songs saved so far stay). */}
+                  {lib.scan?.folderId === f.id ? (
+                    <button type="button" onClick={library.cancelScan} aria-label={`Stop scanning ${f.name}`} className="px-pill shrink-0 !px-3 !py-1 text-xs">
+                      Stop
+                    </button>
+                  ) : (
+                    <button type="button" onClick={() => setRemoving(f.id)} aria-label={`Remove ${f.name} from the library`} className="px-pill shrink-0 !px-3 !py-1 text-xs">
+                      Remove
+                    </button>
+                  )}
                 </>
               )}
             </li>
@@ -884,6 +925,65 @@ export function Stage({ paused, className, variant }: { paused?: boolean; classN
 }
 
 /* ---------------- empty library ---------------- */
+
+/**
+ * The title card's kicker while a folder is scanned (2026-12-18: "when i link a folder newly, there's no indication that
+ * anything is getting scanned"): "Library · Looking for songs · 340 found" while the folder is listed, then
+ * "Library · Scanning 120 of 864". Phone cards (under 768 px, shells.css) have room for about 24 letters of it, so they
+ * show the short form ("340 songs found", "Scanning 120 of 864") and the kicker stays one line down to 320 px.
+ */
+export function ScanKicker() {
+  const p = useScanProgress()?.progress;
+  if (!p) return <>Library</>;
+  if (p.phase === 'listing')
+    return (
+      <>
+        <span className="ax-scan-long">Library · Looking for songs{p.found > 0 && ` · ${p.found} found`}</span>
+        <span className="ax-scan-short">{p.found > 0 ? `${p.found} songs found` : 'Looking for songs'}</span>
+      </>
+    );
+  return (
+    <>
+      <span className="ax-scan-long">Library · </span>Scanning {Math.min(p.done, p.found)} of {p.found}
+    </>
+  );
+}
+
+/** A thin line on the title card's bottom rule: how much of the folder is read. No motion; never moves anything. */
+export function ScanLine() {
+  const p = useScanProgress()?.progress;
+  const pct = !p || p.phase === 'listing' || !p.found ? 0 : Math.min(100, (100 * p.done) / p.found);
+  return <span className="ax-scanline" aria-hidden style={{ width: `${pct}%` }} />;
+}
+
+/** Settings' folder row while that folder is scanned: the songs joined so far, or "Scanning…" before the first ones. */
+function FolderSoFar({ n }: { n: number }) {
+  return <>{n ? `${n} songs so far` : 'Scanning…'}</>;
+}
+
+/** Settings' Rescan button while its folder is scanned: "Scanning 120/864" (live, re-renders alone). */
+function ScanCount() {
+  const p = useScanProgress()?.progress;
+  return <>{`Scanning ${p?.done ?? 0}/${p?.found || '…'}`}</>;
+}
+
+/** The empty library while its first folder is scanned: says so (folder name, count) instead of "No music yet". */
+export function ScanningLibrary({ name }: { name: string }) {
+  const p = useScanProgress()?.progress ?? { phase: 'listing', found: 0, done: 0 };
+  return (
+    <div className="flex h-full items-center justify-center p-8 text-center">
+      <div className="max-w-md">
+        <p role="status" className="font-[Cormorant_Garamond,serif] text-2xl font-semibold text-gold-100">
+          Reading “{name}”
+        </p>
+        <p className="mt-3 text-sm text-lilac">
+          {p.phase === 'listing' ? (p.found ? `Looking for songs · ${p.found} found so far` : 'Looking for songs…') : `${Math.min(p.done, p.found)} of ${p.found} songs read`}
+        </p>
+        <p className="mt-1 text-sm text-lilac">Songs show here as they are read.</p>
+      </div>
+    </div>
+  );
+}
 
 export function EmptyLibrary() {
   return (

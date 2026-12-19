@@ -12,6 +12,13 @@ export function byTitle(a: Track, b: Track): number {
   return collator.compare(sortKey(a.title), sortKey(b.title)) || collator.compare(a.artist, b.artist);
 }
 
+/** `[...tracks].sort(byTitle)`, same order, with each title's sort key worked out once instead of at every comparison. */
+export function sortByTitle(tracks: readonly Track[]): Track[] {
+  const rows = tracks.map((t) => ({ t, k: sortKey(t.title) }));
+  rows.sort((a, b) => collator.compare(a.k, b.k) || collator.compare(a.t.artist, b.t.artist));
+  return rows.map((r) => r.t);
+}
+
 /** Albums need a real album tag or hint; loose singles are not shown as one-track albums. */
 export function groupAlbums(tracks: readonly Track[]): AlbumGroup[] {
   const map = new Map<string, AlbumGroup>();

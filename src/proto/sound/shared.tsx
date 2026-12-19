@@ -132,38 +132,84 @@ export function setBand(i: number, db: number, s: Sound, max: number) {
 export const dbText = (g: number) => (g === 0 ? '0 dB' : `${g > 0 ? '+' : '−'}${Math.abs(g)} dB`);
 export const shortHz = (f: number) => (f >= 1000 ? `${f / 1000}k` : `${f}`);
 
+/**
+ * M14 item 4 (2026-12-18: "suddenly audio becomes really fast"): on a phone, a finger that only meant to SCROLL the
+ * Sound card used to land on the speed comet (a 92 px tall strip with touch-action: none) and set the speed to wherever
+ * it touched, 1.4x in the reproduction, without the card even scrolling. Touch now has to mean it:
+ *   'x' controls (speed comet, effect rows, curtains): a touch drags only once it moves SIDEWAYS first (more than
+ *       TOUCH_SLOP px, more across than up/down); up/down first is a scroll (the element is touch-action: pan-y), and a
+ *       plain tap changes nothing.
+ *   'y' controls (the pitch moon): a touch drags only when it starts ON the handle; anywhere else in the box scrolls.
+ * Mouse and pen keep the old behaviour (a press jumps to the pointer and drags).
+ */
+export type TouchAxis = 'x' | 'y';
+export type DragOpts = { touch?: TouchAxis; handle?: string };
+export const TOUCH_SLOP = 8;
+/** Inline (wins over the designs' `touch-action: none`): vertical swipes on the control scroll the card. */
+export const TOUCH_PAN_Y = { touchAction: 'pan-y' } as const;
+/** Pure: what a touch that has moved (dx, dy) since it went down on an 'x' control means. */
+export function touchIntent(dx: number, dy: number, slop = TOUCH_SLOP): 'wait' | 'drag' | 'scroll' {
+  if (Math.hypot(dx, dy) < slop) return 'wait';
+  return Math.abs(dx) > Math.abs(dy) ? 'drag' : 'scroll';
+}
+
 /** Pointer drag with capture. `move` gets the event and the drag start (client x/y + whatever `start` returned). */
-export function useDrag<T>(start: (e: RPointerEvent<Element>) => T | null, move: (e: RPointerEvent<Element>, from: { x: number; y: number; data: T }) => void, end?: () => void) {
+export function useDrag<T>(
+  start: (e: RPointerEvent<Element>) => T | null,
+  move: (e: RPointerEvent<Element>, from: { x: number; y: number; data: T }) => void,
+  end?: () => void,
+  opts: DragOpts = {},
+) {
   const st = useRef<{ id: number; x: number; y: number; data: T } | null>(null);
-  const fns = useRef({ start, move, end });
-  fns.current = { start, move, end };
-  return useMemo(
-    () => ({
+  /** A touch on an 'x' control that has not shown its direction yet. */
+  const pending = useRef<{ id: number; x: number; y: number } | null>(null);
+  const fns = useRef({ start, move, end, opts });
+  fns.current = { start, move, end, opts };
+  return useMemo(() => {
+    const begin = (e: RPointerEvent<Element>, x: number, y: number) => {
+      const data = fns.current.start(e);
+      if (data === null) return;
+      st.current = { id: e.pointerId, x, y, data };
+      (e.currentTarget as Element).setPointerCapture(e.pointerId);
+      e.preventDefault();
+      fns.current.move(e, st.current);
+    };
+    return {
       onPointerDown(e: RPointerEvent<Element>) {
         if (e.button !== 0) return;
-        const data = fns.current.start(e);
-        if (data === null) return;
-        st.current = { id: e.pointerId, x: e.clientX, y: e.clientY, data };
-        (e.currentTarget as Element).setPointerCapture(e.pointerId);
-        e.preventDefault();
-        fns.current.move(e, st.current);
+        const o = fns.current.opts;
+        if (e.pointerType === 'touch' && o.touch === 'y' && o.handle && !(e.target as Element | null)?.closest?.(o.handle)) return; // a scroll
+        if (e.pointerType === 'touch' && o.touch === 'x') {
+          pending.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
+          return;
+        }
+        begin(e, e.clientX, e.clientY);
       },
       onPointerMove(e: RPointerEvent<Element>) {
+        const p = pending.current;
+        if (p && p.id === e.pointerId) {
+          const intent = touchIntent(e.clientX - p.x, e.clientY - p.y);
+          if (intent === 'wait') return;
+          pending.current = null;
+          if (intent === 'drag') begin(e, p.x, p.y);
+          return;
+        }
         if (st.current && st.current.id === e.pointerId) fns.current.move(e, st.current);
       },
       onPointerUp(e: RPointerEvent<Element>) {
+        if (pending.current?.id === e.pointerId) pending.current = null; // a tap: changes nothing on touch
         if (st.current?.id === e.pointerId) {
           st.current = null;
           fns.current.end?.();
         }
       },
       onPointerCancel() {
+        pending.current = null; // the browser took the touch for a scroll
         if (st.current) fns.current.end?.();
         st.current = null;
       },
-    }),
-    [],
-  );
+    };
+  }, []);
 }
 
 /* ---------- the real filter + EQ response (same filters as the audio, on a silent offline context) ---------- */
@@ -172,7 +218,7 @@ export const logFreqs = (n: number, lo = 20, hi = 20000) => new Float32Array(Arr
 export function useResponse(s: Sound, freqs: Float32Array<ArrayBuffer>): Float32Array | null {
   return useMemo(() => {
     if (typeof OfflineAudioContext === 'undefined') return null;
-    curveFx ??= createFx(new OfflineAudioContext(1, 128, 48000), undefined, { pitch: false });
+    curveFx ??= createFx(new OfflineAudioContext(1, 128, 48000), { pitch: false });
     curveFx.apply({ ...(s.on ? s : { ...s, eq: s.eq.map(() => 0), lowcut: LOWCUT.min, highcut: HIGHCUT.max }), speed: 1 }, true);
     return curveFx.response(freqs);
   }, [s, freqs]);

@@ -34,6 +34,25 @@ export function buildIndex(tracks: readonly Track[]): MiniSearch<Doc> {
   return index;
 }
 
+/**
+ * Bring an index in line with a list that changed a little (songs found by a running scan): drop documents of songs
+ * no longer in `after`, add or replace those that are new or changed (by object identity against `before`). Mutates
+ * and returns `index`; costs about the size of the change, not of the library.
+ */
+export function patchIndex(index: MiniSearch, before: readonly Track[], after: readonly Track[]): MiniSearch {
+  const prev = new Map(before.map((t) => [trackId(t), t]));
+  const next = new Set<string>();
+  for (const t of after) {
+    const id = trackId(t);
+    next.add(id);
+    if (prev.get(id) === t) continue;
+    if (index.has(id)) index.replace(toDoc(t));
+    else index.add(toDoc(t));
+  }
+  for (const id of prev.keys()) if (!next.has(id) && index.has(id)) index.discard(id);
+  return index;
+}
+
 export function serialiseIndex(index: MiniSearch<Doc>): string {
   return JSON.stringify(index);
 }

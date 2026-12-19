@@ -4,7 +4,7 @@ import { usePrefs } from '@/prefs/prefs';
 import { I, toast } from '@/proto/kit';
 import { avatarInk, clockText, initialOf, lyricAt, type TogetherView } from '../model';
 import {
-  approveGuest, backToSession, bootTogether, clearError, endSession, hostResumeAudio, joinSession, parseInvite, prepareTogether, rejectGuest, sendControl, setGuestControl, setSessionVolume, setTogetherName, sharedPosition, startSession,
+  approveGuest, backToSession, bootTogether, clearError, debugLogText, endSession, hostResumeAudio, reconnectNow, joinSession, parseInvite, prepareTogether, rejectGuest, sendControl, setGuestControl, setSessionVolume, setTogetherName, sharedPosition, startSession,
   unblockAudio, useTogether, type TogetherState,
 } from '../session';
 import '../together.css';
@@ -374,9 +374,12 @@ export function stateCopy(s: TogetherState): StateCopy {
         if (s.stream.blocked) return { glyph: 'wait', title: `Listening with ${name}`, line: 'Their music is here. The browser waits for one tap before it plays sound.' };
         return { glyph: 'live', title: `Listening with ${name}`, line: s.stream.live ? 'Direct connection. You hear their music with their sound settings.' : 'Direct connection. Waiting for their music to arrive…' };
       }
+      // M12: the library may be trying a direct path right now (its rescue): say so; "Reconnect now" sits below.
+      if (s.linkStatus?.state === 'trying')
+        return { glyph: 'half', title: host ? `${name} is connected` : `Connected to ${name}`, line: 'Trying to find a path for the audio. Controls still work.' };
       return host
-        ? { glyph: 'half', title: `${name} is connected`, line: `Audio can’t reach ${name}’s device on this network; controls still work.` }
-        : { glyph: 'half', title: `Connected to ${name}`, line: 'Audio can’t reach this device on this network; controls still work.' };
+        ? { glyph: 'half', title: `${name} is connected`, line: `Audio can’t reach ${name}’s device right now. Controls still work.` }
+        : { glyph: 'half', title: `Connected to ${name}`, line: 'Audio can’t reach this device right now. Controls still work.' };
     case 'reconnecting':
       return host
         ? { glyph: 'drop', title: `Reconnecting to ${name || 'your guest'}…`, line: 'Their connection dropped. It comes back by itself when they are online.' }
@@ -414,13 +417,100 @@ export function StateGlyph({ glyph }: { glyph: StateCopy['glyph'] }) {
 export function StateLine({ s, className = '' }: { s: TogetherState; className?: string }) {
   const c = stateCopy(s);
   return (
-    <div className={`tg-state is-${c.glyph} ${className}`} role="status" aria-live="polite">
+    <div className={`tg-state is-${c.glyph} ${className}`}>
       <StateGlyph glyph={c.glyph} />
-      <div>
-        <p className="tg-state-t">{c.title}</p>
-        {c.line && <p className="tg-state-l">{c.line}</p>}
+      <div className="tg-state-main">
+        <div role="status" aria-live="polite">
+          <p className="tg-state-t">{c.title}</p>
+          {c.line && <p className="tg-state-l">{c.line}</p>}
+        </div>
+        <ConnectionActions s={s} />
       </div>
     </div>
+  );
+}
+
+/** M12: no direct path (live without one, or the connection dropped): "Reconnect now" can help. */
+export const canReconnect = (s: TogetherState) => s.role !== 'none' && ((s.view.kind === 'live' && !s.view.direct) || s.view.kind === 'reconnecting');
+/** M12: states where something went wrong: the debug log gets a full button there. */
+const isTrouble = (s: TogetherState) => canReconnect(s) || (s.view.kind === 'ended' && (s.view.reason === 'error' || s.view.reason === 'timeout')) || (s.view.kind === 'joining' && s.view.unreachable > 0);
+
+/**
+ * M12 WP1 + WP2, under the state line in every look: "Reconnect now" (fresh connections, no leaving) when there is no
+ * direct path, a plain line when it did not work, and "Copy debug log": a button when something went wrong, a small
+ * text button otherwise (always there while a session exists).
+ */
+export function ConnectionActions({ s }: { s: TogetherState }) {
+  // easy-peer-room 0.0.3 (ask #12): when the library's own direct-link try failed, it says when the next one is due.
+  const next = canReconnect(s) && !s.reconnect.busy && s.linkStatus?.state === 'failed' ? s.linkStatus.nextTryAt : null;
+  useTick(next !== null, 1000);
+  if (s.role === 'none') return null;
+  const trouble = isTrouble(s);
+  const busy = s.reconnect.busy;
+  const inS = next !== null ? Math.round((next - Date.now()) / 1000) : null;
+  return (
+    <div className={`tg-conn${trouble ? ' is-trouble' : ''}`}>
+      {canReconnect(s) || busy ? (
+        <div className="tg-row">
+          <button type="button" className="tg-btn is-main" disabled={busy} onClick={() => void reconnectNow()}>
+            {busy ? 'Reconnecting…' : 'Reconnect now'}
+          </button>
+          <CopyLogButton />
+        </div>
+      ) : trouble ? (
+        <div className="tg-row">
+          <CopyLogButton />
+        </div>
+      ) : (
+        <CopyLogButton small />
+      )}
+      {inS !== null && !s.reconnect.result && (
+        <p className="tg-note">{inS <= 0 ? 'It is trying again now…' : inS < 90 ? `It tries again by itself in ${inS} s.` : `It tries again by itself in about ${Math.round(inS / 60)} min.`}</p>
+      )}
+      {!busy && s.reconnect.result && (
+        <p className="tg-note" role="status">
+          {s.reconnect.result === 'nothing' ? 'Nothing to reconnect right now. It keeps trying by itself.' : s.reconnect.result === 'slow' ? 'No path for the audio yet. It keeps trying; you can press again.' : 'That did not work. Try again, or copy the debug log.'}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * M12 WP2: copy the debug log (no song names, no full IP addresses). When the clipboard is not allowed, the text is
+ * shown in a box, already selected, to copy by hand.
+ */
+export function CopyLogButton({ small = false }: { small?: boolean }) {
+  const [text, setText] = useState<string | null>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (text !== null) box.current?.select();
+  }, [text]);
+  const go = async () => {
+    const t = debugLogText();
+    try {
+      await navigator.clipboard.writeText(t);
+      setText(null);
+      toast('Debug log copied');
+    } catch {
+      setText(t);
+      toast('Copy is blocked here: the log is selected below, copy it by hand');
+    }
+  };
+  return (
+    <>
+      <button type="button" className={small ? 'tg-link-btn tg-log-link' : 'tg-btn'} onClick={() => void go()}>
+        Copy debug log
+      </button>
+      {text !== null && (
+        <span className="tg-log-box">
+          <textarea ref={box} readOnly value={text} aria-label="Debug log" rows={6} spellCheck={false} onFocus={(e) => e.currentTarget.select()} />
+          <button type="button" className="tg-link-btn" onClick={() => setText(null)}>
+            Hide the log
+          </button>
+        </span>
+      )}
+    </>
   );
 }
 

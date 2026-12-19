@@ -291,3 +291,136 @@ describe('together: lyrics to the guest (open item 3)', () => {
     expect(NowSchema.safeParse({ ...now(), sending: 'no' }).success).toBe(false);
   });
 });
+
+/* ---------------- M12: debug log redaction, ring buffer, reconnect guard ---------------- */
+import { createLogBuffer } from '@theclearsky/easy-peer-room';
+import { cleanData, createDebugLog, maskIps, redact } from '@/together/debugLog';
+import { createReconnector } from '@/together/reconnect';
+
+describe('together M12: debug log redaction', () => {
+  it('masks IPv4 to its last part, also inside candidates and URLs; leaves times and versions alone', () => {
+    expect(maskIps('host 203.0.113.84 port 5000')).toBe('host *.*.*.84 port 5000');
+    expect(maskIps('candidate:1 1 udp 2122260223 192.168.1.23 54321 typ host')).toBe('candidate:1 1 udp 2122260223 *.*.*.23 54321 typ host');
+    expect(maskIps('stun://10.0.0.7:3478')).toBe('stun://*.*.*.7:3478');
+    expect(maskIps('at 10:00:00 build 0.0.2 ratio 1.2.3')).toBe('at 10:00:00 build 0.0.2 ratio 1.2.3');
+    expect(maskIps('already *.*.*.84')).toBe('already *.*.*.84');
+    expect(maskIps('Mozilla/5.0 Chrome/143.0.0.0 Safari/537.36')).toBe('Mozilla/5.0 Chrome/143.0.0.0 Safari/537.36');
+    expect(maskIps('turn://198.51.100.20:3478')).toBe('turn://*.*.*.20:3478');
+  });
+  it('masks IPv6 (full and compressed) to its last group', () => {
+    expect(maskIps('from 2001:db8:85a3:0:0:8a2e:370:7334 ok')).toBe('from *:7334 ok');
+    expect(maskIps('peer fe80::1ff:fe23:4567:890a')).toBe('peer *:890a');
+    expect(maskIps('[2001:db8::42]:443')).toBe('[*:42]:443');
+    expect(maskIps('loopback ::1')).toBe('loopback *:1');
+  });
+  it('replaces every seen title / artist / album (any case, longest first) and ignores tiny strings', () => {
+    const out = redact('now Moonlit Harbour by The Paper Kites Band; next moonlit harbour (live) 198.51.100.7', ['Moonlit Harbour', 'The Paper Kites Band', 'ab', '']);
+    expect(out).toBe('now [song] by [song]; next [song] (live) *.*.*.7');
+    expect(redact('a-b-c', ['a'])).toBe('a-b-c');
+    expect(redact('price (1+1)*2', ['(1+1)*2'])).toBe('price [song]');
+  });
+  it('data: cover URLs and long strings are cut; errors become their message; IPs masked in data', () => {
+    const d = cleanData({ url: 'data:image/jpeg;base64,AAAA', sdp: 'x'.repeat(500), err: new Error('ICE failed at 192.0.2.10'), n: 3 })!;
+    expect(d).toContain('"url":"[data url]"');
+    expect(d).toContain('…(+340)');
+    expect(d).toContain('Error: ICE failed at *.*.*.10');
+    expect(d).not.toContain('AAAA');
+    expect(d).not.toContain('192.0.2.10');
+    expect(cleanData(undefined)).toBeUndefined();
+    const loop: Record<string, unknown> = {};
+    loop.self = loop;
+    expect(cleanData(loop)).toContain('[seen]');
+    const shared = { kind: 'none' };
+    expect(cleanData({ a: shared, b: shared })).toBe('{"a":{"kind":"none"},"b":{"kind":"none"}}'); // shared, not a cycle
+  });
+});
+
+describe('together M12: debug log on the library buffer (easy-peer-room 0.0.3 createLogBuffer)', () => {
+  it('nothing before the library loads; then the library header, our header, cleaned lines; keeps the last N', () => {
+    const log = createDebugLog({ maxEntries: 3, title: 'Listen together debug log' });
+    log.add('app', 'lost'); // before attach: dropped (a session needs the library anyway)
+    expect(log.format({ role: 'guest' })).toMatch(/nothing yet/);
+    let t = Date.UTC(2026, 11, 13, 9, 0, 0);
+    log.attach((o) => createLogBuffer({ ...o, now: () => t }));
+    for (let i = 0; i < 5; i++) ((t += 250), log.add('room', `event${i}`, { i }));
+    expect(log.size()).toBe(3);
+    const text = log.format({ role: 'guest', view: 'live no audio path' }, ['event4']);
+    const lines = text.trim().split('\n');
+    expect(lines[0]).toMatch(/^Listen together debug log: 2026-12-13T09:00:01\.250Z$/);
+    expect(text).toMatch(/\nua: /);
+    expect(text).toContain('entries: 3 (max 3)');
+    expect(text).toContain('\nrole: guest\nview: live no audio path\n');
+    expect(text).toMatch(/\n\s+0\.75s \[room\] event2 \{"i":2\}\n/);
+    expect(text).toContain('[room] [song] {"i":4}');
+    expect(text).not.toContain('lost');
+  });
+  it('a made-up session: titles from now-playing never reach the copied text, nor full IPs (v4 or v6), nor data URLs', () => {
+    const log = createDebugLog();
+    log.attach(createLogBuffer);
+    log.logger('app', 'view', { kind: 'live', direct: false });
+    log.logger('link', 'spray', { at: '*.*.*.84', local: '192.168.0.12', remote: '2001:db8::9', cover: 'data:image/jpeg;base64,QUJD' });
+    log.add('app', 'oops', { note: 'Glass Lighthouse by Northbound Owls' }); // a bug that logged a title: still cleaned
+    const text = log.format({ role: 'host' }, ['Glass Lighthouse', 'Northbound Owls']);
+    expect(text).not.toMatch(/Glass Lighthouse|Northbound Owls|192\.168\.0\.12|2001:db8::9|QUJD/);
+    expect(text).toContain('*.*.*.12');
+    expect(text).toContain('*:9');
+    expect(text).toContain('[data url]');
+  });
+});
+
+describe('together M12: reconnect guard', () => {
+  const setup = (restart: () => Promise<boolean>) => {
+    let t = 0;
+    const events: string[] = [];
+    const busy: (string | null)[] = [];
+    const r = createReconnector({ restart, log: (e) => events.push(e), onBusy: (b, res) => busy.push(b ? 'busy' : res), now: () => t, minGapMs: 20_000, armMs: 15_000 });
+    return { r, events, busy, at: (ms: number) => (t = ms) };
+  };
+  it('the button: one restart at a time, the same promise for a double press; ok / nothing / failed', async () => {
+    let calls = 0;
+    const { r, busy } = setup(() => (calls++, Promise.resolve(true)));
+    const a = r.now(), b = r.now();
+    expect(a).toBe(b);
+    expect(await a).toBe('ok');
+    expect(calls).toBe(1);
+    expect(busy).toEqual(['busy', 'ok']);
+    expect(await setup(() => Promise.resolve(false)).r.now()).toBe('nothing');
+    expect(await setup(() => Promise.reject(new Error('transport restart failed'))).r.now()).toBe('failed');
+  });
+  it('automatic: only after the page came back, only while not direct, once per arm, never in a loop', async () => {
+    let calls = 0;
+    const { r, at } = setup(() => (calls++, Promise.resolve(true)));
+    expect(r.check(true)).toBeNull(); // never armed: nothing
+    at(100_000);
+    r.arm();
+    expect(r.check(false)).toBeNull(); // still direct: wait
+    at(103_000);
+    const p = r.check(true);
+    expect(p).not.toBeNull();
+    await p;
+    for (let i = 0; i < 50; i++) (at(104_000 + i * 1000), expect(r.check(true)).toBeNull()); // the path stays dead: no more tries
+    expect(calls).toBe(1);
+    expect(r.autoTries).toBe(1);
+  });
+  it('automatic: the arm window runs out, and it waits the gap after any restart', async () => {
+    let calls = 0;
+    const { r, at } = setup(() => (calls++, Promise.resolve(true)));
+    at(50_000);
+    r.arm();
+    at(66_000); // 16 s later: the window (15 s) has passed
+    expect(r.check(true)).toBeNull();
+    at(70_000);
+    await r.now(); // a button press
+    r.arm();
+    at(80_000);
+    expect(r.check(true)).toBeNull(); // 10 s after the press: too soon
+    at(85_000);
+    expect(r.check(true)).toBeNull(); // still inside the gap (15 s)
+    at(90_500);
+    expect(r.check(true)).toBeNull(); // the window (armed at 70 s) ended at 85 s
+    r.arm();
+    at(91_000);
+    await r.check(true);
+    expect(calls).toBe(2);
+  });
+});

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { EQ_FREQS, EQ_MAX_DB, HIGHCUT, LOWCUT, PRESETS, fmtHz, isNeutral, sound, useSound, type Sound } from '@/player/sound';
-import { CTL, bandKey, dbText, rmsDb, setBand, setPos, shortHz, sliderAria, sliderKey, useDrag, useSpectrumLoop, xOfHz, type Ctl, type CtlKey } from './shared';
+import { CTL, TOUCH_PAN_Y, bandKey, dbText, rmsDb, setBand, setPos, shortHz, sliderAria, sliderKey, useDrag, useSpectrumLoop, xOfHz, type Ctl, type CtlKey } from './shared';
 import { drawVu } from './SoundConsole';
 import { AUR_N, Comet, Curtain, OC, ORBITS, PitchMoon, SKY_SPAN, XS, drawSky, O0, O1, oAng, oArc, oPt, ringR, yOfDb } from './SoundSky';
 import './sound-designs.css';
@@ -454,6 +454,7 @@ function EffectRow({ c, n, s, hot, setHot }: { c: Ctl; n: number; s: Sound; hot:
       setDragging(false);
       setHot(null);
     },
+    { touch: 'x' },
   );
   const p = c.pos(s);
   const [lo, hi] = p < c.home ? [p, c.home] : [c.home, p];
@@ -462,7 +463,7 @@ function EffectRow({ c, n, s, hot, setHot }: { c: Ctl; n: number; s: Sound; hot:
       className="xb-row"
       data-hot={hot || undefined}
       data-drag={dragging || undefined}
-      style={{ ['--lo' as string]: lo, ['--hi' as string]: hi }}
+      style={{ ['--lo' as string]: lo, ['--hi' as string]: hi, ...TOUCH_PAN_Y }}
       onPointerEnter={() => setHot(c.key)}
       onPointerLeave={() => !dragging && setHot(null)}
       onDoubleClick={() => sound.set(c.reset)}
@@ -504,12 +505,13 @@ function Track({ c, s, hot, setHot, reset }: { c: Ctl; s: Sound; hot: CtlKey | n
       setDragging(false);
       setHot(null);
     },
+    { touch: 'x' },
   );
   const p = c.pos(s);
   const [lo, hi] = p < c.home ? [p, c.home] : [c.home, p];
   const isHot = hot === c.key;
   return (
-    <div className="xb-track" data-hot={isHot || undefined} data-drag={dragging || undefined} onPointerEnter={() => setHot(c.key)} onPointerLeave={() => !dragging && setHot(null)} onDoubleClick={() => sound.set(c.reset)} {...drag}>
+    <div className="xb-track" style={TOUCH_PAN_Y} data-hot={isHot || undefined} data-drag={dragging || undefined} onPointerEnter={() => setHot(c.key)} onPointerLeave={() => !dragging && setHot(null)} onDoubleClick={() => sound.set(c.reset)} {...drag}>
       <span className="xb-track-l">
         <b>{c.label}</b>
         <small>{c.hint}</small>

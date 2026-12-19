@@ -1,6 +1,6 @@
 import { useRef, type KeyboardEvent, type RefObject } from 'react';
 import { EQ_FREQS, EQ_MAX_DB, HIGHCUT, LOWCUT, PITCH_MAX, PRESETS, fmtHz, isNeutral, sound, toFreq, fromFreq, useSound, type Sound } from '@/player/sound';
-import { CTL, bandKey, dbText, fitCanvas, levelAt, setBand, setPos, shortHz, sliderAria, sliderKey, speedHint, useDrag, useSpectrumLoop, xOfHz, hzOfX, type Ctl, type Frame } from './shared';
+import { CTL, TOUCH_PAN_Y, bandKey, dbText, fitCanvas, levelAt, setBand, setPos, shortHz, sliderAria, sliderKey, speedHint, useDrag, useSpectrumLoop, xOfHz, hzOfX, type Ctl, type Frame } from './shared';
 import './sound-designs.css';
 
 /**
@@ -172,6 +172,8 @@ export function Curtain({ side, s, x }: { side: 'low' | 'high'; s: Sound; x: num
       const hz = hzOfX(fx);
       sound.set({ [c.key]: toFreq(fromFreq(Math.min(range.max, Math.max(range.min, hz)), range.min, range.max), range.min, range.max) });
     },
+    undefined,
+    { touch: 'x' },
   );
   const off = side === 'low' ? s.lowcut <= LOWCUT.min : s.highcut >= HIGHCUT.max;
   return (
@@ -180,7 +182,7 @@ export function Curtain({ side, s, x }: { side: 'low' | 'high'; s: Sound; x: num
       <div
         {...sliderAria(c, s, side === 'low' ? 'Low cut (left curtain)' : 'High cut (right curtain)')}
         className={`xs-grip is-${side} ${off ? 'is-off' : ''}`}
-        style={{ left: `${x * 100}%` }}
+        style={{ left: `${x * 100}%`, ...TOUCH_PAN_Y }}
         onKeyDown={(e) => sliderKey(e, c, sound.get())}
         onDoubleClick={() => sound.set(c.reset)}
         {...drag}
@@ -292,11 +294,13 @@ export function PitchMoon({ s }: { s: Sound }) {
   const drag = useDrag(
     (e) => (e.currentTarget as HTMLElement).getBoundingClientRect(),
     (e, from) => setPos(c, 1 - (((e.clientY - from.data.top) / from.data.height) * 100 - M_TOP) / M_SPAN),
+    undefined,
+    { touch: 'y', handle: '[role="slider"]' },
   );
   const ticks = [12, 7, 0, -7, -12];
   return (
     <div className="xs-unit">
-      <div className="xs-moonbox" {...drag} onDoubleClick={() => sound.set(c.reset)}>
+      <div className="xs-moonbox" style={TOUCH_PAN_Y} {...drag} onDoubleClick={() => sound.set(c.reset)}>
         <span className="xs-moon-horizon" style={{ top: `${yOf(0)}%` }} aria-hidden />
         <span className="xs-moon-sea" style={{ top: `${yOf(0)}%` }} aria-hidden />
         {ticks.map((t) => (
@@ -319,11 +323,13 @@ export function Comet({ s, keepToggle = true }: { s: Sound; keepToggle?: boolean
   const drag = useDrag(
     (e) => (e.currentTarget as HTMLElement).getBoundingClientRect(),
     (e, from) => setPos(c, (e.clientX - from.data.left - 14) / (from.data.width - 28)),
+    undefined,
+    { touch: 'x' },
   );
   const key = (e: KeyboardEvent) => sliderKey(e, c, sound.get());
   return (
     <div className="xs-unit">
-      <div className="xs-comet-track" {...drag} onDoubleClick={() => sound.set(c.reset)}>
+      <div className="xs-comet-track" style={TOUCH_PAN_Y} {...drag} onDoubleClick={() => sound.set(c.reset)}>
         <span className="xs-comet-mid" aria-hidden />
         <div {...sliderAria(c, s, 'Speed (the comet)')} className="xs-comet" style={{ left: `calc(14px + ${p} * (100% - 28px))`, ['--tail' as string]: `${20 + s.speed * 50}px` }} onKeyDown={key} />
         <span className="xs-comet-end is-l" aria-hidden>
