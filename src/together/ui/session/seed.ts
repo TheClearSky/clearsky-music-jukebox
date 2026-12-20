@@ -2,7 +2,7 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { Track } from '@/library/model';
 import { trackId } from '@/library/search';
 import { libraryStore, useLibrary } from '@/library/store';
-import { playerStore, useOwnQueue } from '@/player/player';
+import { player, useOwnQueue } from '@/player/player';
 import type { QueueState } from '@/player/queue';
 import { runShare } from '../../library/shareFlow';
 import { togetherLog } from '../../debugLog';
@@ -18,6 +18,7 @@ export const SEED_MAX = 100;
 let seed: { done: number; total: number } | null = null;
 const listeners = new Set<() => void>();
 const put = (s: typeof seed) => ((seed = s), listeners.forEach((l) => l()));
+export const putSeed = put;
 export const useMixSeed = () => useSyncExternalStore((l) => (listeners.add(l), () => void listeners.delete(l)), () => seed);
 
 /** The songs of the list this device plays, from the playing one on (then round to its start), each once. */
@@ -50,8 +51,8 @@ export function MixSeed() {
     let off = false;
     let busy = false;
     const go = async () => {
-      if (busy || off || playerStore.get().sessionMode) return;
-      const songs = playlistOf(playerStore.get().queue, byIdNow());
+      if (busy || off || lib.line()) return; // (something plays for everyone already: that is the mix)
+      const songs = playlistOf(player.ownQueue(), byIdNow());
       if (songs.length < 2) return;
       const m = await import('./ShareDialog');
       if (busy || off || !m.canAddQuietly(songs)) return;

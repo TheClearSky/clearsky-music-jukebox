@@ -72,8 +72,11 @@ export type SessionProvider = {
 export type SessionPlayer = {
   /** Set the listener's own queue aside (T6) and play these session songs from `index`. */
   playSession(tracks: readonly SessionTrack[], index: number): Promise<void>;
-  /** Put the listener's own queue back (paused at its position); the own sound comes back. */
-  leaveSession(): Promise<void>;
+  /** This device goes to Remote: its own queue, song and position are set aside as they are, also with no session song yet. */
+  enterSession(): Promise<void>;
+  /** Put the listener's own queue back at its position; the own sound comes back. `resume`: it plays again if it played
+   *  when it was set aside. */
+  leaveSession(resume?: boolean): Promise<void>;
   /** A newer snapshot of the owner's sound for the playing session song (applied only if `sid` still plays). */
   setOwnerSound(o: OwnerSound): void;
   /** A session song turned out unplayable on this device while loaded (e.g. the whole-file hash differs). */
@@ -87,16 +90,10 @@ export type SessionPlayer = {
   inSession(): boolean;
   /** This device's own song, waiting while the session's song sits in the player (null: none, or no session song). */
   asideTrack(): { track: Track; position: number } | null;
-  /** This device has a list of its own on now (playing or paused, not over), and no session song in front of it. */
-  ownBusy(): boolean;
   /** Its own song only sits there from before this session (restored, or paused earlier): nobody in it heard it. */
   ownQuiet(): boolean;
-  /** Its own list, also while the session's song plays: the ids in it, its shuffle and repeat, and changing those. */
+  /** Its own list, also while the session's song plays: the ids in it. */
   ownIds(): ReadonlySet<string>;
-  ownModes(): { shuffle: boolean; repeat: 'off' | 'all' | 'one' };
-  setOwnModes(m: { shuffle?: boolean; repeat?: 'off' | 'all' | 'one' }): void;
-  /** The session songs that waited behind the own list are over: it goes on with its next song. */
-  resumeOwn(): Promise<void>;
   /* ── M13 WP-E: the sync engine drives the element through these (only it, only for session songs) ── */
   /** Enter session mode if needed and load this song PAUSED at `startSec` (the owner's sound applied). False when it
    *  cannot play here (or a newer load took over). */
@@ -149,15 +146,15 @@ export function setSessionGovernor(g: SessionGovernor | null) {
 }
 
 /**
- * Session songs that wait behind this device's OWN list (the host's). The player asks when it would go on: 'song' = the
- * next own song would start, 'end' = the own list is over (or starts its next round). `has` says whether any wait for
- * that moment; `start` plays them. `more` = own songs are left: the own list goes on after them (`resumeOwn`).
+ * Local and Remote are separate (2026-12-21): while this device is on Remote, playing a list of its own songs is a
+ * question for the session (replace the mix, or go to Local?), not something the player does by itself. Null = no session.
  */
-export type AfterOwn = { has(at: 'song' | 'end'): boolean; start(at: 'song' | 'end', more: boolean): void };
-let afterOwn: AfterOwn | null = null;
-export const getAfterOwn = () => afterOwn;
-export function setAfterOwn(a: AfterOwn | null) {
-  afterOwn = a;
+export type OwnStart = { ids: readonly string[]; index: number; /** null: a tap on a song of a list. */ shuffle: boolean | null; label?: string; /** Do it on this device after all (it is on Local then). */ here: () => Promise<unknown> };
+export type OnRemote = { start(x: OwnStart): void; /** Play next / Add to queue: they go to the remote queue. */ queue(ids: readonly string[], next: boolean): void };
+let onRemote: OnRemote | null = null;
+export const getOnRemote = () => onRemote;
+export function setOnRemote(f: OnRemote | null) {
+  onRemote = f;
 }
 
 export const SESSION_FOLDER = '\u0001session';

@@ -48,6 +48,7 @@ function Bar({ look, onOpen, onQueue, queueOpen, onSound, soundOpen, addon: addo
   const shaped = fxOn.on && !isNeutral(fxOn);
   const own = useTrack();
   const deck = useDeck();
+  const sides = useDecks();
   const pal = useNowPalette();
   const vars = useMemo(() => {
     const v = paletteVars(pal) as Record<string, string>;
@@ -56,7 +57,21 @@ function Bar({ look, onOpen, onQueue, queueOpen, onSound, soundOpen, addon: addo
   const t = deck ?? own;
   // (the extra pieces, sections and the like, belong to the own player's song)
   const addon = deck ? (addonIn && { className: addonIn.className, aside: addonIn.aside }) : addonIn;
-  if (!t) return null;
+  if (!t) {
+    // Listening together with nothing on this side: the bar stays, so the queue and its Local / Remote switch are there.
+    if (!sides.connected) return null;
+    return (
+      <div className={`pb pb-${look} px-bar ${addon?.className ?? ''}`} role="region" aria-label="Player" style={vars}>
+        <div className="pb-row pb-idle">
+          <span className="min-w-0" style={{ flex: '1 1 auto' }}>
+            <span className="pb-title">{sides.side === 'remote' ? 'Nothing plays in the remote mix' : 'Nothing plays on Local'}</span>
+            <span className="pb-artist">{sides.side === 'remote' ? 'Play a song: everyone hears it' : 'Only you hear what you play here'}</span>
+          </span>
+          <QueueFan onClick={onQueue} open={queueOpen} />
+        </div>
+      </div>
+    );
+  }
   const now = (
     <button type="button" onClick={onOpen} className="pb-now" aria-label="Open now playing">
       <NpCoverSrc>

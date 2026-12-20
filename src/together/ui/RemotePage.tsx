@@ -391,7 +391,6 @@ export default function RemotePage({ onClose }: { onClose: () => void }) {
               {total === 1 ? '1 song' : `${total} songs`} · {r.host || 'the host'}’s queue{r.label ? ` · playing from ${r.label}` : ''}
               {r.demo ? ' · sample (no session)' : ''}
             </p>
-            {sessionLib.get()?.comesBack() && <p className="snd-basis">A session song plays now. {r.host || 'The host'}’s playlist goes on after it.</p>}
             <PowersLine r={r} />
             <LibraryStrip />
             {g.has('clear') && total > 1 && (

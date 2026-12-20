@@ -2,7 +2,9 @@ import type { PeerRoom } from '@theclearsky/easy-peer-room';
 import { folderPermission } from '@theclearsky/easy-folder-management-ui';
 import type { Track } from '@/library/model';
 import { searchTracks, trackId } from '@/library/search';
-import { coverUrl, library, libraryStore, sessionFiles } from '@/library/store';
+import { coverUrl, library, libraryDb, libraryStore, sessionFiles } from '@/library/store';
+import { rateTarget } from '@/player/rate';
+import { prefs } from '@/prefs/prefs';
 import { setSessionCovers } from '@/library/sessionCovers';
 import { sound, type Sound } from '@/player/sound';
 import { getSessionPlayer, type UnplayableWhy } from '@/player/sessionTrack';
@@ -17,9 +19,10 @@ import { sessionNotes } from '../sessionNotes';
 import { DROP_GRACE_MS, HOST_AWAY_END_MS, Presence, sameFile } from './lifecycle';
 import { KeepError, originalFile, type KeptFile } from './keep';
 import { createPersist, wipePersisted, type FileRef, type SavedHost, type SavedMine } from './persist';
-import { canSearch, DEFAULT_SHARE_RULE, effectivePowers, hasP10, hasP11, SHARE_CAPS_Q2, shareDecision, soundEditDecision, type LibPower, type ShareRule } from '../powers';
+import { allows, canSearch, DEFAULT_SHARE_RULE, effectivePowers, hasP10, hasP11, SHARE_CAPS_Q2, shareDecision, soundEditDecision, type LibPower, type ShareRule } from '../powers';
 import { coverThumb } from '../coverThumb';
 import { COVER_MAX, COVER_PX, createCovers } from './covers';
+import { createSongInfo } from './songInfo';
 import { attachRemotePlay, type RemotePlay } from './remotePlay';
 import { attachSessionSync, rowWithSource, type SessionSync, type SourceState, type SyncLife } from './sync';
 import type { QueueMsg } from './timeline';
@@ -89,10 +92,22 @@ export type SessionLibrary = {
   /** Shuffle and repeat of what everyone hears; null: not known (an older host). Changing them needs P2. */
   modes(): Modes | null;
   setModes(m: Partial<Modes>): void;
-  /** What playing these songs now would take away ('own' = the host's own list, 'session' = the session queue). */
-  replaces(sids: readonly string[]): 'own' | 'session' | null;
-  /** The host's own list goes on after the session song playing now. */
-  comesBack(): boolean;
+  /** Would playing these songs now take the rest of the remote queue away? */
+  replaces(sids: readonly string[]): boolean;
+  /** Local (this device's own queue) or Remote (the mix): this device only. `resume`: back on Local, its song goes on if
+   *  it played before (the default). */
+  mode(): 'local' | 'remote';
+  setMode(m: 'local' | 'remote', resume?: boolean): Promise<void>;
+  /** What everyone hears now (also when this device is on Local). */
+  line(): ReturnType<SessionSync['line']>;
+  /** Play / pause / seek / next / previous for everyone (a guest asks). */
+  request(op: 'play' | 'pause' | 'toggle' | 'seek' | 'next' | 'prev', sec?: number): void;
+  /** More songs of the list that plays. */
+  append(sids: readonly string[]): void;
+  /** The mix becomes these songs: the others go, whoever shared them. */
+  only(keep: readonly string[]): void;
+  /** Host: members whose device plays the mix itself (the others need the audio stream). */
+  synced(): ReadonlySet<string>;
   /** Take songs back ('all' = every song this device shared). Resolves with how many went. */
   unshare(sids: readonly string[] | 'all'): Promise<number>;
   /** The session library as this device holds it (host: the whole index; member: the loaded part, kept current). */
@@ -163,6 +178,8 @@ export type LibraryOptions = {
   resume?: string | null;
   /** Guest: the host has been unreachable for too long (lifecycle.ts HOST_AWAY_END_MS). */
   onHostGone?: () => void;
+  /** This device was on Local before the reload. */
+  local?: boolean;
   now?: () => number;
 };
 
@@ -361,6 +378,8 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
   }
   function onDown(m: LibDown) {
     switch (m.t) {
+      case 'out':
+        return void (!isHost && dropMine(m.sids));
       case 'sndn':
         return heardSound(m.member, m.ver);
       case 'head': {
@@ -504,6 +523,34 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     },
     direct: (m) => room.isDirect(m),
   });
+  // ── sections and lyrics of the song that plays, from a device that has it (songInfo.ts) ──
+  const ownSong = (key: string) => libraryStore.get().tracks.find((t) => t.trackKey === key && !t.unplayable);
+  const info = createSongInfo({
+    ownersOf: (sid) => {
+      const online = room.getSnapshot().online;
+      const srcs = rowsNow().find((r) => r.src.some((s) => s.sid === sid))?.src ?? [];
+      return [...srcs].sort((a, b) => Number(b.sid === sid) - Number(a.sid === sid)).filter((s) => s.owner !== me() && online.has(s.owner)).map((s) => s.owner);
+    },
+    // (another owner's `sid` of a song this device shares too: the same song)
+    mine: (sid) => {
+      const key = mine.get(sid)?.key ?? rowsNow().find((r) => r.src.some((s) => s.sid === sid) && r.src.some((s) => mine.has(s.sid)))?.key;
+      return key ? ownSong(key) : undefined;
+    },
+    isMember,
+    send: (m, to) => sendVia(snd, m, to),
+    analysis: async (t) => (await import('@/analysis/cache')).getAnalysis(await libraryDb(), t.trackKey),
+    whenAnalysed(t, cb) {
+      let off = () => {};
+      let gone = false;
+      void import('@/analysis/analysisService').then(({ analysisQueue }) => {
+        if (gone) return;
+        off = analysisQueue().onResult((r) => r.trackKey === t.trackKey && (off(), cb(r)));
+        if (prefs.get().seekSections) analysisQueue().enqueue([t.trackKey], { front: true });
+      });
+      return () => ((gone = true), off());
+    },
+    lyrics: async (t) => (await import('../ownLyrics')).ownLyrics(t),
+  });
   /** A song in the playlist this device plays (a guest sees those rows). */
   function inOwnQueue(key: string): boolean {
     const ids = getSessionPlayer()?.ownIds();
@@ -530,6 +577,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
   offs.push(
     snd.on((m: LibSnd, from) => {
       if (m.t === 'cg' || m.t === 'cv') return covers.heard(m, from.memberId);
+      if (m.t === 'ig' || m.t === 'iv') return void info.heard(m, from.memberId);
       if (m.t === 'get') {
         if ((m.ref !== sndRef && m.ref !== SND_NOW) || !room.getSnapshot().room?.members[from.memberId]) return;
         sendVia(snd, { t: 'set', v: 1, ref: m.ref, ver: sndVer, sound: sound.get() }, from.memberId);
@@ -577,6 +625,13 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     const h = hostId();
     return !ended && s.status.kind === 'in-room' && !!h && (isHost || s.online.has(h));
   };
+  /** Songs of this device that are not in the mix any more (taken back, or the mix was replaced). */
+  function dropMine(sids: readonly string[]) {
+    for (const sid of sids) (bytes?.withdraw(sid), mine.delete(sid));
+    saveMine();
+    showKeep();
+    notify();
+  }
   /** A shared song that is no longer what was shared: out of the list, and the host is told why. */
   function takeOut(m: Mine, state: 'gone' | 'changed') {
     const sid = m.row.sid;
@@ -820,6 +875,21 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         log('library: shared', { took: res.took.length, refused: refused.length, entries: index.total, sources: index.sources });
         flush();
         return toMember({ t: 'ack', v: 1, id: m.id, ok: res.took.length > 0 || refused.every((r) => r.why === 'dup'), took: res.took, refused }, who);
+      }
+      case 'only': {
+        const r = hostRules.get();
+        if (!self && !allows(effectivePowers(r.rule, r.exceptions[who]), 'clear')) return; // (its own songs joined the mix; the others stay)
+        const keep = new Set(m.keep);
+        const out = new Map<string, string[]>();
+        for (const row of index.rows()) if (!row.src.some((s) => keep.has(s.sid))) for (const s of row.src) out.set(s.owner, [...(out.get(s.owner) ?? []), s.sid]);
+        for (const [owner, sids] of out) {
+          index.unshare(owner, sids);
+          if (owner === me()) dropMine(sids);
+          else for (let i = 0; i < sids.length; i += UNSHARE_MAX) sendVia(down, { t: 'out', v: 1, sids: sids.slice(i, i + UNSHARE_MAX) }, owner);
+        }
+        log('library: the mix was replaced', { kept: keep.size, entries: index.total });
+        flush();
+        return;
       }
       case 'unshare': {
         const gone = index.unshare(who, m.all ? 'all' : m.sids);
@@ -1094,10 +1164,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         if (a?.t === 'ack') gone += a.gone ?? 0;
         if (sids === 'all') break;
       }
-      for (const sid of list) (bytes?.withdraw(sid), mine.delete(sid));
-      saveMine();
-      showKeep();
-      notify();
+      dropMine(list);
       return gone;
     },
     list: () => (index ? { rev: index.rev, total: index.total, rows: index.rows() } : cache),
@@ -1168,10 +1235,18 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     queue: () => sync?.queue() ?? null,
     editQueue: (op, sid) => sync?.editQueue(op, sid) ?? false,
     nowNext: () => sync?.nowNext() ?? { now: play.current(), next: null },
-    replaces: (sids) => sync?.replaces(sids) ?? null,
+    replaces: (sids) => sync?.replaces(sids) ?? false,
+    mode: () => sync?.mode() ?? 'remote',
+    setMode: async (m, resume) => sync?.setMode(m, resume),
+    line: () => sync?.line() ?? null,
+    request: (op, sec) => sync?.request(op, sec),
+    append: (sids) => sync?.append(sids),
+    synced: () => sync?.synced() ?? new Set(),
+    only(keep) {
+      if (keep.length) toHost({ t: 'only', v: 1, keep: keep.slice(0, 400) });
+    },
     modes: () => sync?.modes() ?? null,
     setModes: (m) => sync?.setModes(m),
-    comesBack: () => sync?.comesBack() ?? false,
     mySound: () => ({ ref: sndRef, ver: sndVer }),
     soundVer: (m) => (m === me() ? sndVer : memberVer.get(m)),
     async soundOf(owner, ref) {
@@ -1357,8 +1432,22 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     waitFor: (sid, hash) => (mine.has(sid) ? mine.get(sid)!.state !== 'ready' : !ownCopy(sid, hash) && !!ownCopy(sid, hash, (m) => m.state === 'pending')),
     retry: (sid) => play.retry(sid),
   };
-  const sync: SessionSync | null = knobs.sync === false ? null : attachSessionSync({ room, isHost, rows: () => api.list().rows, me, nameOf, knobs, log, life });
-  if (sync) offs.push(sync.onQueue(notify));
+  /** How fast a song goes by its adder's effects: the timeline needs it also while this device is on Local. */
+  const speedOf = (row: LibRow): number | null => {
+    const by = row.src[0]?.by ?? row.src[0]?.owner;
+    if (!by) return null;
+    const s = (by === me() ? sound.get() : sndCache.get(`${by}|${SND_NOW}`)?.sound) as Sound | undefined;
+    if (by !== me() && (!s || sndStale.has(by))) void api.soundOf(by, SND_NOW);
+    return s ? rateTarget({ on: s.on !== false, speed: Number(s.speed) || 1, keepPitch: s.keepPitch }).rate : null;
+  };
+  const sync: SessionSync | null = knobs.sync === false ? null : attachSessionSync({ room, isHost, rows: () => api.list().rows, me, nameOf, knobs, log, life, local: opts.local, speedOf });
+  if (sync) {
+    const look = () => {
+      const row = sync.mode() === 'remote' ? sync.line()?.row : undefined;
+      info.need(row && !ownSong(row.key) ? { sid: row.src[0].sid, key: row.key } : null);
+    };
+    offs.push(sync.onQueue(() => (look(), notify())), () => info.end());
+  }
   const play: RemotePlay = attachRemotePlay({ lib: api, bytes, me, nameOf, log, sync });
   const w = window as unknown as Record<string, unknown>;
   w.__jukeboxLibrary = api;

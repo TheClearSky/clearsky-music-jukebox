@@ -13,6 +13,8 @@
 @container (max-width: 767px) {
   /* the bar: the board's row replaces the usual one (seek ribbon, sections ribbon and top strips stay) */
   .ph .pb > .pb-row { display: none; }
+  /* (nothing plays on this side in a session: the phone has no row of its own then, so the idle line stays) */
+  .ph .pb > .pb-row.pb-idle { display: flex; }
   .ph .pb-phone { display: block; position: relative; z-index: 2; }
   .ph-app .ph-fwrap { display: inline-block; }
 

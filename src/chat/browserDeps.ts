@@ -80,11 +80,13 @@ export const browserDeps: ChatDeps = {
   async playOne(id) {
     // The queue holds a song once (D6 C): asking for the song that is playing starts it again instead of skipping it.
     if (playerStore.get().queue.current === id && !playerStore.get().queue.ended) return player.seek(0);
+    if (playerStore.get().sessionMode) return void (await player.playAll([id], false, 'chat')); // (on Remote: the session asks)
     player.addUpNext([id], true);
     await player.next();
   },
   queue: (ids, next) => void player.addUpNext(ids, next),
   async replaceUpcoming(ids, o) {
+    if (playerStore.get().sessionMode) return void player.addUpNext(ids, false); // (on Remote: they join the remote queue)
     if (!player.replaceUpcoming(ids, o)) await player.playAll(ids, false, 'chat', o);
   },
   seek: (sec) => player.seek(sec),

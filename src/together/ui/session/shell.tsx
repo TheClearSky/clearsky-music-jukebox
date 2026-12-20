@@ -2,6 +2,7 @@ import { lazy, Suspense, useSyncExternalStore } from 'react';
 import { playlistsView } from '@/collections/playlistsView';
 import { sessionLib } from '../../sessionLib';
 import { remote } from '../../remote';
+import { decks, useDecks } from '@/proto/deck';
 import './mix.css';
 
 /**
@@ -40,13 +41,22 @@ export function useMixSwitch() {
   const r = useSyncExternalStore(remote.subscribe, () => remote.get().active && !remote.get().demo);
   return lib || r;
 }
+/** `on`: the remote mix's page is open. With the session library the switch changes this device over (proto/deck.tsx);
+ *  Remote opens the mix too, and Local goes back to the own tab. */
 export function MixSwitch({ on, onLocal }: { on: boolean; onLocal: () => void }) {
+  const d = useDecks();
+  const far = d.choose ? d.side === 'remote' : on;
+  const go = (side: 'local' | 'remote') => {
+    if (d.choose) decks.setSide(side);
+    if (side === 'remote') openRemote();
+    else if (on) onLocal();
+  };
   return (
-    <div className="mx-sw" role="group" aria-label="Show your songs or the remote mix">
-      <button type="button" aria-pressed={!on} onClick={() => on && onLocal()}>
+    <div className="mx-sw" role="group" aria-label="Listen to your own songs or the remote mix">
+      <button type="button" aria-pressed={!far} onClick={() => go('local')}>
         Local
       </button>
-      <button type="button" aria-pressed={on} onClick={() => !on && openRemote()}>
+      <button type="button" aria-pressed={far} onClick={() => go('remote')}>
         Remote
       </button>
     </div>

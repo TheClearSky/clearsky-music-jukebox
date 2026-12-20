@@ -4,10 +4,10 @@ import { PENDING_KEY, SAVE_KEY } from './keys';
 import type { Channel, PeerRoom, StreamSend, StreamStats } from '@theclearsky/easy-peer-room';
 import { getAnalysis } from '@/analysis/cache';
 import type { Track } from '@/library/model';
-import { getRecords, toCandidate } from '@/lyrics/cache';
-import { candidateFromText, chooseLyrics, type ResolvedLyrics } from '@/lyrics/sources';
-import { readAudioFile, readEmbedded, readSidecar } from '@/lyrics/files';
-import { resolveLyrics } from '@/lyrics/resolve';
+import type { ResolvedLyrics } from '@/lyrics/sources';
+import { sharedInfo } from '@/lib/sharedInfo';
+import { sessionCover } from '@/library/sessionCovers';
+import { ownLyrics } from './ownLyrics';
 import { lyricsStore } from '@/lyrics/store';
 import { analysisQueue } from '@/analysis/analysisService';
 import { libraryDb, libraryStore } from '@/library/store';
@@ -44,7 +44,7 @@ import { heldPress } from './heldPress';
 import { guestNotices, remote, remoteName, setRemoteApi } from './remote';
 import { playlistsView } from '@/collections/playlistsView';
 import { searchTracks } from '@/library/search';
-import { queueRows } from '@/player/queue';
+import { emptyQueue, queueRows } from '@/player/queue';
 
 /**
  * M10 Listen together: the session engine (one per page, shared by every Together surface; picker boards swap the UI,
@@ -192,6 +192,9 @@ export const useTogether = () => useSyncExternalStore(together.subscribe, togeth
 /* ---------------- the live session ---------------- */
 
 type Live = {
+  /** The session library runs: what everyone hears is the remote mix (heardNow), not this device's player. */
+  mix?: boolean;
+  firstSeen?: Map<string, number>;
   room: PeerRoom;
   role: 'host' | 'guest';
   ch: {
@@ -427,6 +430,7 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
   l.timers.push(setInterval(() => refresh(), 1000));
   // M13 session library (switched off in Settings: nothing here runs, no byte channel, no cache, no service worker).
   if (sessionLibraryOn()) {
+    l.mix = (readKnobs() as Record<string, unknown>).sync !== false;
     void import('./bytes/swBridge').then((m) => m.registerSessionSw());
     const onHostGone = () => void hostGone(l);
     l.bytes = import('./bytes/attach').then(
@@ -435,13 +439,18 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
     );
     l.library = l.bytes.then((b) =>
       import('./library/attach').then(
-        (m) => m.attachSessionLibrary(room, role, b, slog, { resume, onHostGone }), // endSession's `then` ends it even if it attaches late
+        (m) => m.attachSessionLibrary(room, role, b, slog, { resume, onHostGone, local: !!resume && place.get().side === 'local' }), // endSession's `then` ends it even if it attaches late
         (e) => (slog('library: attach failed', { error: e instanceof Error ? e.message : String(e) }), null),
       ),
     );
     // WP-H: the screens see the library from here on (the session page, the song menus, the Sound card).
     const gone = () => live !== l;
-    void Promise.all([l.library, import('./ui/session/menu')]).then(([x, m]) => x && !gone() && sessionLib.set(x, m.sessionUi));
+    void Promise.all([l.library, import('./ui/session/menu'), import('./ui/session/onRemote')]).then(([x, m]) => {
+      if (gone()) return;
+      if (x) return sessionLib.set(x, m.sessionUi);
+      l.mix = false; // its code did not load: the old way, this device's player as a stream
+      refresh();
+    });
   }
   return l;
 }
@@ -568,6 +577,24 @@ const rateNow = () => {
   return s.on ? s.speed : 1;
 };
 
+/**
+ * What everyone hears. 2026-12-21: "everything must flow through the remote mix playlist": with the session library that
+ * is the mix's timeline, whatever this device's own player does (it may be on Local). Without it (switched off, or its
+ * code did not load) it is this device's player, streamed, as before.
+ */
+type Heard = { key: string; title: string; artist: string; album: string | null; dur: number; playing: boolean; pos: number; rate: number; coverId: string | null; /** This library's copy. */ track: Track | null };
+function heardNow(l: Live): Heard | null {
+  if (!l.mix) {
+    const p = playerStore.get();
+    const t = p.track;
+    return t && { key: t.trackKey, title: t.title, artist: t.artist, album: t.album, dur: p.duration || t.durationMs / 1000, playing: p.playing, pos: Math.max(0, player.snapshot().position), rate: rateNow(), coverId: t.coverId, track: t };
+  }
+  const x = sessionLib.get()?.line();
+  if (!x) return null;
+  const own = maps().byKey.get(x.row.key) ?? null;
+  return { key: x.row.key, title: x.row.title, artist: x.row.artist, album: x.row.album ?? null, dur: x.row.ms / 1000, playing: x.playing, pos: x.position, rate: x.rate, coverId: own?.coverId ?? sessionCover(x.row.src[0].sid), track: own };
+}
+
 function attachHost(l: Live) {
   setOthersListen(true);
   setSessionSince(state.resumed ? 0 : Date.now());
@@ -580,7 +607,7 @@ function attachHost(l: Live) {
       const snap = l.room.getSnapshot();
       const members = snap.room ? Object.keys(snap.room.members) : [];
       // M12 WP5: this guest's powers (P1 play / pause / seek, P2 skip / previous) decide, not the old one switch.
-      const d = controlDecision(msg, { allowControl: false, powers: guestPowers(from.memberId), from: from.memberId, host: snap.me.memberId, members, hasTrack: playerStore.get().track !== null });
+      const d = controlDecision(msg, { allowControl: false, powers: guestPowers(from.memberId), from: from.memberId, host: snap.me.memberId, members, hasTrack: heardNow(l) !== null });
       l.ch.ack.send(d.ok ? { id: msg.id, ok: true } : { id: msg.id, ok: false, reason: d.reason, ...(d.need ? { need: d.need } : {}) }, from.memberId);
       if (d.ok) applyControl(msg);
     }),
@@ -606,16 +633,22 @@ function attachHost(l: Live) {
   // Send-side loudness for the delay measurement (every 20-25 ms, sent every 2 s while someone listens).
   l.timers.push(setInterval(() => sampleHost(l), 25));
   l.timers.push(setInterval(() => sendEnvelope(l), 2000));
+  if (l.mix) set({ sending: true }); // (every device plays the mix itself)
+  l.offs.push(sessionLib.subscribe(() => l.mix && onHostPlayer(l)));
   tapAudio(l);
   onHostPlayer(l);
 }
 
 function applyControl(m: ControlMessage) {
   const p = playerStore.get();
+  if (live?.mix) {
+    const lib = sessionLib.get();
+    if (m.action === 'shuffle') return lib?.setModes({ shuffle: m.on });
+    if (m.action === 'repeat') return lib?.setModes({ repeat: m.mode });
+    return lib?.request(m.action, m.sec);
+  }
   if (m.action === 'shuffle' || m.action === 'repeat') {
     const to = m.action === 'shuffle' ? { shuffle: m.on } : { repeat: m.mode };
-    const lib = p.sessionMode ? sessionLib.get() : null;
-    if (lib) return lib.setModes(to);
     if (to.shuffle !== undefined) player.shuffle(to.shuffle);
     if (to.repeat) player.repeat(to.repeat);
     return;
@@ -672,9 +705,20 @@ function startSending(l: Live) {
   if (l.lastSent) sendNow(l); // the guests learn at once that the music is coming (`sending`)
 }
 
-function updateStreamTargets(l: Live, guests: string[]) {
+/** With the mix, only a guest whose device does not play it itself (an old tab, switched off there) gets the sound as a
+ *  stream, and only while this device is on Remote: the host's own music is never sent. */
+function streamTo(l: Live, guests: string[]): string[] {
+  if (!l.mix) return guests;
+  const at = (l.firstSeen ??= new Map());
+  for (const id of guests) if (!at.has(id)) at.set(id, Date.now());
+  const own = sessionLib.get()?.synced();
+  return playerStore.get().session && own ? guests.filter((id) => !own.has(id) && Date.now() - at.get(id)! > 8000) : [];
+}
+function updateStreamTargets(l: Live, all: string[]) {
   const stream = l.dest?.stream ?? l.raw;
   if (!stream) return;
+  const guests = streamTo(l, all);
+  if (!guests.length && l.sendTargets === undefined) return;
   const key = [...guests].sort().join(',');
   if (key === l.sendTargets) return;
   l.sendTargets = key;
@@ -683,59 +727,65 @@ function updateStreamTargets(l: Live, guests: string[]) {
   slog('stream offered', { guests: guests.length });
 }
 
+/** Changes when the songs to come do. */
+const queueMark = (l: Live): unknown => (l.mix ? sessionLib.get()?.queue()?.rev : playerStore.get().queue);
 function onHostPlayer(l: Live) {
   tapAudio(l);
-  const p = playerStore.get();
-  const id = p.track?.trackKey ?? null;
+  const h = heardNow(l);
+  const id = h?.key.slice(0, 200) ?? null;
+  const queue = queueMark(l);
   const last = l.lastSent;
   if (!last) return (sendNow(l), void sendLyrics(l));
   const predicted = last.playing ? last.pos + ((Date.now() - last.at) / 1000) * last.rate : last.pos;
-  const pos = player.snapshot().position;
+  const pos = h?.pos ?? 0;
   if (id !== last.id) {
     sendNow(l);
     void sendCover(l);
     void sendLyrics(l);
-  } else if (p.playing !== last.playing || p.queue !== last.queue || Math.abs(pos - predicted) > 1.2) sendNow(l);
+  } else if ((h?.playing ?? false) !== last.playing || queue !== last.queue || Math.abs(pos - predicted) > 1.2) sendNow(l);
   queueChanged(l);
 }
 
 function buildNow(l: Live): NowMessage {
   const p = playerStore.get();
-  const t = p.track;
+  const t = heardNow(l);
+  const lib = l.mix ? sessionLib.get() : null;
+  const q = lib?.queue();
   const byId = new Map(libraryStore.get().tracks.map((x) => [trackId(x), x]));
-  const upNext = player
+  const upNext = l.mix ? (q?.next ?? []).slice(0, 5).map((x) => ({ title: x.ti, artist: x.ar })) : player
     .upcoming(5)
     .map((id) => byId.get(id))
     .filter((x) => !!x)
     .map((x) => ({ title: x!.title.slice(0, 300), artist: x!.artist.slice(0, 300) }));
   const pal = nowPalette.get();
-  if (t && l.sections?.id !== t.trackKey) loadSections(l, t.trackKey);
+  if (t && l.sections?.id !== t.key) loadSections(l, t.key);
   l.seq = (l.seq ?? Date.now()) + 1;
   return {
     v: 1,
     seq: l.seq,
     track: t
       ? {
-          id: t.trackKey.slice(0, 200),
+          id: t.key.slice(0, 200),
           title: t.title.slice(0, 300),
           artist: t.artist.slice(0, 300),
           ...(t.album ? { album: t.album.slice(0, 300) } : {}),
-          durationSec: Math.min(24 * 3600, p.duration || t.durationMs / 1000),
-          tint: { accent: hex(stageSafe(pal.accent, false, 0.37)), deep: hex(stageSafe(pal.deep, false, 0.37)) },
+          durationSec: Math.min(24 * 3600, t.dur),
+          // (the colours are those of the song in this device's own player)
+          ...(l.mix && p.track?.trackKey !== t.key ? {} : { tint: { accent: hex(stageSafe(pal.accent, false, 0.37)), deep: hex(stageSafe(pal.deep, false, 0.37)) } }),
         }
       : null,
-    playing: p.playing,
-    position: Math.max(0, player.snapshot().position),
+    playing: t?.playing ?? false,
+    position: t?.pos ?? 0,
     at: Date.now(),
-    rate: rateNow(),
+    rate: t?.rate ?? 1,
     upNext,
-    sections: t && l.sections?.id === t.trackKey ? l.sections.list : [],
+    sections: t && l.sections?.id === t.key ? l.sections.list : [],
     allowControl: sessionAllowsControl(),
     host: (l.room.getSnapshot().me.name || 'Host').slice(0, 40),
-    sending: !!(l.dest ?? l.raw),
-    ...(!l.dest && !l.raw && state.resumed ? { reloaded: true } : {}),
-    modes: (p.sessionMode ? sessionLib.get()?.modes() : null) ?? { shuffle: p.queue.shuffle, repeat: p.queue.repeat },
-    ...(t && getSessionPlayer()?.ownQuiet() ? { quiet: true } : {}),
+    sending: !!l.mix || !!(l.dest ?? l.raw),
+    ...(!l.mix && !l.dest && !l.raw && state.resumed ? { reloaded: true } : {}),
+    modes: lib?.modes() ?? { shuffle: p.queue.shuffle, repeat: p.queue.repeat },
+    ...(t && !l.mix && getSessionPlayer()?.ownQuiet() ? { quiet: true } : {}),
     ...(tapNeeded ? { tap: tapNeeded } : {}),
   };
 }
@@ -753,7 +803,7 @@ function sendNow(l: Live, to?: string) {
   if (live !== l) return;
   const msg = buildNow(l);
   rememberNames(msg);
-  l.lastSent = { id: msg.track?.id ?? null, playing: msg.playing, pos: msg.position, at: msg.at, rate: msg.rate, queue: playerStore.get().queue, allow: msg.allowControl };
+  l.lastSent = { id: msg.track?.id ?? null, playing: msg.playing, pos: msg.position, at: msg.at, rate: msg.rate, queue: queueMark(l), allow: msg.allowControl };
   if (l.room.getSnapshot().status.kind === 'in-room') safeSend(() => l.ch.now.send(msg, to));
   set({ now: msg });
 }
@@ -774,7 +824,13 @@ function loadSections(l: Live, key: string) {
     off();
     take(r);
   });
-  l.offs.push(off);
+  // (a guest's song: its own device found them, library/songInfo.ts)
+  const shared = () => {
+    const a = !l.sections?.list.length && sharedInfo.get(key)?.a;
+    if (a) take(a);
+  };
+  shared();
+  l.offs.push(off, sharedInfo.subscribe(shared));
 }
 
 /** The playing cover as a small JPEG data URL (about 4-8 kB at 112 px), once per cover. */
@@ -790,42 +846,27 @@ function coverData(l: Live, coverId: string): Promise<string | null> {
 }
 
 async function sendCover(l: Live, to?: string) {
-  const t = playerStore.get().track;
+  const t = heardNow(l);
   if (!t) return;
   // (the song before this one must not lend it its picture while this one's is on its way)
-  if (l.coverOf !== t.trackKey) ((l.coverOf = t.trackKey), state.cover && set({ cover: null }));
+  if (l.coverOf !== t.key) ((l.coverOf = t.key), state.cover && set({ cover: null }));
   const url = t.coverId ? await coverData(l, t.coverId) : null;
-  if (live !== l || playerStore.get().track?.trackKey !== t.trackKey) return;
+  if (live !== l || heardNow(l)?.key !== t.key) return;
   set({ cover: url });
-  if (l.room.getSnapshot().status.kind === 'in-room') safeSend(() => l.ch.cover.send({ id: t.trackKey.slice(0, 200), url }, to));
-}
-
-/**
- * The playing song's lyrics, never looked up online by the session: the host's own lyrics view when it has resolved
- * this song (M4 store); else the M4 resolver with `online: false` (it reads the .lrc sidecar and the timed tags from
- * the local file, once per file version, and writes them to the M4 lyrics cache), then the cache's best: sidecar / tag /
- * auto-transcribed records, plus an LRCLIB record only while "Look up lyrics online" is on (as the lyrics view would).
- */
-async function hostLyrics(t: Track): Promise<ResolvedLyrics> {
-  const st = lyricsStore.get();
-  if (st.trackKey === t.trackKey && st.status === 'ready') return st.lyrics;
-  const db = await libraryDb();
-  await resolveLyrics(t, { db, online: false, readSidecar, readAudioFile, readEmbedded, lookup: () => Promise.reject(new Error('offline')) }).catch(() => null);
-  const recs = await getRecords(db, t.trackKey);
-  const embedded = toCandidate(recs.embedded) ?? candidateFromText('embedded', t.plainLyrics);
-  return chooseLyrics([toCandidate(recs.sidecar), embedded, prefs.get().lyricsOnline ? toCandidate(recs.lrclib) : null, toCandidate(recs.whisper)]);
+  if (l.room.getSnapshot().status.kind === 'in-room') safeSend(() => l.ch.cover.send({ id: t.key.slice(0, 200), url }, to));
 }
 
 /** Send the playing song's lyrics to every guest, once per song (again only when they change). */
 async function sendLyrics(l: Live) {
-  const t = playerStore.get().track;
-  if (!t) return;
+  const h = heardNow(l);
+  const t = h?.track;
+  if (!h || !t) return; // (a song only another device has: that device is asked, library/songInfo.ts)
   const store = lyricsStore.get();
   // Skip the store's own ticks for other songs, and repeats once this song's lyrics are known.
   if (l.lyricsFor === t.trackKey && !(store.trackKey === t.trackKey && store.status === 'ready')) return;
   l.lyricsFor = t.trackKey;
-  const r = await hostLyrics(t).catch((): ResolvedLyrics => ({ kind: 'none' }));
-  if (live !== l || playerStore.get().track?.trackKey !== t.trackKey) return;
+  const r = await ownLyrics(t).catch((): ResolvedLyrics => ({ kind: 'none' }));
+  if (live !== l || heardNow(l)?.key !== h.key) return;
   const msg = shareLyrics(t.trackKey.slice(0, 200), r);
   const json = JSON.stringify(msg);
   if (json === l.lyricsSent) return;
@@ -955,7 +996,8 @@ function attachGuest(l: Live) {
     }),
   );
   // The guest's own player: paused on joining (its queue and song stay as they are); its own Play mutes the session.
-  if (playerStore.get().playing) void player.toggle();
+  // (with the session library it plays on until the session is there; then it is set aside, and comes back with Local)
+  if (playerStore.get().playing && !l.mix) void player.toggle();
   l.offs.push(
     playerStore.subscribe(() => {
       const own = playerStore.get().playing || !!getSessionPlayer()?.media().ownPlaying;
@@ -1013,6 +1055,7 @@ function wakeGuestAudio(l: Live, why: string) {
 
 function playStream(l: Live, stream: MediaStream) {
   const audio = l.audio!;
+  if (l.mix && !playerStore.get().sessionMode && playerStore.get().playing) void player.toggle(); // (a host without the library)
   audio.srcObject = stream;
   const track = stream.getAudioTracks()[0];
   const mark = () => set({ stream: { live: !!track && track.readyState === 'live', blocked: state.stream.blocked } });
@@ -1372,7 +1415,7 @@ function attachHostQueue(l: Live) {
     l.ch.find.on((m, from) => {
       if (!isGuest(l, from.memberId)) return;
       // D1b: only guests with an add power (P3-P6) search the host's library.
-      if (!canSearch(guestPowers(from.memberId))) return void safeSend(() => l.ch.found.send({ id: m.id, q: m.q.slice(0, 100), songs: [], more: false, refused: true }, from.memberId));
+      if (l.mix || !canSearch(guestPowers(from.memberId))) return void safeSend(() => l.ch.found.send({ id: m.id, q: m.q.slice(0, 100), songs: [], more: false, refused: true }, from.memberId));
       const index = libraryStore.get().index;
       const ids = index ? searchTracks(index, m.q, 90).map((r) => String(r.id)) : [];
       const queued = new Set(hostRows(l).map((r) => r.key));
@@ -1422,8 +1465,9 @@ const isGuest = (l: Live, member: string) => {
   return member !== snap.me.memberId && !!snap.room?.members[member];
 };
 
-/** The host's own list as the guests see it: also while a session song plays in front of it and it goes on afterwards. */
-const listNow = () => (playerStore.get().sessionMode && sessionLib.get()?.comesBack() ? player.ownQueue() : playerStore.get().queue);
+/** The host's own list as the guests see it. With the mix it is private: they see and change the mix. */
+const NO_QUEUE = emptyQueue();
+const listNow = () => (live?.mix ? NO_QUEUE : playerStore.get().queue);
 
 /** The queue, the guests' tags or the library changed: a new revision, its head sent to every guest (batched). */
 function queueChanged(l: Live) {
@@ -1500,6 +1544,7 @@ function syncRules(l: Live) {
  */
 async function onGuestEdit(l: Live, m: EditMessage, member: string, name: string): Promise<void> {
   if (live !== l || !isGuest(l, member)) return;
+  if (l.mix) return void safeSend(() => l.ch.ack.send({ id: m.id, ok: false, reason: 'not-found' }, member)); // (an old tab: the host's own list is not shared any more)
   const snap = l.room.getSnapshot();
   const q = player.ownQueue(); // the list the guest sees, also while a song of the remote mix plays
   const ids = m.keys.map(idOfKey);
@@ -1534,8 +1579,7 @@ async function onGuestEdit(l: Live, m: EditMessage, member: string, name: string
     case 'now': {
       const id = okIds[0];
       if (q.current === id && !q.ended) {
-        if (playerStore.get().sessionMode) (await getSessionPlayer()?.resumeOwn(), (outcome.added = [id]));
-        else outcome.playing = [id];
+        outcome.playing = [id];
         break;
       }
       const inAdded = new Set(q.upNext);
@@ -1797,6 +1841,7 @@ export function hostResumeAudio() {
   // M13 WP-G: a session song: the room plays on by its own timeline; only this device's sound waits for the tap
   // (a toggle would pause everyone).
   if (wakeSessionSound()) return;
+  if (live.mix) return void (sessionLib.get()?.line()?.playing || sessionLib.get()?.request('play'));
   if (!playerStore.get().playing) void player.toggle();
   else tapAudio(live);
 }
@@ -1817,6 +1862,7 @@ export function wakeSessionSound(): boolean {
 
 /** Guest: stop my own music and listen to the session again. */
 export function backToSession() {
+  if (live?.mix && sessionLib.get()) return void sessionLib.get()!.setMode('remote');
   if (playerStore.get().playing) void player.toggle();
 }
 

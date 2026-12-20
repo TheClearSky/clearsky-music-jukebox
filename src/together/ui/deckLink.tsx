@@ -4,11 +4,29 @@ import { getSessionPlayer } from '@/player/sessionTrack';
 import { memberCover, sessionCover } from '@/library/sessionCovers';
 import { place } from '@/lib/place';
 import { decks, type Deck, type DeckAct, type DeckModes, type Side } from '@/proto/deck';
+import { sessionLibraryOn } from '../bytes/flag';
 import { sessionLib } from '../sessionLib';
 import { guestNotices, remote } from '../remote';
 import { POWER_INFO } from '../powers';
 import { loadedRun } from '../remoteQueue';
 import { guestMay, sendControl, setSessionVolume, sharedPosition, together, unblockAudio } from '../session';
+
+const MODE_ASK = { power: 'P2' as const, what: POWER_INFO.P2.name.toLowerCase() };
+/** With the session library: one mode per device, Local (its own queue) or Remote (the mix), and its player really is on
+ *  that one. So both sides are the player itself; only shuffle, repeat and the next covers are the session's. */
+function mixed() {
+  const lib = sessionLib.get();
+  const s = together.get();
+  if (!lib || s.role === 'none' || s.view.kind === 'ended' || s.view.kind === 'host-left') return null;
+  if (!lib.isHost && !lib.head()) return null; // (not in yet, or a host without the library)
+  const side = lib.mode();
+  const may = lib.isHost || guestMay('shuffle');
+  const m = side === 'remote' ? lib.modes() : null;
+  const modes: DeckModes | null = m && { ...m, may, set: (x) => (may ? lib.setModes(x) : void guestNotices.push(`${s.now?.host ?? 'The host'} hasn’t allowed “${POWER_INFO.P2.name}”`, MODE_ASK)) };
+  const next = (lib.queue()?.next ?? []).slice(0, 3).map((x) => ({ id: x.sid, coverId: sessionCover(x.sid), title: x.ti }));
+  return { side, modes, next, sig: JSON.stringify([side, modes, next]) };
+}
+const choose = (side: Side) => void sessionLib.get()?.setMode(side);
 
 /** Fills the bar's decks (proto/deck.tsx) while a session runs: see there for what each side is. */
 function build() {
@@ -103,7 +121,7 @@ function build() {
   // The Queue button's fan: what everyone hears next (the own player knows the host's own list itself).
   const q = lib?.queue();
   const mix = q ? [...q.next, ...q.song].map((x) => ({ id: x.sid, coverId: sessionCover(x.sid), title: x.ti })) : [];
-  const hosts = s.role === 'guest' && hostId && (!p.sessionMode || lib?.comesBack()) && !n?.quiet ? loadedRun(remote.get().cache).filter((x) => p.sessionMode || x.part !== 'now').map((x) => ({ id: x.key, coverId: memberCover(hostId, x.key), title: x.title })) : [];
+  const hosts = s.role === 'guest' && hostId && !p.sessionMode && !n?.quiet ? loadedRun(remote.get().cache).filter((x) => p.sessionMode || x.part !== 'now').map((x) => ({ id: x.key, coverId: memberCover(hostId, x.key), title: x.title })) : [];
   const next = lib && (s.role === 'guest' || p.sessionMode || mix.length) ? [...mix, ...hosts].slice(0, 3) : null;
   const sig = JSON.stringify([remoteDeck && { ...remoteDeck, may: [guestMay('play'), guestMay('next')] }, localDeck, modes, next]);
   return { heard, remote: remoteDeck, local: localDeck, modes, next, sig };
@@ -118,6 +136,21 @@ export function DeckLink() {
     let back: { heard?: Side; until: number } | null = null;
     let leaving = false;
     const look = () => {
+      const mix = mixed();
+      if (mix) {
+        place.set({ side: mix.side });
+        const d = decks.get();
+        if (mix.sig === sig && d.choose === choose && d.side === mix.side) return;
+        sig = mix.sig;
+        heard = null;
+        return decks.set({ connected: true, side: mix.side, choose, remote: null, local: null, modes: mix.modes, next: mix.next });
+      }
+      // The library is still opening (a start, a join, a reload): the switch is there, on the side it will be on.
+      const t = together.get();
+      if (sessionLibraryOn() && t.role !== 'none' && !t.stream.live && t.view.kind !== 'ended' && t.view.kind !== 'host-left') {
+        if (t.role === 'host' || (t.view.kind === 'live' && sessionLib.get())) decks.set({ connected: true, side: place.get().side ?? 'remote', choose: null, next: [] });
+        return;
+      }
       // The session's songs are over and the host's own list goes on (streamed): this guest's player lets go of the last
       // session song, so the bar, the queue and the own list are right again.
       const s = together.get();
@@ -134,9 +167,9 @@ export function DeckLink() {
       if (!side && b.sig === sig && decks.get().connected) return;
       heard = b.heard;
       sig = b.sig;
-      decks.set({ connected: true, remote: b.remote, local: b.local, modes: b.modes, next: b.next, ...(side ? { side: first ? (place.get().side ?? 'remote') : b.heard } : {}) });
+      decks.set({ connected: true, choose: null, remote: b.remote, local: b.local, modes: b.modes, next: b.next, ...(side ? { side: first ? (place.get().side ?? 'remote') : b.heard } : {}) });
     };
-    const keep = () => decks.get().connected && place.set({ side: decks.get().side, heard: back?.heard ?? heard ?? undefined });
+    const keep = () => decks.get().connected && heard !== null && place.set({ side: decks.get().side, heard: back?.heard ?? heard ?? undefined });
     look();
     const offs = [together.subscribe(look), playerStore.subscribe(look), remote.subscribe(look), sessionLib.subscribe(look), decks.subscribe(keep)];
     return () => {

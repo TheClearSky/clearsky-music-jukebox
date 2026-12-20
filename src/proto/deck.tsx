@@ -46,6 +46,9 @@ export type Side = 'local' | 'remote';
 type DeckState = {
   connected: boolean;
   side: Side;
+  /** With the session library the side is not only what is shown: this device really changes over (its player leaves or
+   *  joins the mix). Null: only the view changes. */
+  choose: ((side: Side) => void) | null;
   remote: Deck | null;
   local: Deck | null;
   /** The session's, while its song sits in the own player. */
@@ -53,7 +56,7 @@ type DeckState = {
   /** The next songs everyone hears (the Queue button's fan on the Remote side); null = show the own list's. */
   next: { id: string; coverId: string | null; title: string }[] | null;
 };
-const empty: DeckState = { connected: false, side: 'local', remote: null, local: null, modes: null, next: null };
+const empty: DeckState = { connected: false, side: 'local', choose: null, remote: null, local: null, modes: null, next: null };
 let state = empty;
 const listeners = new Set<() => void>();
 export const decks = {
@@ -63,7 +66,7 @@ export const decks = {
     state = { ...state, ...patch };
     for (const l of [...listeners]) l();
   },
-  setSide: (side: Side) => state.side !== side && decks.set({ side }),
+  setSide: (side: Side) => (state.choose ? state.choose(side) : state.side !== side && decks.set({ side })),
   end: () => state !== empty && ((state = empty), listeners.forEach((l) => l())),
 };
 export const useDecks = () => useSyncExternalStore(decks.subscribe, decks.get);

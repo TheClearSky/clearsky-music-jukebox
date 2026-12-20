@@ -41,8 +41,9 @@ export function useFilterModel(base: readonly Track[], chosen: Filters, query: s
   const shown = useMemo(() => applyFilters(base, filters, ctx), [base, filters, ctx]);
   const suggestions = useMemo(() => suggestFilters(query, options, chosen), [query, options, chosen]);
   const hasGenres = options.some((o) => o.kind === 'genre');
-  // The Folder filter shows once there is a choice to make: two linked folders, or one with sub-folders.
-  const hasFolders = folders.options.length > 1 || chosen.folder.length > 0;
+  // The Folder filter shows as soon as a folder is linked.
+  // (2026-12-21: "where is the folder filter": there with one folder too, so it can be found)
+  const hasFolders = folders.options.length > 0 || chosen.folder.length > 0;
   const smart = sm ? { ...sm, phrases: !!smartOpts?.phrases } : null;
   return { ctx, options, counts, shown, suggestions, hasGenres, hasFolders, smart, base, /** The ones that count; the red ones (`missing`) are left out. */ filters, missing, isMissing: (k: FacetKind, v: string) => missing.some((m) => m.kind === k && m.value === v), label: (k: FacetKind, v: string) => (options.some((o) => o.kind === k && o.value === v) ? labelOf(options, k, v) : missingName(k, v)) };
 }

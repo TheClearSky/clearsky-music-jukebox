@@ -1,3 +1,5 @@
+import { SECTION_LABELS } from '@/analysis/model';
+import { LyricsSchema } from '../protocol';
 import { z } from 'zod';
 import { SoundSchema } from '@/player/sound';
 import { UNPLAYABLE_WHY } from '@/player/sessionTrack';
@@ -157,7 +159,9 @@ const Unp = z.object({ t: z.literal('unp'), v: z.literal(1), sid: sidStr, why: z
 export const SRC_STATES = ['here', 'tap', 'gone', 'changed'] as const;
 export type SrcState = (typeof SRC_STATES)[number];
 const Src = z.object({ t: z.literal('src'), v: z.literal(1), id: reqId, state: z.enum(SRC_STATES), sids: z.array(sidStr).min(1).max(UNSHARE_MAX) });
-export const LibUpSchema = z.discriminatedUnion('t', [Share, Unshare, Page, Find, WReq, WAns, WAdd, WFound, SndV, SndSet, Unp, Src]).refine(fits, 'library message too large');
+/** The remote mix becomes these songs: every other one goes, whoever shared it (the host decides: "Clear" power). */
+const Only = z.object({ t: z.literal('only'), v: z.literal(1), keep: z.array(sidStr).min(1).max(400) });
+export const LibUpSchema = z.discriminatedUnion('t', [Share, Unshare, Page, Find, WReq, WAns, WAdd, WFound, SndV, SndSet, Unp, Src, Only]).refine(fits, 'library message too large');
 export type LibUp = z.infer<typeof LibUpSchema>;
 
 /* ---------------- host -> member ---------------- */
@@ -225,7 +229,9 @@ const WStateM = z.object({ t: z.literal('wstate'), v: z.literal(1), member: memb
 const WFind = z.object({ t: z.literal('wfind'), v: z.literal(1), id: reqId, q: z.string().min(1).max(100), from: memberStr });
 /** A member's sound settings changed (every device: a song it added may be playing). */
 const SndN = z.object({ t: z.literal('sndn'), v: z.literal(1), member: memberStr, ver: SndRefSchema.shape.ver });
-export const LibDownSchema = z.discriminatedUnion('t', [SndN, Head, Delta, Ack, Rows, Found, WAsk, WAddAsk, WStateM, WFind]).refine(fits, 'library message too large');
+/** Songs of this member that were taken out of the mix (it was replaced): they are not shared again by themselves. */
+const Out = z.object({ t: z.literal('out'), v: z.literal(1), sids: z.array(sidStr).min(1).max(UNSHARE_MAX) });
+export const LibDownSchema = z.discriminatedUnion('t', [Out, SndN, Head, Delta, Ack, Rows, Found, WAsk, WAddAsk, WStateM, WFind]).refine(fits, 'library message too large');
 export type LibDown = z.infer<typeof LibDownSchema>;
 export type HeadMsg = z.infer<typeof Head>;
 export type DeltaMsg = z.infer<typeof Delta>;
@@ -234,6 +240,18 @@ export type FoundMsg = z.infer<typeof Found>;
 
 /* ---------------- member <-> owner: the owner's sound (Q1/Q3: every device plays the owner's sound) ---------------- */
 const coverOf = text(KEY_MAX + 1).min(1);
+const sec = z.number().min(0).max(24 * 3600);
+const conf = z.number().min(0).max(1);
+/** What a song's sections, pins and skips need (analysis/model.ts, without its curves). */
+const SlimAnalysis = z.object({
+  dur: sec,
+  bpm: z.number().min(0).max(1000),
+  sections: z.array(z.object({ start: sec, end: sec, label: z.enum(SECTION_LABELS), group: text(4), loud: z.number().min(-200).max(200) })).max(64),
+  hook: z.object({ start: sec, end: sec, conf }).nullable(),
+  drops: z.array(z.object({ time: sec, conf, buildStart: sec.nullable() })).max(16),
+  chorus: sec.nullable(),
+  entry: z.object({ time: sec, kind: z.enum(['drop', 'chorus', 'start']), conf }),
+});
 export const LibSndSchema = z
   .discriminatedUnion('t', [
     z.object({ t: z.literal('get'), v: z.literal(1), ref: SndRefSchema.shape.ref }),
@@ -242,6 +260,9 @@ export const LibSndSchema = z
     // or "|" + the trackKey of a song the asked device has. A device from before this ignores them.
     z.object({ t: z.literal('cg'), v: z.literal(1), of: z.array(coverOf).min(1).max(20) }),
     z.object({ t: z.literal('cv'), v: z.literal(1), of: coverOf, url: z.string().max(16_000).regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/).nullable() }),
+    // Sections and lyrics (songInfo.ts): "what do you know about this shared song" / the answer (`a` null: not found yet).
+    z.object({ t: z.literal('ig'), v: z.literal(1), of: sidStr }),
+    z.object({ t: z.literal('iv'), v: z.literal(1), of: sidStr, a: SlimAnalysis.nullable(), ly: LyricsSchema.optional() }),
   ])
   .refine(fits, 'sound message too large');
 export type LibSnd = z.infer<typeof LibSndSchema>;
