@@ -120,7 +120,8 @@
 .sx-load-words b:nth-child(2) { animation-delay: .2s; }
 .sx-load-words b:nth-child(3) { animation-delay: .4s; }
 @keyframes sx-dot { 0%, 100% { opacity: .25; } 40% { opacity: 1; } }
-.sx-load-dots { position: absolute; left: 0; right: 0; top: 3px; height: 2px;
+/* (on the line itself: above the bar it crossed the last row's keys, 2026-12-20) */
+.sx-load-dots { position: absolute; left: 0; right: 0; top: 11px; height: 2px;
   background: radial-gradient(circle, rgb(244 241 232 / .55) 1px, transparent 1.5px) 0 50% / 8px 2px repeat-x; animation: sx-dots 1.2s linear infinite; }
 @keyframes sx-dots { to { background-position-x: 8px; } }
 /* e: when the ribbon arrives, its colours paint in from left to right */

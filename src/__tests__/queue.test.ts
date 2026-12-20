@@ -185,16 +185,18 @@ describe('council scenarios: shuffle', () => {
     expect(v.remaining).toEqual(['A2', 'A4', 'A5', 'A6', 'A8', 'A9', 'A10', 'A11', 'A12']);
   });
 
-  it('SH-5: shuffle while an added song plays mixes Left only; the duplicate shows dimmed', () => {
+  // M11 WP5 / D6 C: the queue now holds a song once (queueRules.oneCopy, wp5-queue-once.test.ts). These three council
+  // scenarios keep testing the queue with that switch OFF (the behaviour before D6 C), so it stays one switch away.
+  it('SH-5: shuffle while an added song plays mixes Left only; the duplicate shows dimmed (one-copy switch off)', () => {
     let q = tap(E, LibD, 'D6', 'All songs');
-    q = addUpNext(addUpNext(q, ['D8'], false), ['D7'], false);
+    q = addUpNext(addUpNext(q, ['D8'], false, false), ['D7'], false, false);
     q = next(q, false);
     expect(q.current).toBe('D8');
     q = setShuffle(q, true);
     expect(q.current).toBe('D8');
     expect(q.upNext).toEqual(['D7']);
     expect(sorted(q.remaining)).toEqual(sorted(['D7', 'D9', 'D10', 'D11', 'D12']));
-    expect(queueRows(q).find((r) => r.kind === 'left' && r.id === 'D7')?.dup).toBe(true);
+    expect(queueRows(q, false).find((r) => r.kind === 'left' && r.id === 'D7')?.dup).toBe(true);
     for (const gone of ['D1', 'D2', 'D3', 'D4', 'D5', 'D8']) expect(q.remaining).not.toContain(gone);
   });
 
@@ -317,9 +319,9 @@ describe('council scenarios: removing, promoting, jumping', () => {
 });
 
 describe('council scenarios: duplicates', () => {
-  it('DP-1: a song both added and in the List plays once this round (a and b)', () => {
-    let a = addUpNext(tap(E, LibD, 'D1', 'All songs'), ['D8'], false);
-    expect(queueRows(a).filter((r) => r.id === 'D8').map((r) => [r.kind, r.dup])).toEqual([
+  it('DP-1: a song both added and in the List plays once this round (a and b) (one-copy switch off)', () => {
+    let a = addUpNext(tap(E, LibD, 'D1', 'All songs'), ['D8'], false, false);
+    expect(queueRows(a, false).filter((r) => r.id === 'D8').map((r) => [r.kind, r.dup])).toEqual([
       ['added', false],
       ['left', true],
     ]);
@@ -329,8 +331,8 @@ describe('council scenarios: duplicates', () => {
     expect(playOut(a).heard.filter((x) => x === 'D8')).toHaveLength(1);
 
     let b = build(PP, 'Peach Prism + Ivy Frost', ['M7', 'M10', 'M2', 'M11'], 0);
-    b = addUpNext(b, ['M10'], true);
-    expect(queueRows(b).map((r) => [r.id, r.dup])).toEqual([
+    b = addUpNext(b, ['M10'], true, false);
+    expect(queueRows(b, false).map((r) => [r.id, r.dup])).toEqual([
       ['M10', false],
       ['M10', true],
       ['M2', false],
@@ -346,11 +348,11 @@ describe('council scenarios: duplicates', () => {
     for (let r = 0; r < 3; r++) expect(seq.slice(r * 2, r * 2 + 2).filter((x) => x === 'A2')).toHaveLength(1);
   });
 
-  it('J3, J5: a deliberate double add plays twice; re-adding a heard song plays it again', () => {
-    let q = addUpNext(tap(E, PP, 'M2', 'Peach Prism'), ['M9', 'M9'], false);
+  it('J3, J5: a deliberate double add plays twice; re-adding a heard song plays it again (one-copy switch off)', () => {
+    let q = addUpNext(tap(E, PP, 'M2', 'Peach Prism'), ['M9', 'M9'], false, false);
     expect(nexts(q, 1).current).toBe('M9');
     expect(nexts(q, 2).current).toBe('M9');
-    q = addUpNext(next(q, false), ['M2'], true);
+    q = addUpNext(next(q, false), ['M2'], true, false);
     expect(next(q, false).current).toBe('M2');
   });
 });

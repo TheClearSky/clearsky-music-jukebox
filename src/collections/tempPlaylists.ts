@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { onTabs, otherTabs, tabId, tellTabs } from '@/lib/tab';
 import type { ListOrigin } from '@/player/queue';
 
 /**
@@ -16,6 +17,9 @@ import type { ListOrigin } from '@/player/queue';
  * Songs are kept as trackKeys (like saved playlists), so they survive rescans and moves.
  * Persisted as ONE small record in the library database's `meta` store (key `tempPlaylists`): no new store, no
  * database version change.
+ *
+ * Several tabs (2026-12-20): every tab has its own CURRENT list (`tabs[<tab id>]`), and Recent is shared. A change is made
+ * on what is stored (`mergeTemps`), so two tabs never overwrite each other's lists, and the other tabs read it again.
  *
  * Pure state functions first (unit-tested), then a store with subscribe over injected read/write, then the app's
  * shared instance.
@@ -161,7 +165,8 @@ export function playingTemp(s: TempState, q: { active: boolean; label: string; o
 
 /* ---------------- persistence ---------------- */
 
-export type PersistedTemps = { v: 1; current: TempPlaylist | null; recent: TempPlaylist[] };
+/** `current`: the last tab's (what was stored before tabs had ids); `tabs`: each tab's own, and when it last changed. */
+export type PersistedTemps = { v: 1; current: TempPlaylist | null; recent: TempPlaylist[]; tabs?: Record<string, { at: number; current: TempPlaylist | null }> };
 const ORIGINS: readonly ListOrigin[] = ['all', 'filters', 'playlist', 'search', 'artist', 'radio', 'other'];
 const KINDS: readonly TempKind[] = ['similar', 'radio', 'describe', 'search', 'chat', 'other'];
 
@@ -188,10 +193,20 @@ function parseOne(raw: unknown): TempPlaylist | null {
   };
 }
 
-/** Anything stored (or nothing, or junk) -> a valid state. */
-export function parsePersisted(raw: unknown): Pick<TempState, 'current' | 'recent'> {
+type Tabs = NonNullable<PersistedTemps['tabs']>;
+export function parseTabs(raw: unknown): Tabs {
+  const t = raw && typeof raw === 'object' ? (raw as PersistedTemps).tabs : null;
+  const out: Tabs = {};
+  if (t && typeof t === 'object') for (const [id, x] of Object.entries(t)) if (x && typeof x === 'object') out[id] = { at: Number(x.at) || 0, current: parseOne(x.current) };
+  return out;
+}
+/** Anything stored (or nothing, or junk) -> a valid state. `tabs`: whose current list is this tab's: the first id that
+ * has an entry (its own; else the tab whose queue it starts from). */
+export function parsePersisted(raw: unknown, tabs: readonly string[] = []): Pick<TempState, 'current' | 'recent'> {
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-  const current = parseOne(r.current);
+  const all = parseTabs(raw);
+  const from = tabs.find((t) => all[t]);
+  const current = from ? all[from].current : parseOne(r.current);
   const seen = new Set(current ? [current.id] : []);
   const recent: TempPlaylist[] = [];
   for (const x of Array.isArray(r.recent) ? r.recent : []) {
@@ -203,11 +218,43 @@ export function parsePersisted(raw: unknown): Pick<TempState, 'current' | 'recen
 
 export const toPersisted = (s: TempState): PersistedTemps => ({ v: 1, current: s.current, recent: s.recent });
 
+/** The shared Recent as stored (a list one tab ended may still be another tab's current one). */
+const storedRecent = (raw: unknown) => parsePersisted({ recent: raw && typeof raw === 'object' ? (raw as PersistedTemps).recent : [] }).recent;
+
+/** This tab's change (`prev` -> `next`) made on what is stored now. Lists other tabs added to Recent stay. */
+export function mergeTemps(raw: unknown, prev: Pick<TempState, 'recent'>, next: Pick<TempState, 'current' | 'recent'>, tab: string, now: number): PersistedTemps {
+  const left = new Set(prev.recent.filter((p) => !next.recent.some((r) => r.id === p.id)).map((p) => p.id));
+  const joined = next.recent.filter((r) => !prev.recent.includes(r));
+  let recent = storedRecent(raw).filter((r) => !left.has(r.id));
+  for (const r of [...joined].reverse()) recent = pushRecent(recent, r);
+  return { v: 1, current: next.current, recent, tabs: { ...parseTabs(raw), [tab]: { at: now, current: next.current } } };
+}
+/** A closed tab's list goes to Recent too, so it is not lost; its own entry stays a week (a closed tab can be reopened). */
+export function settleTabs(raw: unknown, open: ReadonlySet<string>, now: number, keepMs = 7 * 86_400_000): PersistedTemps | null {
+  const tabs = parseTabs(raw);
+  const base = raw && typeof raw === 'object' ? (raw as PersistedTemps) : null;
+  let recent = storedRecent(raw);
+  const playing = new Set([...open].map((t) => tabs[t]?.current?.id));
+  let changed = false;
+  for (const [id, t] of Object.entries(tabs)) {
+    if (open.has(id)) continue;
+    const c = t.current;
+    if (c && !c.savedAs && c.items.length && !playing.has(c.id) && !recent.some((r) => r.id === c.id)) (recent = pushRecent(recent, { ...c, endedAt: t.at, endedBy: 'switch' })), (changed = true);
+    if (now - t.at > keepMs) delete tabs[id], (changed = true);
+  }
+  return changed && base ? { v: 1, current: base.current, recent, tabs } : null;
+}
+
 /* ---------------- store ---------------- */
 
 export type TempDeps = {
   read: () => Promise<unknown>;
   write: (v: PersistedTemps) => Promise<void>;
+  /** The app: change what is stored in one step (null = leave it). With it the tabs share Recent. */
+  update?: (change: (stored: unknown) => PersistedTemps | null) => Promise<void>;
+  /** This tab's id, and the tab whose queue a new tab starts from. */
+  tab?: string;
+  lastTab?: () => Promise<string | undefined>;
   createPlaylist: (name: string, items: string[]) => Promise<{ id: string; name: string }>;
   now?: () => number;
   uid?: () => string;
@@ -221,12 +268,14 @@ export function createTempPlaylists(deps: TempDeps) {
   let saving: Promise<void> = Promise.resolve();
   /** Picker boards: shown lists that are never written (and never replaced by the stored ones). */
   let demo = false;
-  const set = (next: TempState, persist = true) => {
+  /** `before`: what the change starts from, when that is not the state on screen (loading). */
+  const set = (next: TempState, persist = true, before: Pick<TempState, 'recent'> = state) => {
     if (next === state) return;
     state = next;
     if (persist && state.ready && !demo) {
-      const snap = toPersisted(state);
-      saving = saving.then(() => deps.write(snap)).catch(() => {});
+      const snap = toPersisted(next);
+      const { tab, update } = deps;
+      saving = saving.then(() => (tab && update ? update((raw) => mergeTemps(raw, before, next, tab, now())) : deps.write(snap))).catch(() => {});
     }
     for (const l of listeners) l();
   };
@@ -244,7 +293,8 @@ export function createTempPlaylists(deps: TempDeps) {
       if (demo) return;
       let stored: Pick<TempState, 'current' | 'recent'> = { current: null, recent: [] };
       try {
-        stored = parsePersisted(await deps.read());
+        const last = deps.tab ? await deps.lastTab?.() : undefined;
+        stored = parsePersisted(await deps.read(), [deps.tab, last].filter((t): t is string => !!t));
       } catch {
         /* unreadable: start empty */
       }
@@ -252,7 +302,24 @@ export function createTempPlaylists(deps: TempDeps) {
       let next: TempState = { ready: true, ...stored };
       if (early) next = startTemp(next, early, now()).state;
       for (const r of [...state.recent].reverse()) next = { ...next, recent: pushRecent(next.recent, r) };
-      set(next);
+      set(next, true, stored);
+    },
+    /** Another tab changed Recent: read it again (this tab's own current list stays). */
+    async reread() {
+      if (demo || !state.ready) return;
+      let was: TempState, recent: TempPlaylist[];
+      do {
+        was = state;
+        await saving;
+        recent = parsePersisted(await deps.read(), deps.tab ? [deps.tab] : []).recent;
+      } while (was !== state);
+      set({ ...state, recent: recent.filter((r) => r.id !== state.current?.id) }, false);
+    },
+    /** The lists of tabs that were closed go to Recent. */
+    async settle(open: ReadonlySet<string>) {
+      if (!deps.tab || !deps.update || demo) return;
+      await deps.update((raw) => settleTabs(raw, new Set([...open, deps.tab!]), now()));
+      await this.reread();
     },
     /** A play action on a generated list: make (or bring back) its temporary playlist. Returns the id to open. */
     start(input: NewTemp): string {
@@ -316,14 +383,27 @@ export function tempPlaylists(): TempPlaylists {
     shared = createTempPlaylists({
       read: async () => (await db()).get('meta', TEMP_META_KEY),
       write: async (v) => void (await (await db()).put('meta', v, TEMP_META_KEY)),
+      update: async (change) => {
+        const tx = (await db()).transaction('meta', 'readwrite');
+        const next = change(await tx.store.get(TEMP_META_KEY));
+        if (next) await tx.store.put(next, TEMP_META_KEY);
+        await tx.done;
+        if (next) tellTabs('temps');
+      },
+      tab: tabId(),
+      lastTab: async () => (await (await db()).get('meta', 'lastTab')) as string | undefined,
       createPlaylist: async (name, items) => {
         const { collections } = await import('./collections');
         return collections().createPlaylist(name, items);
       },
     });
+    onTabs('temps', () => void shared!.reread().catch(() => {}));
   }
   return shared;
 }
+
+/** Once the app has settled (tabs that start together all count as open by then): tidy up after closed tabs. */
+export const settleClosedTabs = async () => tempPlaylists().settle(await otherTabs());
 
 export function useTempPlaylists(): TempState {
   const s = tempPlaylists();

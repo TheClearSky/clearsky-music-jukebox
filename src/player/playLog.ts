@@ -36,9 +36,12 @@ export type PlayRow = {
   /** ms heard while the page was hidden (lock screen / background). */
   bg: number;
   session: number;
+  /** M13 WP-D (Q6 A): a song from another device in Listen together, logged to this listener's own history by its
+   *  trackKey and marked "in a session" (never logged on the owner's behalf). Absent on every other play. */
+  inSession?: true;
 };
 
-export type PlayContext = Pick<PlayRow, 'trackKey' | 'd' | 'src' | 'shuffle' | 'repeat' | 'vol' | 'device' | 'installed' | 'session'>;
+export type PlayContext = Pick<PlayRow, 'trackKey' | 'd' | 'src' | 'shuffle' | 'repeat' | 'vol' | 'device' | 'installed' | 'session' | 'inSession'>;
 
 export class PlayTracker {
   private row: Omit<PlayRow, 'end' | 'skip' | 'counted'>;

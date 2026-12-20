@@ -78,7 +78,7 @@ export function stopRadio(): void {
 
 async function topUp() {
   const s = state;
-  const q = playerStore.get().queue;
+  const q = player.ownQueue();
   if (!s || busy || q.label !== s.label || q.origin !== 'radio' || q.ended || q.remaining.length >= TOP_UP_BELOW) return;
   busy = true;
   try {
@@ -99,7 +99,7 @@ async function topUp() {
 if (typeof window !== 'undefined') {
   playerStore.subscribe(() => {
     if (!state) return;
-    const q = playerStore.get().queue;
+    const q = player.ownQueue(); // (a session song in front of it changes nothing)
     // The user started another List: the radio is over.
     if (q.label !== state.label || q.origin !== 'radio') return stopRadio();
     void topUp();

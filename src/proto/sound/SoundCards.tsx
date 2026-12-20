@@ -1,3 +1,4 @@
+import { saveLocal } from '@/lib/keepStorage';
 import { useRef, useState } from 'react';
 import { EQ_FREQS, EQ_MAX_DB, FLAT, HIGHCUT, LOWCUT, PRESETS, fmtHz, isNeutral, sound, useSound, type Sound } from '@/player/sound';
 import { CTL, bandKey, dbText, setBand, setPos, shortHz, sliderAria, sliderKey, speedHint, useDrag, type Ctl } from './shared';
@@ -62,7 +63,7 @@ export function SoundCards() {
     const next = order.slice();
     [next[i], next[j]] = [next[j], next[i]];
     setOrder(next);
-    localStorage.setItem(ORDER_KEY, JSON.stringify(next));
+    saveLocal(ORDER_KEY, JSON.stringify(next));
   };
   const stomp = (p: Pedal) => {
     const cur = sound.get();

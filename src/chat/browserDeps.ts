@@ -1,6 +1,8 @@
 import { getAnalysis } from '@/analysis/cache';
 import { collections } from '@/collections/collections';
+import { applyPreset, filterPresets } from '@/collections/filterPresets';
 import { playlistsView } from '@/collections/playlistsView';
+import { folderPlaylists } from '@/library/copies';
 import { vibesOf } from '@/library/filters';
 import type { Track } from '@/library/model';
 import { searchTracks, trackId } from '@/library/search';
@@ -42,6 +44,7 @@ export const browserDeps: ChatDeps = {
       .filter((t): t is Track => !!t && !t.unplayable);
   },
   playlists: () => collections().get().playlists.map((p) => ({ id: p.id, name: p.name, items: p.items })),
+  folders: () => folderPlaylists(libraryStore.get().folders, libraryStore.get().copies),
   likes: () => collections().get().likes,
   vibesOf,
   async similar(trackKey, n) {
@@ -75,10 +78,12 @@ export const browserDeps: ChatDeps = {
   },
   playList: (ids, o) => player.playAll(ids, o.shuffle, 'chat', { label: o.label, origin: o.origin }),
   async playOne(id) {
+    // The queue holds a song once (D6 C): asking for the song that is playing starts it again instead of skipping it.
+    if (playerStore.get().queue.current === id && !playerStore.get().queue.ended) return player.seek(0);
     player.addUpNext([id], true);
     await player.next();
   },
-  queue: (ids, next) => player.addUpNext(ids, next),
+  queue: (ids, next) => void player.addUpNext(ids, next),
   async replaceUpcoming(ids, o) {
     if (!player.replaceUpcoming(ids, o)) await player.playAll(ids, false, 'chat', o);
   },
@@ -126,12 +131,25 @@ export const browserDeps: ChatDeps = {
   setMuted: (m) => player.setMuted(m),
   openPlaylist(id, name) {
     // The app has a Playlists tab (M5-R4): show the playlist's own page there; older shells keep the Songs-tab filter.
+    // M11 WP5: "folder:<id>" is a linked folder's playlist.
+    if (id.startsWith('folder:')) return void (playlistsView.canOpen() && playlistsView.open({ kind: 'folder', id: id.slice(7) }));
     if (playlistsView.canOpen()) return void playlistsView.open({ kind: 'saved', id });
     window.dispatchEvent(new CustomEvent('jukebox:open-playlist', { detail: { id, name } }));
   },
   async savePlaylist(name, keys) {
     const p = await collections().createPlaylist(name, keys);
     return { id: p.id, name: p.name };
+  },
+  // M11 WP1: the same save as the Queue card's (each song once, first-played order; default "Queue, 19 Dec").
+  async saveQueue(scope, name) {
+    const { appSaveQueueDeps, saveQueueWith } = await import('@/collections/saveQueue');
+    return saveQueueWith(await appSaveQueueDeps(), scope, name);
+  },
+  // M11 WP3: the saved filters, applied the way the preset keys apply them (the Songs screen listens).
+  filterPresets: () => filterPresets().get().presets.map((p) => ({ id: p.id, name: p.name })),
+  applyPreset(id) {
+    const p = filterPresets().get().presets.find((x) => x.id === id);
+    if (p) applyPreset(p);
   },
   log(tool, detail) {
     void libraryDb()

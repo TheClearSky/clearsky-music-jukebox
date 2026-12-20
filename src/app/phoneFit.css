@@ -1,0 +1,201 @@
+/* Phone fit (M14 leftovers, 2026-12-19). Switches in phoneFit.ts: html.tap-grow (touch targets), html.seek-band (the
+   phone bar's seek / sections band, 40 px), html.room-tight (short phone screens). "Fix behaviour, keep the liked design": hit areas grow through a transparent ::before
+   (nothing drawn); where a neighbour sits closer than the hit area would reach, the box grows by padding instead.
+   Every hit area stays clear of its neighbours' (measured with a survey, "stolen" = 0 new). */
+
+/* ---------- touch targets: transparent hit boxes, centred, at least 44 x 44 (or --hit-w / --hit-h) ---------- */
+@media (pointer: coarse) {
+  /* (the seal is already absolutely placed: it is the hit box's frame as it is) */
+  html.tap-grow :is(.tg-info-btn, .tg-seg button, .tg-strip-c, .tg-strip-btn, .tg-log-link, .tg-pop-b .tg-btn, .tg-row .tg-btn, .px-pill, .px-q-row > button,
+      .px-toast-act, .ck-chip, .ck-send, .ck-x, .pl-pencil, .qs-key, .xb-undo, .xb-reset, .cv-add-go, .mlt-chip, .px-seg button, .tg-pp-cap button, .tg-pp-tri button) {
+    position: relative;
+  }
+  html.tap-grow :is(.tg-seal, .tg-info-btn, .tg-seg button, .tg-strip-c, .tg-strip-btn, .tg-log-link, .tg-pop-b .tg-btn, .tg-row .tg-btn, .px-pill, .px-q-row > button,
+      .px-toast-act, .ck-chip, .ck-send, .ck-x, .pl-pencil, .qs-key, .xb-undo, .xb-reset, .cv-add-go, .mlt-chip, .px-seg button, .tg-pp-cap button, .tg-pp-tri button)::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, var(--hit-w, 44px));
+    height: max(100%, var(--hit-h, 44px));
+    translate: -50% -50%;
+    background: none;
+  }
+  /* neighbours closer than 44: the Settings segments touch each other (grow up/down only); the Sound card's
+     undo sits at the end of its slider line (40) */
+  html.tap-grow .px-seg button { --hit-w: 0px; }
+  html.tap-grow .xb-undo { --hit-w: 40px; --hit-h: 40px; }
+  /* Listen together's cap segments ("No limit", 1, 2, 3, 5, 10: 36 tall, 6 px apart, they wrap): 40 tall, no wider (item 10) */
+  html.tap-grow .tg-pp-cap button { --hit-w: 0px; --hit-h: 40px; }
+  /* the host's per-guest exception switch (Session / Allow / Block: 32 tall, the three touch, rows 4 px apart): 40 tall,
+     no wider (M12 follow-ups) */
+  html.tap-grow .tg-pp-tri button { --hit-w: 0px; --hit-h: 40px; }
+  /* where a row's name and its switch share one line (about 400 px and wider) the rows sat 39 px apart: 2 px more */
+  html.tap-grow .tg-pp-ex { gap: 6px; }
+  /* the Rescan / Remove keys in a Settings folder row sit 8 px above the next row */
+  html.tap-grow .px-prefs .px-pill.\!px-3 { --hit-h: 40px; }
+  /* the Listen together strip's keys ellipsise long names, so they clip: the clip reaches 8 px out (to the strip's
+     40 px) for the hit box (browsers without overflow-clip-margin keep the 24 px key) */
+  html.tap-grow .tg-strip-btn { overflow: clip; overflow-clip-margin: 8px; --hit-h: 40px; }
+  /* Ask: the suggestion chips wrap in rows 6 px apart, so they grow 30 -> 34 by padding and their hit boxes meet at
+     40; the ask line's field grows 32 -> 40 by padding */
+  html.tap-grow .ck-chip { padding-top: 7px; padding-bottom: 7px; --hit-h: 40px; }
+  html.tap-grow .ck-compose-row > input { padding-top: 10px; padding-bottom: 10px; }
+  /* the toast: its Undo fills the toast's height (the toast clips), so the toast grows to 42 */
+  html.tap-grow .px-toast.has-act { padding-top: 11px; padding-bottom: 11px; }
+  html.tap-grow .px-toast-act { --hit-w: 48px; }
+
+  /* Now Playing's seek: 16 -> 40 tall, centred where it was (the row's top margin gives back 12 px; the keys under it
+     move down 12) */
+  html.tap-grow .px-np .px-seek { height: 40px; }
+  html.tap-grow .px-np div:has(> .px-seek) { margin-top: 4px; }
+
+  /* menu rows sit edge to edge: they grow by padding (36 -> 44) */
+  html.tap-grow .px-menu-item { padding-top: 12px; padding-bottom: 12px; }
+
+  /* "Add to playlist": the close key is 44 on touch (px-ibtn), centred on the heading line as at 36;
+     the new-playlist field grows by padding (an underline field in the paper skin) */
+  html.tap-grow .cv-add-x { top: 7px; right: 10px; }
+  html.tap-grow .cv-add-in { padding-top: 10px; padding-bottom: 10px; }
+}
+
+/* ---------- phones (container under 768 px) with touch: the bar's top edge and the tabs ---------- */
+@media (pointer: coarse) {
+  @container (max-width: 767px) {
+    /* The seek line / sections ribbon at the bar's top edge was 16-24 px tall, with whatever sits above the bar (song
+       rows; at 320 x 568 with the sentence open, the artist bar's keys) on one side and the bar's keys on the other.
+       Its box already reaches 10 px above the bar; the hit band grows only DOWNWARD (40 px: -10 .. +30), and the
+       bar's top padding grows 10 -> 30 px so the band ends where the bar's keys begin. The bottom padding gives 4 px
+       back to the tabs. */
+    html.seek-band .pb:has(> .pb-phone) { padding-top: 30px; }
+    html.seek-band .pb:has(> .pb-phone) .sx-a-seg::before { content: ''; position: absolute; left: 0; right: 0; top: 0; bottom: -16px; }
+    /* without sections: the seek input is the same band (-10 .. +30); its bottom padding keeps the track and thumb
+       centred where they were drawn (+3 px) */
+    html.seek-band .pb-glow:has(> .pb-phone) .pb-seek { top: -10px; }
+    html.seek-band .pb-glow:has(> .pb-phone) .pb-seek .px-seek { height: 40px; padding-bottom: 14px; }
+    /* tabs 38 -> 42 tall (the 4 px come from the bar's bottom padding above: 10 -> 6) */
+    html.tap-grow .pb:has(> .pb-phone) { padding-bottom: 6px; }
+    html.tap-grow .sa .sa-tabs .va-tab { padding-top: 18px; }
+    /* seekRoom (M14 item 13): the band's top edge reaches 10 px above the bar, and the seek thumb / ribbon playhead
+       poked ~4 px above it, over the last song row. A 10 px gap above the bar (the page's night) gives them room: the
+       band stays 40 px, the line stays on the bar's top edge, the song list is 10 px shorter. */
+    html.seek-room .pb:has(> .pb-phone) { margin-top: 10px; }
+  }
+}
+
+/* ---------- short phone screens: a tighter title card (spacing only; type, rules and colours unchanged) ---------- */
+@media (max-height: 700px) {
+  @container (max-width: 767px) {
+    html.room-tight .ax-card { margin-top: 8px !important; padding-top: 9px !important; padding-bottom: 9px !important; }
+    html.room-tight .ax-card .ax-title { margin-top: 5px; }
+    html.room-tight .ax-card .ax-search { margin-top: 6px !important; padding-top: 3px; padding-bottom: 3px; }
+  }
+}
+
+/* ---------- the filter area (M14 filter leftovers, 2026-12-19; switches in phoneFit.ts) ----------
+   html.fx-tap   touch: transparent, centred hit boxes (nothing drawn) on the artist bar's chips, the filter tokens, the
+                 sentence's phrases, the typed suggestions, Clear all, the Save keys and saved-filter chips; the search
+                 field's hit area grows by padding that its negative margin gives back (its line does not move).
+   html.fx-rows  touch: the spacing these hit areas need where neighbours sit closer than 40 (VISIBLE): suggestion rows
+                 6 -> 12 px apart, saved-filter chip rows 6 -> 10, option rows in the filter menus and the All filters
+                 sheet 36 -> 44, the Find field 35 -> 41.
+   html.fx-sent-room  touch phones at least 600 px tall: the open sentence's lines 24.65 -> 40 px apart (VISIBLE) so
+                 each phrase's hit box can be 40 tall without reaching the line above or below.
+   html.fx-pill-line  phones: a typed suggestion stays on one line (its label ends in an ellipsis) instead of wrapping
+                 to 5 lines at 320; a long suggestion or token keeps its 12 px kind icon (it was squeezed to a sliver). */
+@media (pointer: coarse) {
+  html.fx-tap :is(.fx-achip, .fx-token, .fx-phrase, .fx-pill, .fx-clear, .fs-key, .fs-chip) { position: relative; }
+  html.fx-tap :is(.fx-achip, .fx-token, .fx-phrase, .fx-pill, .fx-clear, .fs-key, .fs-chip)::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, var(--hit-w, 44px));
+    height: max(100%, var(--hit-h, 44px));
+    translate: -50% -50%;
+    background: none;
+  }
+  /* the search field: 18 tall in a ~40 px line; padding 11 + margin -11 = a 40 px hit area, the line keeps its height */
+  html.fx-tap .fx-tinput input { padding-top: 11px; padding-bottom: 11px; margin-top: -11px; margin-bottom: -11px; }
+  /* tokens wrap in rows 6 px apart (above the search field's line): 36 tall reaches neither row's neighbours */
+  html.fx-tap .fx-token { --hit-h: 36px; }
+  /* the field (z-index 1, over its hint) must not take taps from what wraps above or below it at 320-375 (a token row,
+     the Filters key): those sit over the field's grown edge */
+  html.fx-tap .fx-tsearch > :is(.fx-token, .fx-add, .fx-allf, .fs-skey), html.fx-tap .fx-tsearch .ph-fkey { position: relative; z-index: 2; }
+  /* phrases sit on text lines ~26 px apart: without the room switch below, the hit box can only fill its line */
+  html.fx-tap .fx-phrase { --hit-h: 0px; --hit-w: 0px; }
+  /* suggestion pills wrap in rows 6 px apart (12 with fx-rows); side by side 6 px apart: grow up / down only */
+  html.fx-tap .fx-pill { --hit-h: 34px; --hit-w: 0px; }
+  html.fx-tap.fx-rows .fx-pill { --hit-h: 40px; }
+  /* Save keys and saved-filter chips sit 6 px apart, in rows 6 px apart (10 with fx-rows) */
+  html.fx-tap :is(.fs-line, .fs-chips, .fs-strip-row) :is(.fs-key, .fs-chip) { --hit-h: 36px; --hit-w: 0px; }
+  /* the icon key (30 wide): 5 px each side, inside the 6 px gaps (its neighbours do not grow sideways) */
+  html.fx-tap :is(.fs-line, .fs-chips, .fs-strip-row) .fs-key.is-icon { --hit-w: 40px; }
+  html.fx-tap.fx-rows .fs-chips :is(.fs-key, .fs-chip) { --hit-h: 40px; }
+  html.fx-tap .fx-sheet-f .fs-keys2 .fs-key { --hit-w: 0px; }
+  /* no saved filters yet: the Save key sits alone under the line's words, nothing to reach */
+  html.fx-tap .fs-line:not(:has(.fs-chip)) .fs-key { --hit-h: 44px; }
+  /* under 350 px a token pushes the Filters key under the field, so the field's line has only 30 px between the token
+     row and the key: it grows downward only (6 px), the token keeps the 6 px above */
+  @container (max-width: 349px) {
+    html.fx-tap .fx-tsearch:has(> .fx-token) .fx-tinput input { padding-top: 0; margin-top: 0; padding-bottom: 6px; margin-bottom: -6px; }
+  }
+
+  html.fx-rows .fx-pills { row-gap: 12px; }
+  html.fx-rows .fs-chips { row-gap: 10px; }
+  html.fx-rows .fx-list .fx-opt { padding-top: 12px; padding-bottom: 12px; }
+  html.fx-rows .fx-list-q { padding-top: 10px; padding-bottom: 10px; }
+}
+/* the sentence's "Your filters" line: its chip rows 6 -> 10 apart only where the screen has room (at 320 x 568 the open
+   sentence with saved filters already fills the screen) */
+@media (pointer: coarse) and (min-height: 700px) {
+  html.fx-rows .fs-line { row-gap: 10px; }
+  html.fx-tap.fx-rows .fs-line :is(.fs-key, .fs-chip) { --hit-h: 40px; }
+}
+@media (pointer: coarse) and (min-height: 600px) {
+  @container (max-width: 767px) {
+    html.fx-sent-room .fx-sentence.is-panel { line-height: 40px; }
+    html.fx-sent-room .fx-sentence.is-panel .fx-phrase { line-height: 24.65px; }
+    html.fx-tap.fx-sent-room .fx-sentence.is-panel .fx-phrase { --hit-h: 40px; }
+  }
+}
+@container (max-width: 767px) {
+  html.fx-pill-line .fx-pill { max-width: 100%; min-width: 0; white-space: nowrap; }
+  html.fx-pill-line .fx-pill-l { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  /* the kind's icon kept its 12 px (a long label squeezed it to a sliver, before this round too) */
+  html.fx-pill-line :is(.fx-pill, .fx-token) > svg { flex-shrink: 0; }
+}
+
+/* ---------- small fixes (M14 leftovers item 10, 2026-12-19; switches in phoneFit.ts) ----------
+   html.fs-one-row   phones under 760 px tall: the sentence's "Your filters" line = "YOUR FILTERS ... [⋯] [Save ▾]" on
+                     top and the chips in ONE row under it that scrolls sideways (it put one chip per line: at 320 x 568
+                     the card grew past the screen and pushed the bar and the tabs off). The row's 5 px padding (given
+                     back by negative margins) holds the chips' 40 px hit boxes and their focus rings inside the scroller.
+   html.card-scroll  phones: the title card shrinks and scrolls inside itself rather than push the bar and tabs off the
+                     bottom (it shrinks only when it would not fit; the song list goes first).
+   html.fs-icon-full a long saved-filter chip keeps its 13 px bookmark icon (the label's ellipsis squeezed it) and its
+                     label's descenders. */
+@media (max-height: 759px) {
+  @container (max-width: 767px) {
+    html.fs-one-row .fs-line-chips {
+      display: flex; order: 2; flex: 0 0 calc(100% + 8px); min-width: 0; gap: 6px; margin: -1px -4px -5px; padding: 5px 4px;
+      overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: none;
+    }
+    html.fs-one-row .fs-line-chips::-webkit-scrollbar { display: none; }
+    html.fs-one-row .fs-line-chips > .fs-chip { flex-shrink: 0; }
+    html.fs-one-row .fs-line-keys { order: 1; }
+  }
+}
+@media (pointer: coarse) and (max-height: 759px) {
+  @container (max-width: 767px) {
+    /* the chips' row is 10 px under the keys' row: chips 40 tall (inside the row's padding), keys 40 (5 px above them
+       is still the line's own top padding) */
+    html.fx-tap.fs-one-row .fs-line:has(> .fs-line-chips) :is(.fs-key, .fs-chip) { --hit-h: 40px; }
+  }
+}
+@container (max-width: 767px) {
+  html.card-scroll .sa-shell > .ax-card { flex-shrink: 1; overflow-y: auto; overscroll-behavior-y: contain; }
+}
+html.fs-icon-full .fs-chip > svg { flex-shrink: 0; }
+/* and its label's descenders (g, y, p) were cut by the ellipsis' clip at line-height 1: 1.3 (the chip keeps its 30 px) */
+html.fs-icon-full .fs-chip-t { line-height: 1.3; }

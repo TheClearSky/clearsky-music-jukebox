@@ -11,6 +11,8 @@ import '@fontsource/barlow-condensed/latin-800.css';
 import '@fontsource/shippori-mincho-b1/latin-800.css';
 import { routes } from './routes';
 import './index.css';
+// M14 leftovers: touch targets + short-screen room (two switches in app/phoneFit.ts)
+import './app/phoneFit';
 
 // Hash routing: GitHub Pages has no SPA fallback, so a deep link must live in the #fragment.
 const router = createHashRouter(routes);

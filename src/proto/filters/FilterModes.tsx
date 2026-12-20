@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { FACET_LABEL, activeCount, suggestFilters, type FacetKind, type Filters, type Suggestion } from '@/library/filters';
 import { SMART_KINDS, type SmartKind } from '@/understand/smart';
 import { I, play, useSearch } from '../kit';
+import { MissingFilter } from './MissingFilter';
 import { ActiveChips, FacetList, KindIcon, Popover, kindOptions, useSuggestKeys, type FilterModel } from './FilterUi';
 
 const fold = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
@@ -14,10 +15,12 @@ type Toggle = (k: FacetKind, v: string) => void;
  * finishing the word; Tab turns it into a token. Other matches sit as pills under the box. Backspace on an empty box
  * removes the last token. "+ Filter" opens a menu of every kind. Scope words work too: "vibe:" lists the vibes.
  */
-export function TokenSearch({ m, filters, query, onQuery, onAccept, onToggle, sentenceOpen, onSentence, after }: {
+export function TokenSearch({ m, filters, query, onQuery, onAccept, onToggle, sentenceOpen, onSentence, canSave, after }: {
   m: FilterModel; filters: Filters; query: string; onQuery: (q: string) => void; onAccept: (s: Suggestion) => void; onToggle: Toggle;
   /** R3d: "+ Filter" opens the sentence under the search instead of its own menu; pressed again, it closes. */
   sentenceOpen?: boolean; onSentence?: () => void;
+  /** The saved filters and Save sit under the sentence: the key says so (2026-12-20: "+ Filter or Save"). */
+  canSave?: boolean;
   /** m3r5-b: a piece right of "+ Filter" in the search line (the "All filters" button). Absent = nothing. */
   after?: ReactNode;
 }) {
@@ -26,12 +29,14 @@ export function TokenSearch({ m, filters, query, onQuery, onAccept, onToggle, se
   const top = query.trim() ? m.suggestions[0] : undefined;
   const ghost = top && fold(top.label).startsWith(fold(query)) ? top.label.slice(query.length) : '';
   const [active, onKey] = useSuggestKeys(query.trim() ? m.suggestions : [], onAccept, { tab: true });
-  const kinds: FacetKind[] = ['artist', 'duration', 'vibe', 'playlist', ...(m.hasGenres ? (['genre'] as const) : []), ...(m.smart ? SMART_KINDS : [])];
+  const kinds: FacetKind[] = ['artist', 'duration', 'vibe', 'playlist', ...(m.hasFolders ? (['folder'] as const) : []), ...(m.hasGenres ? (['genre'] as const) : []), ...(m.smart ? SMART_KINDS : [])];
   return (
     <>
       <div className="sa-search ax-search fx-tsearch">
         <I.search size={18} />
-        {tokens.map(({ k, v }) => (
+        {tokens.map(({ k, v }) => m.isMissing(k, v) ? (
+          <MissingFilter key={`${k}:${v}`} kind={k} label={m.label(k, v)} className="fx-token" onRemove={() => onToggle(k, v)} />
+        ) : (
           <button key={`${k}:${v}`} type="button" className="fx-token" onClick={() => onToggle(k, v)} aria-label={`Remove filter ${FACET_LABEL[k]}: ${m.label(k, v)}`}>
             <KindIcon kind={k} size={12} />
             <span className="fx-token-l">{m.label(k, v)}</span>
@@ -69,7 +74,7 @@ export function TokenSearch({ m, filters, query, onQuery, onAccept, onToggle, se
         )}
         {onSentence ? (
           <button type="button" className="fx-add" aria-expanded={!!sentenceOpen} aria-controls="fx-sentence-panel" onClick={onSentence}>
-            {sentenceOpen ? '− Filter' : '+ Filter'}
+            {sentenceOpen ? '−' : '+'} {canSave ? 'Filter or Save' : 'Filter'}
           </button>
         ) : (
           <button type="button" className="fx-add" aria-haspopup="dialog" onClick={(e) => setAdder({ anchor: e.currentTarget, kind: null })}>
@@ -83,7 +88,7 @@ export function TokenSearch({ m, filters, query, onQuery, onAccept, onToggle, se
           {m.suggestions.map((s, i) => (
             <button key={`${s.kind}:${s.value}`} id={`fx-sug-${i}`} role="option" aria-selected={i === active} type="button" className="fx-pill" onMouseDown={(e) => e.preventDefault()} onClick={() => onAccept(s)}>
               <KindIcon kind={s.kind} size={12} />
-              <span className="fx-pill-kind">{FACET_LABEL[s.kind]}</span> {s.label} <span className="fx-pill-n">{s.total}</span>
+              <span className="fx-pill-kind">{FACET_LABEL[s.kind]}</span> <span className="fx-pill-l">{s.label}</span> <span className="fx-pill-n">{s.total}</span>
             </button>
           ))}
         </div>
@@ -129,16 +134,27 @@ const lower = (xs: string[]) => joinOr(xs.map((x) => (x === 'Not measured yet' ?
 const joinOr = (xs: string[]) => (xs.length <= 2 ? xs.join(' or ') : `${xs.slice(0, 2).join(', ')} or ${xs.length - 2} more`);
 
 /**
+ * M11 WP5: where the Folder phrase sits in the sentence (picker round m11r1; shown only when there is a folder choice).
+ *  end  - after "from all my music": "… from all my music, in any folder."   (the app's default)
+ *  lead - the sentence opens with it: "In any folder: Any vibe songs by …"
+ *  line - a line of its own under the sentence: "Kept in any folder."
+ */
+export type FolderPhrase = 'end' | 'lead' | 'line';
+
+/**
  * Mode "sentence": the card reads as an editable sentence. Each underlined phrase opens that kind's menu. While you
  * type, the best match appears in its place in the sentence with a dashed outline ("by Rinoa?"); Enter accepts.
  */
-export function SentenceLine({ m, filters, preview, onOpen, openKind, id, className = '', tail }: { m: FilterModel; filters: Filters; preview: Suggestion | null; onOpen: (k: FacetKind, anchor: HTMLElement) => void; openKind?: FacetKind | null; id?: string; className?: string; /** m3r5-a: a piece at the very end of the sentence ("All filters ›"). */ tail?: ReactNode }) {
+export function SentenceLine({ m, filters, preview, onOpen, openKind, id, className = '', tail, folderPhrase = 'end', folderAlways = false }: { m: FilterModel; filters: Filters; preview: Suggestion | null; onOpen: (k: FacetKind, anchor: HTMLElement) => void; openKind?: FacetKind | null; id?: string; className?: string; /** m3r5-a: a piece at the very end of the sentence ("All filters ›"). */ tail?: ReactNode; folderPhrase?: FolderPhrase; /** Show the Folder phrase even without a folder choice (boards). */ folderAlways?: boolean }) {
   const phrase = (k: FacetKind, empty: string, fmt: (labels: string[]) => string = joinOr) => {
-    const labels = filters[k].map((v) => m.label(k, v));
+    const labels = filters[k].filter((v) => !m.isMissing(k, v)).map((v) => m.label(k, v));
+    // (a filter that is skipped is crossed out beside the phrase; its token and the menu say why, and remove it)
+    const gone = filters[k].filter((v) => m.isMissing(k, v)).map((v) => m.label(k, v));
     const ghost = preview?.kind === k ? preview.label : null;
     return (
       <button type="button" className="fx-phrase" data-set={labels.length > 0 || undefined} aria-haspopup="dialog" aria-expanded={openKind === undefined ? undefined : openKind === k} onClick={(e) => onOpen(k, e.currentTarget)} aria-label={`${FACET_LABEL[k]}: ${labels.length ? labels.join(', ') : empty}. Change`}>
         {labels.length ? fmt(labels) : ghost ? '' : empty}
+        {gone.length > 0 && <s className="fx-phrase-gone">{gone.join(', ')}</s>}
         {ghost && (
           <mark className="fx-phrase-ghost">
             {labels.length ? ' or ' : ''}
@@ -157,9 +173,11 @@ export function SentenceLine({ m, filters, preview, onOpen, openKind, id, classN
     </span>
   );
   const dur = phrase('duration', 'any length', (l) => joinOr(l.map((x) => x.toLowerCase())));
+  const folder = m.hasFolders || folderAlways ? folderPhrase : null;
   return (
-    <p className={`fx-sentence ${className}`} id={id}>
-      {phrase('vibe', 'Any vibe', (l) => joinOr(l))} songs by {glue(phrase('artist', 'anyone'), ',')}{' '}
+    <p className={`fx-sentence ${className}`} id={id} data-folder={folder ?? undefined}>
+      {folder === 'lead' && <>In {glue(phrase('folder', 'any folder'), ':')} </>}
+      {phrase('vibe', folder === 'lead' ? 'any vibe' : 'Any vibe', (l) => joinOr(l))} songs by {glue(phrase('artist', 'anyone'), ',')}{' '}
       {m.hasGenres ? (
         <>
           {glue(dur, ',')} in {glue(phrase('genre', 'any genre'), ',')}
@@ -167,7 +185,18 @@ export function SentenceLine({ m, filters, preview, onOpen, openKind, id, classN
       ) : (
         glue(dur, ',')
       )}{' '}
-      from {glue(phrase('playlist', 'all my music'), '.')}
+      {folder === 'end' ? (
+        <>
+          from {glue(phrase('playlist', 'all my music'), ',')} in {glue(phrase('folder', 'any folder'), '.')}
+        </>
+      ) : (
+        <>from {glue(phrase('playlist', 'all my music'), '.')}</>
+      )}
+      {folder === 'line' && (
+        <span className="fx-sentence-folder">
+          {' '}Kept in {glue(phrase('folder', 'any folder'), '.')}
+        </span>
+      )}
       {m.smart?.phrases && (
         <span className="fx-sentence-smart">
           {' '}Sounding {glue(phrase('tempo', 'any tempo', lower), ',')} {glue(phrase('energy', 'any energy', lower), ',')} {glue(phrase('shape', 'any shape', lower), ',')}{' '}
@@ -197,7 +226,9 @@ const SHEET_SMART: { kind: SmartKind; title: string }[] = [
 /** How long the sheet's slide-out runs before it unmounts (the .22 s slide-out in filters.css, plus a frame so it ends fully off-screen). */
 const SHEET_OUT_MS = 240;
 
-export function FilterSheet({ m, filters, onToggle, onClear, onClose, count }: { m: FilterModel; filters: Filters; onToggle: Toggle; onClear: () => void; onClose: () => void; count: number }) {
+/** `top` / `foot` (M11 WP2 + WP3, FilterSave.tsx): your saved filters at the top of the body, the save key(s) in the
+ * footer beside "Show N songs". Absent = the sheet exactly as before. */
+export function FilterSheet({ m, filters, onToggle, onClear, onClose, count, top, foot }: { m: FilterModel; filters: Filters; onToggle: Toggle; onClear: () => void; onClose: () => void; count: number; top?: ReactNode; foot?: ReactNode }) {
   const ref = useRef<HTMLElement>(null);
   // M3-R5 (2026-12-13: "the drawer animates in but doesnt animate out"): closing first plays the slide-out
   // (.is-out, filters.css), then unmounts. Reduced motion: unmount at once. A second close while leaving is ignored.
@@ -234,6 +265,7 @@ export function FilterSheet({ m, filters, onToggle, onClear, onClose, count }: {
           </button>
         </header>
         <div className="fx-sheet-body">
+          {top}
           <h3 className="fx-sec-h">
             <KindIcon kind="duration" /> Length
           </h3>
@@ -285,6 +317,14 @@ export function FilterSheet({ m, filters, onToggle, onClear, onClose, count }: {
             <KindIcon kind="playlist" /> Playlists
           </h3>
           <FacetList m={m} kind="playlist" filters={filters} onToggle={onToggle} />
+          {m.hasFolders && (
+            <>
+              <h3 className="fx-sec-h">
+                <KindIcon kind="folder" /> Folders
+              </h3>
+              <FacetList m={m} kind="folder" filters={filters} onToggle={onToggle} />
+            </>
+          )}
           {m.hasGenres && (
             <>
               <h3 className="fx-sec-h">
@@ -302,6 +342,7 @@ export function FilterSheet({ m, filters, onToggle, onClear, onClose, count }: {
           <button type="button" className="fx-clear" onClick={onClear} disabled={activeCount(filters) === 0}>
             Clear all
           </button>
+          {foot}
           <button type="button" className="fx-show" onClick={doClose}>
             Show {count} {count === 1 ? 'song' : 'songs'}
           </button>

@@ -34,6 +34,30 @@ function loadPitch(ctx: BaseAudioContext): Promise<void> {
 
 const db = (x: number) => 10 ** (x / 20);
 
+/** The reverb room's noise seed. FIXED on purpose (M13 Q1/Q3: a song plays with its owner's sound on every device, so
+ *  the same settings must give the same room everywhere; a random IR would make each device's reverb different). */
+export const ROOM_SEED = 12345;
+
+/**
+ * The reverb impulse response for a room size at a sample rate: seeded noise (an LCG, never a random source) with a 60 dB
+ * exponential decay and a soft 8 ms onset, a smooth, stereo-decorrelated room. Pure and deterministic: the same
+ * (room, sampleRate, seed) always gives the same samples (the left channel draws first, then the right).
+ */
+export function roomImpulse(room: number, sampleRate: number, seed = ROOM_SEED): [Float32Array, Float32Array] {
+  const len = Math.round(reverbSeconds(room) * sampleRate);
+  let s = seed >>> 0;
+  const rnd = () => ((s = (s * 1103515245 + 12345) >>> 0) / 4294967296) * 2 - 1;
+  const out: [Float32Array, Float32Array] = [new Float32Array(len), new Float32Array(len)];
+  for (let c = 0; c < 2; c++) {
+    const d = out[c];
+    for (let i = 0; i < len; i++) {
+      const t = i / len;
+      d[i] = rnd() * Math.exp(-6.9 * t) * Math.min(1, i / (0.008 * sampleRate));
+    }
+  }
+  return out;
+}
+
 /**
  * The chain never touches the song element: its speed (playbackRate, defaultPlaybackRate, preservesPitch) has ONE
  * owner, rate.ts (M14: two writers of playbackRate could fight; a unit test keeps every other file from writing them).
@@ -114,18 +138,9 @@ export function createFx(ctx: BaseAudioContext, opts: { pitch?: boolean } = {}):
   let roomTimer: ReturnType<typeof setTimeout> | null = null;
   const buildRoom = (room: number) => {
     roomBuilt = room;
-    const len = Math.round(reverbSeconds(room) * ctx.sampleRate);
-    const ir = ctx.createBuffer(2, len, ctx.sampleRate);
-    // Seeded noise with a 60 dB exponential decay and a soft 8 ms onset: a smooth, stereo-decorrelated room.
-    let seed = 12345;
-    const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296) * 2 - 1;
-    for (let c = 0; c < 2; c++) {
-      const d = ir.getChannelData(c);
-      for (let i = 0; i < len; i++) {
-        const t = i / len;
-        d[i] = rnd() * Math.exp(-6.9 * t) * Math.min(1, i / (0.008 * ctx.sampleRate));
-      }
-    }
+    const chans = roomImpulse(room, ctx.sampleRate);
+    const ir = ctx.createBuffer(2, chans[0].length, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) ir.getChannelData(c).set(chans[c]);
     convolver.buffer = ir;
   };
   const buildDrive = (drive: number) => {

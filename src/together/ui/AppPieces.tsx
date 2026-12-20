@@ -1,5 +1,8 @@
 import { TogetherEngine } from './parts';
+import { DeckLink } from './deckLink';
+import { MixSeed } from './session/seed';
 import { SharedStrip, TogetherSeal, TogetherSealPopover } from './VariantSeal';
+import { GuestToasts, HostToasts } from './PowersPanel';
 
 /**
  * M10 Listen together in the app (picked m10r1-c, 2026-12-13, with notes; see App.tsx). A LAZY chunk: the app
@@ -12,6 +15,11 @@ export function TogetherCardPieces() {
   return (
     <>
       <TogetherEngine />
+      <DeckLink />
+      <MixSeed />
+      {/* M12 D5: the host's toast per guest change (Undo); the guest's answers and "Ask" offers */}
+      <HostToasts />
+      <GuestToasts />
       <TogetherSeal />
       <SharedStrip />
     </>

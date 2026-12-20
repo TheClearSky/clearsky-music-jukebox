@@ -8,8 +8,19 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
  * `anchor` is on (or was on for the previous items), a list scrolled down keeps the row at its top where it was, so
  * songs sorted in above it do not push the rows under the finger. At the very top the list simply fills in. Off, the
  * list behaves exactly as before (scrollTop kept).
+ *
+ * `head` (M14 filter leftovers, 2026-12-19: the artist bar scrolling away with the songs on short phones): content
+ * above the rows, inside the same scroller, so it scrolls away with them 1:1. The rows' window is measured from where
+ * the rows begin; `role="list"` moves to the rows' box so the head is not a list child. Without `head`, nothing changes.
  */
-export function VirtualList<T>({ items, rowHeight, render, overscan = 8, className, itemKey, anchor = false }: {
+/** The rows to render: those in view (plus `overscan` each side), `headH` px of other content above the rows. */
+export function windowRange(scrollTop: number, viewH: number, n: number, rowHeight: number, overscan: number, headH = 0) {
+  const top = Math.max(0, scrollTop - headH);
+  const shown = Math.max(0, scrollTop + (viewH || 600) - headH);
+  return { first: Math.max(0, Math.floor(top / rowHeight) - overscan), last: Math.min(n, Math.ceil(shown / rowHeight) + overscan) };
+}
+
+export function VirtualList<T>({ items, rowHeight, render, overscan = 8, className, itemKey, anchor = false, head }: {
   items: readonly T[];
   rowHeight: number;
   render: (item: T, index: number) => ReactNode;
@@ -17,14 +28,16 @@ export function VirtualList<T>({ items, rowHeight, render, overscan = 8, classNa
   className?: string;
   itemKey?: (item: T) => string;
   anchor?: boolean;
+  head?: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const hasHead = head !== undefined && head !== null && head !== false;
+  /** Where the rows begin inside the scrolled content (0 without a head). */
+  const headH = (el: HTMLDivElement) => (hasHead && body.current ? body.current.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop : 0);
   // Only the visible RANGE is state: scrolling inside the same rows causes no re-render.
   const [range, setRange] = useState({ first: 0, last: Math.min(items.length, 30) });
-  const rangeAt = (el: HTMLDivElement, n: number) => ({
-    first: Math.max(0, Math.floor(el.scrollTop / rowHeight) - overscan),
-    last: Math.min(n, Math.ceil((el.scrollTop + (el.clientHeight || 600)) / rowHeight) + overscan),
-  });
+  const rangeAt = (el: HTMLDivElement, n: number) => windowRange(el.scrollTop, el.clientHeight, n, rowHeight, overscan, headH(el));
 
   useEffect(() => {
     const el = ref.current;
@@ -37,11 +50,12 @@ export function VirtualList<T>({ items, rowHeight, render, overscan = 8, classNa
     el.addEventListener('scroll', update, { passive: true });
     const ro = new ResizeObserver(update);
     ro.observe(el);
+    if (body.current && hasHead) ro.observe(body.current.previousElementSibling ?? body.current);
     return () => {
       el.removeEventListener('scroll', update);
       ro.disconnect();
     };
-  }, [items.length, rowHeight, overscan]); // rangeAt reads only rowHeight and overscan
+  }, [items.length, rowHeight, overscan, hasHead]); // rangeAt reads only rowHeight, overscan and the head
 
   const prev = useRef({ items, anchor });
   useLayoutEffect(() => {
@@ -49,7 +63,8 @@ export function VirtualList<T>({ items, rowHeight, render, overscan = 8, classNa
     prev.current = { items, anchor };
     const el = ref.current;
     if (!el || !itemKey || was.items === items || !(anchor || was.anchor)) return;
-    const top = el.scrollTop;
+    const off = headH(el);
+    const top = el.scrollTop - off;
     if (top <= 0) return;
     const i = Math.floor(top / rowHeight);
     const held = was.items[i];
@@ -62,7 +77,7 @@ export function VirtualList<T>({ items, rowHeight, render, overscan = 8, classNa
         break;
       }
     if (j < 0 || j === i) return;
-    el.scrollTop = top + (j - i) * rowHeight;
+    el.scrollTop = off + top + (j - i) * rowHeight;
     // The new range before paint, so the moved view never shows a blank frame.
     const r = rangeAt(el, items.length);
     setRange((cur) => (cur.first === r.first && cur.last === r.last ? cur : r));
@@ -70,8 +85,9 @@ export function VirtualList<T>({ items, rowHeight, render, overscan = 8, classNa
 
   const { first, last } = range;
   return (
-    <div ref={ref} className={`overflow-y-auto ${className ?? ''}`} role="list">
-      <div style={{ height: items.length * rowHeight, position: 'relative' }}>
+    <div ref={ref} className={`overflow-y-auto ${className ?? ''}`} role={hasHead ? undefined : 'list'}>
+      {hasHead && <div className="vl-head">{head}</div>}
+      <div ref={body} role={hasHead ? 'list' : undefined} style={{ height: items.length * rowHeight, position: 'relative' }}>
         {items.slice(first, last).map((item, i) => (
           <div key={first + i} role="listitem" style={{ position: 'absolute', top: (first + i) * rowHeight, left: 0, right: 0, height: rowHeight }}>
             {render(item, first + i)}

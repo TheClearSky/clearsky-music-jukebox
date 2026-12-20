@@ -2,12 +2,16 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from 'react-dom';
 import { useCollections } from '@/collections/collections';
 import {
-  DURATIONS, FACET_LABEL, LIKED, VIBES, allOptions, applyFilters, facetCounts, isSmartKind, labelOf, suggestFilters, type Ctx, type FacetKind, type Filters, type Option, type Suggestion,
+  DURATIONS, FACET_LABEL, LIKED, VIBES, allOptions, applyFilters, facetCounts, isSmartKind, labelOf, splitMissing, suggestFilters, type Ctx, type FacetKind, type Filters, type Option, type Suggestion,
 } from '@/library/filters';
+import { folderCtx } from '@/library/copies';
 import { PENDING, SMART_VALUES } from '@/understand/smart';
 import { useSmartCtx } from '@/understand/smartIndex';
 import { SmartListNote } from '@/understand/ui/SmartFilters';
 import { useData, type Track } from '../kit';
+import { missingName, rememberNames } from '@/library/filterNames';
+import { filterPresets, useFilterPresets } from '@/collections/filterPresets';
+import { MissingFilter, useSettled } from './MissingFilter';
 
 /**
  * Everything a filter UI needs: options (labels), faceted counts, the filtered list, and suggestions for a query.
@@ -15,25 +19,40 @@ import { useData, type Track } from '../kit';
  * `phrases` also puts them in the sentence. Absent = the model exactly as before (nothing measured is loaded).
  */
 export type SmartOpts = { on: boolean; phrases?: boolean };
-export function useFilterModel(base: readonly Track[], filters: Filters, query: string, smartOpts?: SmartOpts) {
+/** `list`: the open playlist's songs, when the filters work on it (a Listen together list has songs the library lacks). */
+export function useFilterModel(base: readonly Track[], chosen: Filters, query: string, smartOpts?: SmartOpts, list?: readonly Track[]) {
   const { lib, artists } = useData();
   const col = useCollections();
   const sm = useSmartCtx(!!smartOpts?.on);
-  const ctx: Ctx = useMemo(() => ({ likes: col.likes, playlists: col.playlists, smart: sm }), [col.likes, col.playlists, sm]);
+  // M11 WP5: a song is in every folder any of its copies is in (the library's copy index, by linked folder name).
+  const folders = useMemo(() => folderCtx(lib.copies, new Map(lib.folders.map((f) => [f.id, f.name]))), [lib.copies, lib.folders]);
+  const ctx: Ctx = useMemo(() => ({ likes: col.likes, playlists: col.playlists, smart: sm, folders }), [col.likes, col.playlists, sm, folders]);
   const names = useMemo(() => new Map(artists.map((a) => [a.key, a.artist])), [artists]);
   const options = useMemo(() => allOptions(lib.tracks, ctx, names), [lib.tracks, ctx, names]);
+  // Names first: a playlist deleted while its filter is on is still called by its name.
+  useMemo(() => rememberNames(options), [options]);
+  const loaded = useSettled(lib.ready && col.ready);
+  const { live: filters, missing } = useMemo(() => (loaded ? splitMissing(chosen, ctx, list ? [lib.tracks, list] : [lib.tracks]) : { live: chosen, missing: [] }), [loaded, chosen, ctx, lib.tracks, list]);
+  const { presets } = useFilterPresets();
+  useEffect(() => {
+    if (loaded && !lib.scan) filterPresets().learn(options);
+  }, [loaded, lib.scan, options, presets]);
   const counts = useMemo(() => facetCounts(base, filters, ctx), [base, filters, ctx]);
   const shown = useMemo(() => applyFilters(base, filters, ctx), [base, filters, ctx]);
-  const suggestions = useMemo(() => suggestFilters(query, options, filters), [query, options, filters]);
+  const suggestions = useMemo(() => suggestFilters(query, options, chosen), [query, options, chosen]);
   const hasGenres = options.some((o) => o.kind === 'genre');
+  // The Folder filter shows once there is a choice to make: two linked folders, or one with sub-folders.
+  const hasFolders = folders.options.length > 1 || chosen.folder.length > 0;
   const smart = sm ? { ...sm, phrases: !!smartOpts?.phrases } : null;
-  return { ctx, options, counts, shown, suggestions, hasGenres, smart, base, filters, label: (k: FacetKind, v: string) => labelOf(options, k, v) };
+  return { ctx, options, counts, shown, suggestions, hasGenres, hasFolders, smart, base, /** The ones that count; the red ones (`missing`) are left out. */ filters, missing, isMissing: (k: FacetKind, v: string) => missing.some((m) => m.kind === k && m.value === v), label: (k: FacetKind, v: string) => (options.some((o) => o.kind === k && o.value === v) ? labelOf(options, k, v) : missingName(k, v)) };
 }
 export type FilterModel = ReturnType<typeof useFilterModel>;
 
 /** Options of one kind in a sensible order, with the live faceted count. */
 export function kindOptions(m: FilterModel, kind: FacetKind): (Option & { n: number })[] {
   const list = m.options.filter((o) => o.kind === kind);
+  // Folders keep their tree order (each linked folder, then its sub-folders).
+  if (kind === 'folder') return list.map((o) => ({ ...o, n: m.counts.folder.get(o.value) ?? 0 }));
   const order =
     kind === 'duration' ? DURATIONS.map((d) => d.id as string) : kind === 'vibe' ? VIBES.map((v) => v.id as string) : isSmartKind(kind) ? [...SMART_VALUES[kind].map((v) => v.id), PENDING] : null;
   const sorted = order
@@ -52,6 +71,7 @@ export function KindIcon({ kind, size = 14 }: { kind: FacetKind; size?: number }
     vibe: 'M12 3l2.2 5.6L20 9.5l-4.5 3.8L17 19l-5-3-5 3 1.5-5.7L4 9.5l5.8-.9z',
     genre: 'M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
     playlist: 'M4 6h12M4 12h12M4 18h7M17 15v6l5-3z',
+    folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
     tempo: 'M5 21h14L15 3H9zM12 17l4-9',
     energy: 'M13 2L4 14h7l-1 8 9-12h-7z',
     intro: 'M3 12h4M10 5v14M14 8v8M18 10v4M21 12h0',
@@ -77,6 +97,19 @@ export function FacetList({ m, kind, filters, onToggle, autoFocus }: { m: Filter
     <div className="fx-list" data-smart={isSmartKind(kind) || undefined}>
       {long && <input className="fx-list-q" type="search" placeholder={`Find ${FACET_LABEL[kind].toLowerCase()}`} value={q} onChange={(e) => setQ(e.target.value)} autoFocus={autoFocus} aria-label={`Find ${FACET_LABEL[kind].toLowerCase()}`} />}
       <ul role="group" aria-label={FACET_LABEL[kind]}>
+        {m.missing
+          .filter((x) => x.kind === kind)
+          .map((x) => (
+            <li key={`gone:${x.value}`}>
+              <button type="button" className="fx-opt is-missing" role="checkbox" aria-checked onClick={() => onToggle(kind, x.value)}>
+                <span className="fx-box" aria-hidden>
+                  !
+                </span>
+                <span className="fx-opt-label">{m.label(kind, x.value)}</span>
+                <span className="fx-opt-n">not in your library, skipped</span>
+              </button>
+            </li>
+          ))}
         {list.map((o) => {
           const on = filters[kind].includes(o.value);
           return (
@@ -85,18 +118,22 @@ export function FacetList({ m, kind, filters, onToggle, autoFocus }: { m: Filter
                 <span className="fx-box" aria-hidden>
                   {on ? '✓' : ''}
                 </span>
-                <span className="fx-opt-label">{o.label}</span>
+                <span className="fx-opt-label" style={kind === 'folder' && o.value.includes('/') ? { paddingInlineStart: `${Math.min(4, o.value.split('/').length - 1) * 0.9}em` } : undefined}>
+                  {/* A sub-folder sits indented under its folder, by its own name; chips and the sentence keep the whole path. */}
+                  {kind === 'folder' && o.value.includes('/') ? `› ${o.label.split(' › ').pop()}` : o.label}
+                </span>
                 {hints?.get(o.value) && <span className="fx-opt-hint">{hints.get(o.value)}</span>}
                 <span className="fx-opt-n">{o.n}</span>
               </button>
             </li>
           );
         })}
-        {list.length === 0 && <li className="fx-empty">{kind === 'playlist' ? 'No playlists yet.' : 'Nothing here.'}</li>}
+        {list.length === 0 && <li className="fx-empty">{kind === 'playlist' ? 'No playlists yet.' : kind === 'folder' ? 'No folders yet.' : 'Nothing here.'}</li>}
       </ul>
       {kind === 'vibe' && !m.smart && <p className="fx-note">Guessed from song titles for now; real vibe comes with sound analysis (M5).</p>}
       {kind === 'vibe' && m.smart && <p className="fx-note">Chill and Party also take songs measured as calm or intense; the rest are guessed from titles.</p>}
       {isSmartKind(kind) && <SmartListNote m={m} kind={kind} />}
+      {kind === 'folder' && <p className="fx-note">A song kept in several folders counts in each; it still shows once.</p>}
     </div>
   );
 }
@@ -175,7 +212,9 @@ export function ActiveChips({ m, filters, onToggle, onClear, artists = true, cla
   if (items.length === 0) return null;
   return (
     <div className={`fx-active ${className}`} aria-label="Active filters">
-      {items.map(({ k, v }) => (
+      {items.map(({ k, v }) => m.isMissing(k, v) ? (
+        <MissingFilter key={`${k}:${v}`} kind={k} label={m.label(k, v)} className="fx-tag" onRemove={() => onToggle(k, v)} />
+      ) : (
         <button key={`${k}:${v}`} type="button" className="fx-tag" onClick={() => onToggle(k, v)} aria-label={`Remove filter ${FACET_LABEL[k]}: ${m.label(k, v)}`}>
           <KindIcon kind={k} size={12} />
           {m.label(k, v)}

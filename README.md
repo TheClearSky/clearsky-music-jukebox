@@ -2,7 +2,7 @@
 
 <p align="center">
   <strong>Your music, under the night sky.</strong><br />
-  A private, local-first player for the songs already on your device. No accounts, no uploads, no server.
+  A private, local-first player for the songs already on your device. No accounts, no server.
 </p>
 
 <p align="center">
@@ -35,18 +35,27 @@
 
 |  |  |
 |---|---|
-| 📁 **Link a folder** | Point it at the folder where your music lives. Files are read where they are, never copied or uploaded. |
+| 📁 **Link a folder** | Point it at the folder where your music lives. Files are read where they are, never copied or uploaded. Songs appear while the folder is still being read. |
 | 🔎 **Find anything** | Fast, typo-tolerant search across titles, artists (featured ones too), albums and genres, plus filter chips for artist, vibe, length and playlist. |
 | 🎶 **A queue that makes sense** | Shuffle only mixes the songs still to come and never brings back what you've heard; turning it off puts them back in list order. Repeat all draws a fresh order every round and never plays the same song twice in a row. The queue says what it is playing from and what happens at the end. |
 | 🌌 **A stage for the song** | A 3D Now Playing stage (turntable, orrery, constellation) that moves with the music: kicks, snares, hi-hats and swells each drive their own motion, coloured from the cover art. |
 | 🎚️ **Sound** | A ten-band equalizer, presets (Slow+reverb, Big hall, Lo-fi radio…), echo, reverb, speed and pitch with a keep-pitch lock. |
 | 👥 **Several artists** | Songs with more than one artist list each one, and each name opens its own page. |
 | 📻 **Songs like this** | "More like this" and an endless Song radio from any song, from the audio itself: tempo, loudness, brightness and timbre measured on your device. Optionally an AI model that hears mood and instruments, and search by description ("rainy night piano"). |
+| 🎧 **Listen together** | Start a session, send the link, and listen at the same moment on several devices, browser to browser. Everyone adds songs from their own device to one shared playlist, the remote mix; each song plays with the effects of whoever added it. The host decides who may pause, skip, queue or add songs. |
 
 ## Privacy
 
 Everything stays in your browser: the library index, likes, playlists, listening history and settings live in
-IndexedDB and local storage on your device. Nothing is sent anywhere, and there is no backend to send it to.
+IndexedDB and local storage on your device. There is no backend to send it to, and nothing leaves your device unless you
+turn on or start one of these:
+
+- **Listen together** (only after you press Start or Join): the music the host plays and the songs you share go straight
+  to the people you let in, browser to browser and encrypted; names, song titles, covers and the queue go with them.
+  Public relay servers help the browsers find each other and carry small encrypted messages, never your music. What you
+  received is deleted when the session ends, unless you keep a copy.
+- **Online lyrics** (a switch in Settings): the song's title, artist, album and length go to lrclib.net.
+- **Optional models** (below): files are downloaded to your browser; nothing is sent back.
 
 ## Optional models
 

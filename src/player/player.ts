@@ -1,23 +1,32 @@
+import { saveLocal } from '@/lib/keepStorage';
 import { useSyncExternalStore } from 'react';
 import { createFx, probeFx, probePitch, type Fx } from './fx';
-import { sound } from './sound';
+import { sound, type Sound } from './sound';
 import { audioLog } from './audioLog';
-import { createClockWatch, createRateOwner, type RateOwner } from './rate';
+import { createClockWatch, createRateOwner, rateTarget, type RateOwner } from './rate';
 import { folderPermission } from '@theclearsky/easy-folder-management-ui';
 import { logPlay } from '@/library/db';
 import type { Track } from '@/library/model';
 import { trackId } from '@/library/search';
-import { coverUrl, libraryDb, libraryStore, sessionFiles } from '@/library/store';
+import { coverUrl, keyOfCopy, libraryDb, libraryStore, sessionFiles } from '@/library/store';
 import { addToRollup, deviceClass, localDay, PlayTracker, type EndReason, type PlayRow, type SourceKind } from './playLog';
+import { listeningSession } from './session';
+import { JOURNAL_KEY, journalCheckpoint, journalDone, journalEnded, journalKeys, playId, readJournal, rowsToRecover } from './playJournal';
+import { oneTabAtATime, otherTabs, tabId, tabKey } from '@/lib/tab';
 import {
-  addUpNext, bringBack, clearUpNext, emptyQueue, isQueueTap, jumpToUpcoming, migrateQueue, next, playAgain, playAll, playFrom, previous, promoteUpcoming, removeFromNextRound,
-  comingUp, extendList, queueRows, removeUpcoming, replaceUpcoming, setRepeat, setShuffle, skipMissing, unskip, updateMix, type ListOrigin, type QueueState, type RepeatMode,
+  bindSessionPlayer, getAfterOwn, getSessionGovernor, getSessionProvider, isSessionId, isSessionTrack, sessionSince, SessionUnplayable, sessionTrackId, setSessionKeys, viewTrack,
+  type GovernorOp, type OwnerSound, type SessionMedia, type SessionTrack, type UnplayableWhy,
+} from './sessionTrack';
+import {
+  addOutcome, addUpNext, bringBack, clearQueue, clearUpNext, emptyQueue, isQueueTap, jumpToUpcoming, migrateQueue, next, playAgain, playAll, playFrom, previous, promoteUpcoming, removeFromNextRound,
+  comingUp, extendList, moveUpcoming, queueRows, removeUpcoming, replaceUpcoming, setRepeat, setShuffle, skipMissing, unskip, updateMix, type ListOrigin, type QueueState, type RepeatMode,
 } from './queue';
 
 /**
  * The player: one <audio> element routed through Web Audio (MediaElementSource -> Gain -> destination, with an
  * AnalyserNode tap for the M3 stage). Volume lives on the GainNode; `element.muted` is never used because it
- * silences the source node (watch-together lesson). Media Session drives the lock screen and media keys.
+ * silences the source node (watch-together lesson); the one exception is a silent start (below), which has no source
+ * node yet. Media Session drives the lock screen and media keys.
  */
 export type PlayerState = {
   queue: QueueState;
@@ -32,20 +41,33 @@ export type PlayerState = {
   source: SourceKind;
   error: string | null;
   /** A one-line note for the toaster ("Pain couldn't be found, skipped"); `n` changes with every new note. */
-  notice: { text: string; n: number } | null;
+  notice: { text: string; n: number; folderId?: string } | null;
+  /** M13 WP-D: the loaded song is another device's (Listen together's session library), else null. */
+  session: SessionTrack | null;
+  /** M13 WP-D (Q1/Q3): the song owner's sound that plays now instead of this device's own (null = its own). */
+  ownerSound: OwnerSound | null;
+  /** M13 WP-D (T6): the session queue plays; this device's own queue is set aside until the session ends. */
+  sessionMode: boolean;
+  /** Not 0: this page plays without its own sound until somebody touches it (see `silentStart`); a new number = a new stream. */
+  silent: number;
 };
 
-let state: PlayerState = { queue: emptyQueue(), track: null, playing: false, position: 0, duration: 0, volume: 0.8, muted: false, source: 'songs', error: null, notice: null };
+let state: PlayerState = { queue: emptyQueue(), track: null, playing: false, position: 0, duration: 0, volume: 0.8, muted: false, source: 'songs', error: null, notice: null, session: null, ownerSound: null, sessionMode: false, silent: 0 };
 const listeners = new Set<() => void>();
+/** When this device's own music was last playing (ms). */
+let ownHeardAt = 0;
 const set = (patch: Partial<PlayerState>) => {
   const before = state.queue;
+  const was = state.playing && !state.sessionMode;
   state = { ...state, ...patch };
+  if (was || (state.playing && !state.sessionMode)) ownHeardAt = Date.now();
   // RL-4 (spec I6): every queue change is saved when it happens, also while paused (not only on pagehide).
   if (patch.queue && patch.queue !== before) scheduleSave();
   for (const l of listeners) l();
 };
 let noticeN = 0;
-const notify = (text: string) => set({ notice: { text, n: ++noticeN } });
+/** A line for the listener (the app's toast). `folderId`: its folder needs a click to be readable (the toast offers it). */
+const notify = (text: string, folderId?: string) => set({ notice: { text, n: ++noticeN, ...(folderId ? { folderId } : {}) } });
 export const playerStore = { get: () => state, subscribe: (l: () => void) => (listeners.add(l), () => listeners.delete(l)) };
 export const usePlayer = () => useSyncExternalStore(playerStore.subscribe, playerStore.get);
 /** Subscribe to ONE value of the player (it changes position ~4x/s; a list row must not re-render for that).
@@ -81,10 +103,20 @@ export const getSideAnalyser = () => sideAnalyser;
 let stageAnalyser: AnalyserNode | null = null;
 export const getStageAnalyser = () => stageAnalyser;
 let objectUrl: string | null = null;
+/** How to let go of `objectUrl` (a Blob URL is revoked; a session song's service-worker URL needs nothing). */
+let revokeSrc: (() => void) | null = null;
+
+/**
+ * M13 WP-D (Q1/Q3, binding): the sound this device plays with NOW. A song from another device plays with its OWNER's
+ * settings (EQ, filters, effects, pitch, speed), the same on every device; this device's own settings are left as they
+ * are and come back when a song of its own plays again (or the session ends). Volume is never part of it.
+ */
+export const heardSound = (): Sound => state.ownerSound?.sound ?? sound.get();
 
 /* ---------- speed: one owner, checked (M14 item 4) ---------- */
-/** The ONLY writer of the element's playbackRate / defaultPlaybackRate / preservesPitch (rate.ts explains why). */
-const rateOwner: RateOwner = createRateOwner({ el: () => audio, sound: () => sound.get(), log: (e, d) => audioLog.add(e, d) });
+/** The ONLY writer of the element's playbackRate / defaultPlaybackRate / preservesPitch (rate.ts explains why). The
+ *  owner's speed of a session song is composed through it too (rateTarget(heardSound())). */
+const rateOwner: RateOwner = createRateOwner({ el: () => audio, sound: () => heardSound(), log: (e, d) => audioLog.add(e, d) });
 /** How fast the song really moves vs the wall clock (catches a browser that plays an element fast on its own). */
 const clockWatch = createClockWatch();
 /** Per file: how often the clock watch already reloaded it in place (at most once; never a loop). */
@@ -98,7 +130,7 @@ let lastCheck = 0;
 /** Sound settings changed: the chain (if built) and the speed owner follow; a speed change is logged with its cause. */
 sound.subscribe(() => {
   const s = sound.get();
-  fx?.apply(s);
+  fx?.apply(heardSound()); // while a session song plays, the owner's sound stays (the own change waits)
   if (s.speed !== lastSound.speed || s.keepPitch !== lastSound.keepPitch || s.on !== lastSound.on) {
     const recent = performance.now() - lastInput.t < 1500 ? lastInput.type : 'no recent input';
     audioLog.add('speed setting changed', { from: lastSound.on ? lastSound.speed : 1, to: s.on ? s.speed : 1, keepPitch: s.keepPitch, on: s.on, preset: s.preset, input: recent });
@@ -178,24 +210,100 @@ function newFile() {
   clockWatch.reset();
   clockSteady = false;
   clockReloads = 0;
+  rateOwner.setNudge(1, 'new file'); // M13 WP-E: a sync nudge belongs to the song it corrected
   rateOwner.apply('new file');
 }
 
-function ensureAudio(): HTMLAudioElement {
+/**
+ * Silent start (2026-12-20: "when host page reloads, the guest clicking play doesnt start the song"). A page nobody has
+ * touched since it loaded may not make sound, so a host that just reloaded could not start its song for its guests.
+ * Browsers do let a MUTED <video> play (a song file is fine in one) and its captured stream still carries the song. So
+ * while others listen to this page: a refused start moves to such an element, the guests get its stream, and the first
+ * tap or key here brings the sound and the effects of this device back (the normal graph takes the element over).
+ * The speed is kept; EQ and effects are missing until then.
+ */
+let othersListen = false;
+let silentOut: MediaStream | null = null;
+/** The session host: others hear this page. */
+export function setOthersListen(on: boolean) {
+  othersListen = on;
+}
+/** The song's sound while `state.silent` (a new one for every file). */
+export const silentStream = () => silentOut;
+const touched = () => typeof navigator === 'undefined' || navigator.userActivation?.hasBeenActive !== false;
+/** No AudioContext may be made now: it would be stuck, and the element would belong to it for good. */
+const untouchedHost = () => othersListen && !ctx && !touched();
+const refused = (e: unknown) => e instanceof DOMException && e.name === 'NotAllowedError';
+
+/** Start the element, with this page's sound if the browser lets it. */
+async function begin(el: HTMLAudioElement, why: string) {
+  if (!untouchedHost()) {
+    ensureGraph();
+    wakeContext(why);
+    return el.play();
+  }
+  if (state.silent || el.muted) return el.play(); // (a silent start runs, or was just tried: never half of both)
+  try {
+    await el.play();
+  } catch (e) {
+    if (!refused(e) || el !== audio || !(await silentStart(el))) throw e;
+    return;
+  }
+  // Allowed without a touch (the visitor often plays music here): then the graph may start too.
+  ensureGraph(true);
+  wakeContext(why);
+}
+
+async function silentStart(old: HTMLAudioElement): Promise<boolean> {
+  if (typeof document === 'undefined' || !objectUrl) return false;
+  const v = document.createElement('video') as HTMLVideoElement & { captureStream?: () => MediaStream };
+  if (!v.captureStream) return false;
+  const at = old.currentTime;
+  audio = null;
+  const el = ensureAudio(v);
+  old.removeAttribute('src');
+  el.muted = true;
+  el.src = objectUrl;
+  if (at) el.currentTime = at;
+  rateOwner.apply('silent start');
+  const cap = v.captureStream();
+  const take = () => {
+    const t = cap.getAudioTracks().filter((x) => x.readyState === 'live').at(-1);
+    if (!t || el !== audio || !el.muted || silentOut?.getAudioTracks()[0] === t) return;
+    silentOut = new MediaStream([t]);
+    set({ silent: state.silent + 1 });
+  };
+  cap.addEventListener('addtrack', take);
+  const heardHere = () => {
+    if (!touched()) return;
+    for (const ev of ['click', 'keydown', 'pointerup'] as const) window.removeEventListener(ev, heardHere, true);
+    audioLog.add('silent start over: the page was touched');
+    ensureGraph();
+    wakeContext('first touch');
+  };
+  for (const ev of ['click', 'keydown', 'pointerup'] as const) window.addEventListener(ev, heardHere, true);
+  audioLog.add('silent start', { at });
+  await el.play();
+  take();
+  return true;
+}
+
+function ensureAudio(make?: HTMLVideoElement): HTMLAudioElement {
   if (audio) return audio;
-  audio = new Audio();
+  audio = make ?? new Audio();
   audio.preload = 'auto';
   rateOwner.apply('new element');
   audio.addEventListener('timeupdate', () => {
-    if (demo) return;
+    if (demo || switching()) return;
     set({ position: audio!.currentTime });
     tracker?.position(audio!.currentTime * 1000);
     watchClock();
     if (performance.now() - lastCheck > 1000) checkAudio('playing');
   });
   audio.addEventListener('durationchange', () => {
-    if (demo) return;
-    set({ duration: Number.isFinite(audio!.duration) ? audio!.duration : 0 });
+    if (demo || switching()) return;
+    // A new src first reports NaN: keep the length from the tags (set in load) until the file's own is known.
+    set({ duration: Number.isFinite(audio!.duration) ? audio!.duration : tagDuration(state.track) });
     updatePositionState();
   });
   audio.addEventListener('loadedmetadata', () => checkAudio('loadedmetadata'));
@@ -206,6 +314,7 @@ function ensureAudio(): HTMLAudioElement {
   audio.addEventListener('playing', () => {
     audioLog.add('element playing');
     if (demo) return;
+    failed.clear();
     tracker?.playing(Date.now());
     set({ playing: true });
     setPlaybackState('playing');
@@ -216,6 +325,9 @@ function ensureAudio(): HTMLAudioElement {
     clockSteady = false;
     tracker?.paused(Date.now(), !audio!.ended);
     if (demo) return;
+    // The end of an own song is no pause: the next one follows (`advance` says so when none does). Saying "paused" for
+    // that moment let a session's music in between two own songs.
+    if (audio!.ended && !governed()) return;
     set({ playing: false });
     setPlaybackState('paused');
     updatePositionState();
@@ -242,16 +354,40 @@ function ensureAudio(): HTMLAudioElement {
   });
   audio.addEventListener('ended', () => {
     audioLog.add('element ended');
+    // M13 WP-E (P13): in a synced session the song change is the host's event; an element that ends early waits.
+    if (governed()) return void closeSafely('completed');
     void advance(true);
   });
   audio.addEventListener('error', () => {
     audioLog.add('element error', { code: audio!.error?.code ?? null });
-    set({ error: 'This file could not be played here.' });
-    void advance(false, 'error'); // not `auto`: Repeat one must not replay a file that can't play
+    if (governed() && state.queue.current) {
+      // M13 WP-E: this device can't play it; the session goes on without it (the sync engine stops asking for it).
+      unplayableHere.add(state.queue.current);
+      return void closeSafely('error');
+    }
+    songFailed(!audio!.paused);
   });
-  document.addEventListener('visibilitychange', () => tracker?.visibility(Date.now(), document.hidden));
   watchPage();
   return audio;
+}
+
+/** Songs in a row whose file could not be played (any sound clears it): a list of only such songs must come to a stop. */
+const failed = new Set<string>();
+/** The playing (or, `wanted` false, only waiting) song's file cannot be played here. */
+function songFailed(wanted: boolean) {
+  const id = state.queue.current;
+  const title = state.track?.title ?? 'This song';
+  set({ error: 'This file could not be played here.' });
+  // Nobody pressed Play (a song restored after a reload, or paused): the next one must not start by itself.
+  if (!wanted) return notify(`${title} can’t be played here`);
+  if (id && failed.has(id)) {
+    audio?.pause();
+    set({ playing: false });
+    return notify('None of these songs can be played here');
+  }
+  if (id) failed.add(id);
+  notify(`${title} can’t be played here, skipped`);
+  void advance(false, 'error'); // not `auto`: Repeat one must not replay a file that can't play
 }
 
 /** Page lifecycle + output devices: logged, and each one re-checks the invariant (a phone lock, a Bluetooth switch). */
@@ -261,6 +397,7 @@ function watchPage() {
   pageWatched = true;
   const on = (target: EventTarget | undefined, ev: string, fn: () => void, capture = false) => target?.addEventListener?.(ev, fn, capture);
   on(document, 'visibilitychange', () => {
+    tracker?.visibility(Date.now(), document.hidden);
     audioLog.add(`page ${document.visibilityState}`, { playing: !!audio && !audio.paused, ctx: ctx?.state ?? null });
     clockSteady = false;
     checkAudio('visibility');
@@ -282,8 +419,28 @@ function applyGain() {
   else if (audio) audio.volume = heard();
 }
 
-function ensureGraph() {
-  if (ctx || !audio) return;
+/**
+ * Ask the AudioContext to run, WITHOUT making the song wait for it (2026-12-19 phone test: "clicking play doesnt work"
+ * from Android's notification). Chrome on Android interrupts the context of a page that is paused in the background;
+ * resume() is then refused, or never settles, until the page plays again. Awaiting it before element.play() meant the
+ * song never started. The element starts first; that ends the interruption, and the retries bring the context back
+ * (also while the page is hidden: the listener just pressed Play).
+ */
+let wakeSeq = 0;
+function wakeContext(why: string, tries = 4) {
+  const my = ++wakeSeq;
+  const ask = (n: number) => {
+    const c = ctx;
+    if (!c || my !== wakeSeq || (c.state as string) === 'running' || c.state === 'closed') return;
+    audioLog.add('AudioContext resume asked', { why, state: c.state, n, hidden: typeof document !== 'undefined' && document.hidden });
+    c.resume().catch((e: unknown) => audioLog.add('AudioContext resume refused', { error: e instanceof Error ? e.name : String(e) }));
+    if (n < tries) setTimeout(() => audio && !audio.paused && ask(n + 1), 250 * 2 ** (n - 1)); // 0.25, 0.5, 1 s
+  };
+  ask(1);
+}
+
+function ensureGraph(allowed = false) {
+  if (ctx || !audio || (!allowed && untouchedHost())) return;
   try {
     ctx = new AudioContext();
     const c = ctx as AudioContext & { outputLatency?: number };
@@ -306,6 +463,7 @@ function ensureGraph() {
       wake();
     });
     const src = ctx.createMediaElementSource(audio);
+    audio.volume = 1; // the volume is the gain node's from here on (a slider moved before the first Play counted twice)
     gain = ctx.createGain();
     gain.gain.value = heard();
     analyser = ctx.createAnalyser();
@@ -313,7 +471,7 @@ function ensureGraph() {
     // EQ / filters / effects sit between the song and the volume (fx.ts); flat = transparent. The speed is not fx's:
     // rateOwner writes it (and the sound subscription above re-applies both).
     fx = createFx(ctx);
-    fx.apply(sound.get());
+    fx.apply(heardSound());
     src.connect(fx.input);
     fx.output.connect(gain);
     gain.connect(ctx.destination);
@@ -347,17 +505,30 @@ function ensureGraph() {
     ctx = null;
     audio.volume = heard();
   }
+  if (audio.muted) {
+    // The end of a silent start, also when the touch came before its stream did.
+    audio.muted = false;
+    silentOut = null;
+    if (state.silent) set({ silent: 0 }); // (the session now takes the graph's sound, with the effects)
+  }
 }
 
 // ---------- files ----------
-async function fileFor(t: Track): Promise<File> {
+/** The song's folder cannot be read now. `again`: one click on Reconnect helps (else it has to be opened again). */
+class FolderClosed extends Error {
+  constructor(readonly folderId: string, readonly folder: string, readonly again: boolean) {
+    super(again ? `“${folder}” needs your permission to be read.` : `Open “${folder}” again to play its songs.`);
+  }
+}
+async function fileFor(t: Track, ask = true): Promise<File> {
   const session = sessionFiles.get(t.folderId)?.get(t.fileKey);
   if (session) return session;
   const folder = libraryStore.get().folders.find((f) => f.id === t.folderId);
-  if (!folder?.handle) throw new Error('Open the folder again to play this song.');
+  if (!folder?.handle) throw new FolderClosed(t.folderId, folder?.name ?? 'The folder', false);
   // Inside the click that started playback, so the browser may show its permission prompt.
-  if ((await folderPermission(folder.handle, false, 'read')) !== 'granted' && (await folderPermission(folder.handle, true, 'read')) !== 'granted') {
-    throw new Error('Permission to read the music folder was not given.');
+  // (`ask` false: the music moved on by itself, nobody clicked, so nobody is asked)
+  if ((await folderPermission(folder.handle, false, 'read')) !== 'granted' && (!ask || (await folderPermission(folder.handle, true, 'read')) !== 'granted')) {
+    throw new FolderClosed(t.folderId, folder.name, true);
   }
   const parts = t.fileKey.split('/');
   let dir: FileSystemDirectoryHandle = folder.handle;
@@ -365,44 +536,170 @@ async function fileFor(t: Track): Promise<File> {
   return (await dir.getFileHandle(parts[parts.length - 1])).getFile();
 }
 
+/**
+ * M13 WP-D: `fileFor` generalised. Where the element's bytes come from: a song of this device's library -> its File ->
+ * a Blob URL (as before); a session song -> the session code's source (the service-worker URL of the session byte
+ * cache, or the whole verified file as a Blob URL when no worker controls the page), after its checks.
+ */
+export async function sourceFor(t: Track | SessionTrack, ask = true): Promise<{ url: string; kind: 'file' | 'sw' | 'blob' | 'local'; revoke: () => void }> {
+  if (isSessionTrack(t)) {
+    const p = getSessionProvider();
+    if (!p) throw new SessionUnplayable('gone');
+    return p.source(t);
+  }
+  const url = URL.createObjectURL(await fileFor(t, ask));
+  return { url, kind: 'file', revoke: () => URL.revokeObjectURL(url) };
+}
+function takeSource(el: HTMLAudioElement, src: { url: string; revoke: () => void }) {
+  revokeSrc?.();
+  objectUrl = src.url;
+  revokeSrc = src.revoke;
+  el.src = src.url;
+}
+
+/* ---------- M13 WP-D: session songs (flag on only; nothing here runs otherwise) ---------- */
+/** Session songs the player holds, by queue id (sessionTrackId). */
+const sessionTracks = new Map<string, SessionTrack>();
+/** T6: this device's own queue, set aside while the session queue plays. */
+let aside: PlayerSnapshot | null = null;
+/** Session songs that cannot play on this device (F2, a failed check): skipped when their turn comes. */
+const unplayableHere = new Set<string>();
+/** M13 WP-E: the session queue plays and the sync engine governs it (its controls are requests to the host). */
+const governed = () => aside !== null && getSessionGovernor() !== null;
+/** M13: this device's own list while the session plays (it is set aside), or null. Its changes land in the aside. */
+const asideQueue = () => (governed() && aside ? aside.queue : null);
+const ownQueue = (): QueueState => asideQueue() ?? state.queue;
+function setOwnQueue(queue: QueueState) {
+  if (!asideQueue() || !aside) return set({ queue });
+  aside = { ...aside, queue };
+  set({});
+}
+/** The list that is this device's own, also while a session song plays (the Queue card's Local side). */
+export const useOwnQueue = () => usePlayerSel(ownQueue);
+/** Hand a control to the sync engine instead of doing it here; true when it did. */
+function toGovernor(op: GovernorOp, sec?: number): boolean {
+  const g = governed() ? getSessionGovernor() : null;
+  if (!g) return false;
+  audioLog.add('control to the session', { op });
+  g.request(op, sec);
+  return true;
+}
+
+/** Apply whose sound plays (the owner's, or null = this device's own) to the chain and the speed owner. */
+function setOwnerSound(o: OwnerSound | null) {
+  const before = heardSound();
+  set({ ownerSound: o });
+  const now = heardSound();
+  if (now === before) return;
+  fx?.apply(now);
+  rateOwner.apply(o ? 'owner sound' : 'own sound');
+  clockSteady = false;
+  audioLog.add(o ? "playing the owner's sound" : 'own sound back', o ? { ver: o.ver, speed: o.sound.on ? o.sound.speed : 1, preset: o.sound.preset } : undefined);
+}
+
+/** Leave session mode without loading anything: the own queue is back (used before an own list starts). */
+function dropSessionMode(): PlayerSnapshot | null {
+  const s = aside;
+  if (!s) return null;
+  aside = null;
+  sessionTracks.clear();
+  setSessionKeys([]);
+  set({ sessionMode: false, session: null, queue: s.queue, source: s.source });
+  setOwnerSound(null);
+  rateOwner.setNudge(1, 'session off');
+  return s;
+}
+
+/** A session song can't play here: say so once, skip it (it goes to Skipped), keep the music going. */
+async function skipUnplayable(id: string, autoplay: boolean, title: string, why: UnplayableWhy): Promise<void> {
+  unplayableHere.add(id);
+  audioLog.add('session song unplayable here', { why });
+  notify(`${title} can't play on this device, skipped`);
+  const q = skipMissing(state.queue, id);
+  set({ queue: q });
+  if (!q.current || q.ended || unplayableHere.has(q.current)) {
+    audio?.pause();
+    set({ playing: false });
+    return;
+  }
+  await load(q.current, autoplay);
+}
+
 // ---------- listening log ----------
 let tracker: PlayTracker | null = null;
-let session = 1;
-let lastEnd = 0;
 let checkpointTimer: number | undefined;
 
 async function closePlay(reason: EndReason) {
   if (!tracker) return;
   const row = tracker.end(Date.now(), reason);
   tracker = null;
-  lastEnd = Date.now();
+  listeningSession.ended();
   window.clearInterval(checkpointTimer);
+  const keep = row.heard > 0 || reason === 'completed';
+  // M14 leftovers: the finished row goes into the synchronous journal first, so a reload during the IndexedDB write
+  // below cannot lose it (the next load replays it, once).
+  if (keep) journalEnded(row);
+  else journalDone(row);
   const d = await libraryDb();
-  await d.delete('meta', 'currentPlay');
-  if (row.heard > 0 || reason === 'completed') await logPlay(d, row, addToRollup, localDay(row.t0, row.tz).day);
+  await d.delete('meta', tabKey('currentPlay'));
+  if (keep) {
+    await logPlay(d, row, addToRollup, localDay(row.t0, row.tz).day);
+    journalDone(row);
+  }
 }
 
 function openPlay(t: Track, startSec: number) {
-  if (Date.now() - lastEnd > 10 * 60_000) session++; // a new listening session after a 10-minute gap
+  // M11a: the stored listening session (it survives reloads and gaps; session.ts `sessionRules` keeps the old gap rule).
+  const session = listeningSession.forPlay();
   tracker = new PlayTracker(
-    { trackKey: t.trackKey, d: t.durationMs, src: state.source, shuffle: state.queue.shuffle, repeat: state.queue.repeat, vol: Math.round(state.volume * 100), device: deviceClass(), installed: matchMedia('(display-mode: standalone)').matches, session },
+    { trackKey: t.trackKey, d: t.durationMs, src: state.source, shuffle: state.queue.shuffle, repeat: state.queue.repeat, vol: Math.round(state.volume * 100), device: deviceClass(), installed: matchMedia('(display-mode: standalone)').matches, session, ...(state.session && state.session.trackKey === t.trackKey ? { inSession: true as const } : {}) },
     Date.now(),
     startSec * 1000,
     new Date().getTimezoneOffset(),
   );
   // Checkpoint every 15 s: a crash or a closed tab becomes a 'recovered' row on the next start.
   checkpointTimer = window.setInterval(() => {
-    if (tracker) void libraryDb().then((d) => d.put('meta', tracker!.checkpoint(Date.now()), 'currentPlay'));
+    if (tracker) void libraryDb().then((d) => d.put('meta', tracker!.checkpoint(Date.now()), tabKey('currentPlay')));
   }, 15_000);
 }
 
-/** On start: turn a leftover checkpoint (crash, closed tab) into a log row. */
+/**
+ * On start: turn a leftover checkpoint (crash, closed tab) into a log row. M14 leftovers: also the play journal
+ * (playJournal.ts: the synchronous checkpoint from the page going hidden / away, and finished rows whose IndexedDB
+ * write had not landed), one row per play, never a second row for a play the log already has.
+ * Each tab keeps its own checkpoint and journal. A song another open tab is still playing is that tab's to log: only
+ * this tab's own leftovers (a reload) and those of tabs that are gone are turned into rows.
+ */
 export async function recoverCheckpoint(): Promise<void> {
-  const d = await libraryDb();
-  const row = (await d.get('meta', 'currentPlay')) as PlayRow | undefined;
-  if (!row) return;
-  await d.delete('meta', 'currentPlay');
-  if (row.heard > 0) await logPlay(d, row, addToRollup, localDay(row.t0, row.tz).day);
+  await oneTabAtATime('recover', async () => {
+    const d = await libraryDb();
+    const open = await otherTabs();
+    const left = new Map<string, { journal: string; play: string }>();
+    for (const [journal, tab] of journalKeys()) left.set(tab, { journal, play: tabKey('currentPlay', tab) });
+    if (tabId()) for (const k of await d.getAllKeys('meta')) if (String(k) === 'currentPlay' || String(k).startsWith('currentPlay:')) left.set(String(k).slice('currentPlay:'.length), { journal: tabKey(JOURNAL_KEY, String(k).slice('currentPlay:'.length)), play: String(k) });
+    for (const [tab, keys] of left) if (!open.has(tab)) await recoverTab(d, keys.journal, keys.play);
+  });
+}
+async function recoverTab(d: Awaited<ReturnType<typeof libraryDb>>, journalKey: string, playKey: string): Promise<void> {
+  const row = (await d.get('meta', playKey)) as PlayRow | undefined;
+  const journal = readJournal(undefined, journalKey);
+  const rows = rowsToRecover(journal, row);
+  if (row) await d.delete('meta', playKey);
+  for (const r of rows) {
+    if (!(await alreadyLogged(d, r))) await logPlay(d, r, addToRollup, localDay(r.t0, r.tz).day);
+    journalDone(r, undefined, journalKey);
+  }
+  // checkpoints that needed no row (nothing heard) leave the journal too
+  for (const r of [...journal.open, ...journal.ended]) if (!rows.some((x) => playId(x) === playId(r))) journalDone(r, undefined, journalKey);
+}
+
+/** The log already holds this play (same start + song): a journal row whose IndexedDB write did land. */
+async function alreadyLogged(d: Awaited<ReturnType<typeof libraryDb>>, r: PlayRow): Promise<boolean> {
+  try {
+    return (await d.getAllFromIndex('plays', 'byT0', r.t0)).some((x) => x.trackKey === r.trackKey);
+  } catch {
+    return false;
+  }
 }
 
 // ---------- playback ----------
@@ -416,43 +713,98 @@ const isMissingFile = (e: unknown) => e instanceof DOMException && e.name === 'N
  * queue card show another, and the cut-short play() ("interrupted by a new load") marked the player paused.
  */
 let loadSeq = 0;
+/**
+ * 2026-12-19 phone test ("the positions of the sections are off then they snap into place ... every time i click next"):
+ * between naming the new song and putting its file into the element, the element still holds the OLD song. Its length
+ * and position must not be shown under the new title. `fileSeq` = the load whose file is in the element.
+ */
+let fileSeq = 0;
+let naming = false;
+const switching = () => naming && fileSeq !== loadSeq;
+const tagDuration = (t: Track | null) => (t && t.durationMs > 0 ? t.durationMs / 1000 : 0);
 
-async function load(id: string | null, autoplay: boolean, startSec = 0, chain?: SkipChain): Promise<void> {
+async function load(id: string | null, autoplay: boolean, startSec = 0, chain?: SkipChain, byItself = false): Promise<void> {
   if (demo) dropDemo(); // a real song takes over from the picker's demo clock
-  const el = ensureAudio();
+  let el = ensureAudio();
   const my = ++loadSeq;
   if (!id) {
     el.pause();
     set({ track: null, playing: false, position: 0 });
     return;
   }
-  const t = tracksById().get(id) ?? null;
+  // M13 WP-D: a session song (another device's file) or a song of this library.
+  const st = isSessionId(id) ? (sessionTracks.get(id) ?? null) : null;
+  const t = st ? viewTrack(st) : (tracksById().get(id) ?? null);
   if (!t) return skipOver(id, autoplay, chain);
-  set({ track: t, error: null, position: startSec });
+  if (st && unplayableHere.has(id)) return skipUnplayable(id, autoplay, t.title, 'format');
+  naming = true;
+  set({ track: t, session: st, error: null, position: startSec, duration: tagDuration(t) });
   try {
-    const file = await fileFor(t);
-    if (my !== loadSeq) return;
-    if (objectUrl) URL.revokeObjectURL(objectUrl);
-    objectUrl = URL.createObjectURL(file);
-    el.src = objectUrl;
+    const src = await sourceFor(st ?? t, !byItself);
+    if (my !== loadSeq) return void src.revoke();
+    // Q1/Q3: the owner's sound is in place before the first sample of its song (own songs: this device's sound).
+    const os = st ? await getSessionProvider()?.sound(st).catch(() => null) : null;
+    if (my !== loadSeq) return void src.revoke();
+    setOwnerSound(os ?? null);
+    el = ensureAudio(); // (a silent start may have changed the element while the file was opened)
+    fileSeq = my;
+    takeSource(el, src);
     newFile();
+    if (st) getSessionProvider()?.started?.(st);
     if (startSec) el.currentTime = startSec;
     if (autoplay) openPlay(t, startSec);
     updateMediaSession(t);
     saveResume();
     if (chain) reportMissing(chain);
     if (autoplay) {
-      ensureGraph();
-      await ctx?.resume();
-      if (my !== loadSeq) return;
-      await el.play();
+      await begin(el, 'load');
     }
   } catch (e) {
     if (my !== loadSeq) return; // a newer load took over: only its outcome counts
+    naming = false; // no new file came: the element's own clock counts again
     if (isMissingFile(e)) return skipOver(id, autoplay, chain, t.title);
+    if (e instanceof SessionUnplayable) return skipUnplayable(id, autoplay, t.title, e.why);
     if (e instanceof DOMException && e.name === 'AbortError') return; // play() cut short by a pause: not an error
-    set({ error: e instanceof Error ? e.message : String(e), playing: false });
+    if (e instanceof DOMException && e.name === 'NotSupportedError') return; // the element's own `error` event handles it
+    if (e instanceof FolderClosed && byItself && !st) return skipFolder(e, t);
+    // The song before must not stay in the player under this title (Play would go on with it).
+    if (fileSeq !== my) dropSource(ensureAudio());
+    const why = refused(e) ? NEEDS_TAP : e instanceof Error ? e.message : String(e);
+    set({ error: why, playing: false });
+    notify(e instanceof FolderClosed || refused(e) ? why : `${t.title} couldn’t be played: ${why}`, e instanceof FolderClosed && e.again ? e.folderId : undefined);
   }
+}
+const NEEDS_TAP = 'The browser needs one tap here before it plays sound.';
+
+/** The element holds nothing: Play then loads the song that is Now. */
+function dropSource(el: HTMLAudioElement) {
+  el.pause();
+  revokeSrc?.();
+  revokeSrc = null;
+  objectUrl = null;
+  el.removeAttribute?.('src');
+  el.load?.();
+}
+
+/** The music moved on by itself to a song whose folder is closed: all its songs are passed over in one go. */
+async function skipFolder(e: FolderClosed, t: Track): Promise<void> {
+  const byId = tracksById();
+  let q = state.queue;
+  let n = 0;
+  const seen = new Set<string>();
+  while (q.current && !q.ended && !seen.has(q.current) && (byId.get(q.current)?.folderId ?? t.folderId) === e.folderId) {
+    seen.add(q.current);
+    n++;
+    q = skipMissing(q, q.current);
+  }
+  set({ queue: q });
+  notify(`${n === 1 ? t.title : `${n} songs`} skipped. ${e.message}`, e.again ? e.folderId : undefined);
+  if (!q.current || q.ended || seen.has(q.current)) {
+    dropSource(ensureAudio());
+    set({ playing: false });
+    return;
+  }
+  await load(q.current, true, 0, undefined, true);
 }
 
 /* RL-3 / I4: a missing song is skipped (it goes to Skipped, never Removed) and playback continues. The note is shown
@@ -496,6 +848,24 @@ async function closeSafely(reason: EndReason) {
   }
 }
 
+/**
+ * Session songs wait behind this device's own list (Play next / Add to end, while it plays its own music): instead of
+ * the next own song they start now. The own list is set aside AT that next song and goes on with it afterwards. Repeat
+ * one keeps repeating (as it does for Added songs). Returns true when the session took over.
+ */
+function toWaitingSession(before: QueueState, q: QueueState): boolean {
+  const w = aside || q === before ? null : getAfterOwn();
+  if (!w) return false;
+  const at = w.has('song') ? 'song' : (q.ended || q.round > before.round) && w.has('end') ? 'end' : null;
+  if (!at) return false;
+  audio?.pause();
+  aside = { queue: q, position: 0, playing: false, source: state.source };
+  set({ sessionMode: true, queue: emptyQueue(), playing: false });
+  audioLog.add('session songs after the own list', { at, more: !q.ended });
+  w.start(at, !q.ended);
+  return true;
+}
+
 async function advance(auto: boolean, reason?: EndReason) {
   // An 'ended'/'error' event is about the song that was playing: if the queue moved on while the log row was being
   // written (Next, Previous, a jump at the same moment), it must not move a second time.
@@ -504,11 +874,14 @@ async function advance(auto: boolean, reason?: EndReason) {
   if (seq !== null && seq !== loadSeq) return;
   const before = state.queue;
   const q = next(before, auto);
+  if (toWaitingSession(before, q)) return;
   set({ queue: q });
   if (q.ended) {
     // RP-6: the end of the list keeps the song on the bar, paused at its end; Play starts the List again.
     audio?.pause();
     set({ playing: false });
+    // M13 WP-D open item 3: the session queue ended, so the owner's sound ends too (Play again brings it back).
+    if (aside) setOwnerSound(null);
     return;
   }
   if (q === before) {
@@ -516,11 +889,11 @@ async function advance(auto: boolean, reason?: EndReason) {
       audio!.currentTime = 0;
       const t = state.track;
       if (t) openPlay(t, 0);
-      await audio!.play().catch(() => {});
-    }
+      await audio!.play().catch(() => set({ playing: false }));
+    } else if (audio?.paused) set({ playing: false });
     return;
   }
-  await load(q.current, true);
+  await load(q.current, true, 0, undefined, auto || reason === 'error');
 }
 
 /**
@@ -528,10 +901,27 @@ async function advance(auto: boolean, reason?: EndReason) {
  * is closed, on the queue as it is then: a queue computed before that await could be stale by the time it is written
  * (a song that ended meanwhile already moved the queue), and writing it back would undo that move.
  */
-async function startCurrent(make: (q: QueueState) => QueueState, source: SourceKind): Promise<QueueState | null> {
+let startSeq = 0;
+/** A song of this device was chosen and its file is being opened: it already counts as "own music plays" (a session
+ * song must not take its place meanwhile). */
+let ownStarts = 0;
+const startCurrent = (make: (q: QueueState) => QueueState, source: SourceKind) => asOwnStart(() => startNow(make, source));
+async function asOwnStart<T>(fn: () => Promise<T>): Promise<T> {
+  ownStarts++;
+  set({}); // (told at once: a session's stream goes quiet with the tap, not when the file is open)
+  try {
+    return await fn();
+  } finally {
+    ownStarts--;
+    set({});
+  }
+}
+async function startNow(make: (q: QueueState) => QueueState, source: SourceKind): Promise<QueueState | null> {
   ensureAudio();
   ensureGraph(); // inside the click: an AudioContext created here is allowed to start
+  const my = ++startSeq;
   await closeSafely('picked-other');
+  if (my !== startSeq) return null; // a newer tap wins, whichever log row was slower
   const before = state.queue;
   const q = make(before);
   if (q === before || !q.current) return null;
@@ -550,6 +940,8 @@ export const player = {
    * result while another song plays: it goes first in Added by you instead of cutting the playing song).
    */
   async playList(ids: string[], index: number, source: SourceKind, opts: ListOpts = {}): Promise<'played' | 'queued'> {
+    // P5: playing a list of this device's own songs leaves the session's queue (the own queue comes back first).
+    if (aside && !ids.some(isSessionId)) dropSessionMode();
     const o = { ...opts, playing: state.playing };
     if (isQueueTap(state.queue, ids, o)) {
       set({ queue: playFrom(state.queue, ids, index, undefined, o) });
@@ -561,14 +953,15 @@ export const player = {
   /** The Play pill (`shuffle` false: from the top) or the Shuffle pill (true: a random song first). */
   async playAll(ids: string[], shuffle: boolean, source: SourceKind, opts: ListOpts = {}) {
     if (!ids.length) return;
+    if (aside && !ids.some(isSessionId)) dropSessionMode();
     const salt = Math.floor(Math.random() * 1e6);
     await startCurrent((q) => playAll(q, ids, { ...opts, shuffle }, (q.seed + 1 + salt) >>> 0), source);
   },
   /** D1-C "Update the mix": the shown songs become the List; Now, Played and the round are kept. Returns the queue
    * before, for Undo. */
   updateMix(ids: string[], opts: ListOpts): QueueState {
-    const before = state.queue;
-    set({ queue: updateMix(before, ids, opts) });
+    const before = ownQueue();
+    setOwnQueue(updateMix(before, ids, opts));
     return before;
   },
   /**
@@ -577,27 +970,30 @@ export const player = {
    * Returns false when the List has changed (the radio should stop).
    */
   extendList(ids: string[], label: string): boolean {
-    const q = state.queue;
+    const q = ownQueue();
     if (q.label !== label || q.origin !== 'radio') return false;
-    set({ queue: extendList(q, ids) });
+    setOwnQueue(extendList(q, ids));
     return true;
   },
   /** M8 chat: everything after the playing song becomes `ids` (a new List named `label`); the song keeps playing. */
   replaceUpcoming(ids: string[], opts: ListOpts): boolean {
-    const q = state.queue;
+    const q = ownQueue();
     const n = replaceUpcoming(q, ids, opts);
     if (n === q) return false;
-    set({ queue: n, source: 'chat' });
+    setOwnQueue(n);
+    if (!aside) set({ source: 'chat' });
     return true;
   },
   /** Undo "Update the mix" (only while the same song is still Now). */
   undoMix(before: QueueState) {
-    if (state.queue.current === before.current) set({ queue: { ...before, history: state.queue.history } });
+    if (ownQueue().current === before.current) setOwnQueue({ ...before, history: ownQueue().history });
   },
   /** M8 chat Undo: the queue, song, position and play/pause state as they are now (put back with `restore`). */
   snapshot(): PlayerSnapshot {
     return { queue: state.queue, position: audio && state.track ? audio.currentTime || state.position : state.position, playing: state.playing, source: state.source };
   },
+  /** The same of this device's own list, also while a session song sits in front of it. */
+  ownSnapshot: (): PlayerSnapshot => (aside ? { queue: aside.queue, position: aside.position, playing: false, source: aside.source } : player.snapshot()),
   /**
    * M8 chat Undo: put back a `snapshot()` exactly (the queue as it was, every list in it, the song, its position and
    * play/pause). The same song only seeks; another song is loaded again at the saved position.
@@ -619,6 +1015,7 @@ export const player = {
   },
   async toggle() {
     if (demo) return demoToggle();
+    if (toGovernor('toggle')) return;
     const el = ensureAudio();
     if (state.queue.ended) {
       // RP-6: Play after the end starts the List again (Added by you first).
@@ -626,14 +1023,21 @@ export const player = {
       return;
     }
     if (!state.track) return;
-    ensureGraph();
-    await ctx?.resume();
     // A song restored after a reload whose file was not readable without a prompt has no source yet (restoreResume):
     // load it here, inside the tap (a folder may ask for permission again; a lost one says "Open the folder again").
     if (el.paused && !el.src && state.queue.current) return load(state.queue.current, true, state.position);
     if (el.paused) {
       if (!tracker) openPlay(state.track, el.currentTime);
-      await el.play().catch((e: unknown) => set({ error: String(e) }));
+      await begin(el, 'play').catch((e: unknown) => {
+        audioLog.add('play refused', { error: e instanceof Error ? e.name : String(e), hidden: document.hidden, ctx: ctx?.state ?? null });
+        // A pause right after a play cuts it short: not an error.
+        if (!(e instanceof DOMException && e.name === 'AbortError')) {
+          if (e instanceof DOMException && e.name === 'NotSupportedError') return void songFailed(true);
+          const why = refused(e) ? NEEDS_TAP : String(e);
+          set({ error: why });
+          notify(why);
+        }
+      });
     } else el.pause();
   },
   /**
@@ -642,20 +1046,20 @@ export const player = {
    */
   async play() {
     if (demo) return void (!state.playing && demoToggle());
-    if (audio && !audio.paused) {
-      if (ctx && ctx.state !== 'running' && ctx.state !== 'closed') await ctx.resume().catch(() => {});
-      return;
-    }
+    if (toGovernor('play')) return;
+    if (audio && !audio.paused) return wakeContext('play while playing');
     await player.toggle();
   },
   /** Exactly "pause": already paused does nothing (never starts the song). */
   pause() {
     if (demo) return void (state.playing && demoToggle());
+    if (toGovernor('pause')) return;
     if (audio && !audio.paused) audio.pause();
   },
-  next: () => (demo ? Promise.resolve() : advance(false, 'next')),
+  next: () => (demo ? Promise.resolve() : toGovernor('next') ? Promise.resolve() : advance(false, 'next')),
   async prev() {
     if (demo) return void set({ position: 0 });
+    if (toGovernor('prev')) return;
     const pos = audio?.currentTime ?? 0;
     if (previous(state.queue, pos).restart) {
       if (audio) audio.currentTime = 0;
@@ -671,6 +1075,7 @@ export const player = {
   },
   seek(sec: number) {
     if (demo) return void (Number.isFinite(sec) && set({ position: Math.max(0, Math.min(sec, state.duration)), playing: sec < state.duration && state.playing }));
+    if (Number.isFinite(sec) && toGovernor('seek', Math.max(0, sec))) return;
     if (audio && Number.isFinite(sec)) audio.currentTime = Math.max(0, Math.min(sec, audio.duration || sec));
   },
   setVolume(v: number) {
@@ -678,7 +1083,7 @@ export const player = {
     // Moving the volume unmutes (the slider shows 0 while muted).
     set({ volume: vol, muted: false });
     applyGain();
-    localStorage.setItem('clearsky-music-jukebox-volume', String(vol));
+    saveLocal('clearsky-music-jukebox-volume', String(vol));
   },
   /** Mute or unmute; the volume setting is kept. */
   setMuted(m: boolean) {
@@ -686,28 +1091,56 @@ export const player = {
     set({ muted: m });
     applyGain();
   },
-  shuffle: (on: boolean) => set({ queue: setShuffle(state.queue, on) }),
-  repeat: (mode: RepeatMode) => set({ queue: setRepeat(state.queue, mode) }),
-  addUpNext: (ids: string[], playNext: boolean) => set({ queue: addUpNext(state.queue, ids, playNext) }),
+  shuffle: (on: boolean) => setOwnQueue(setShuffle(ownQueue(), on)),
+  repeat: (mode: RepeatMode) => setOwnQueue(setRepeat(ownQueue(), mode)),
+  /** Play next / Add to queue. One copy (queue.ts queueRules, D6 C): a song already waiting moves. Returns what happened
+   * (added / moved / already playing), for the toast. */
+  addUpNext(ids: string[], playNext: boolean) {
+    const outcome = addOutcome(ownQueue(), ids);
+    setOwnQueue(addUpNext(ownQueue(), ids, playNext));
+    return outcome;
+  },
   /** What plays next (the bar's fan): the card's rows, then the next round under Repeat all (I4). */
-  upcoming: (limit?: number) => comingUp(state.queue, limit),
-  removeUpcoming: (k: number) => set({ queue: removeUpcoming(state.queue, k) }),
-  removeFromNextRound: (i: number) => set({ queue: removeFromNextRound(state.queue, i) }),
-  bringBack: (ids?: string[]) => set({ queue: bringBack(state.queue, ids) }),
-  promoteUpcoming: (k: number) => set({ queue: promoteUpcoming(state.queue, k) }),
+  upcoming: (limit?: number) => comingUp(ownQueue(), limit),
+  removeUpcoming: (k: number) => setOwnQueue(removeUpcoming(ownQueue(), k)),
+  removeFromNextRound: (i: number) => setOwnQueue(removeFromNextRound(ownQueue(), i)),
+  bringBack: (ids?: string[]) => setOwnQueue(bringBack(ownQueue(), ids)),
+  promoteUpcoming: (k: number) => setOwnQueue(promoteUpcoming(ownQueue(), k)),
+  /** M12 WP4 (a guest's P8 reorder): move the k-th upcoming row `by` places inside its own part (queue.ts). */
+  moveUpcoming: (k: number, by: number) => setOwnQueue(moveUpcoming(ownQueue(), k, by)),
+  /** This device's own list, also while a session song plays. */
+  ownQueue,
   /** Clear Added by you; returns what was cleared (for Undo: `addUpNext(ids, true)`). */
   clearUpNext: (): string[] => {
-    const ids = state.queue.upNext;
-    set({ queue: clearUpNext(state.queue) });
+    const ids = ownQueue().upNext;
+    setOwnQueue(clearUpNext(ownQueue()));
     return ids;
   },
-  unskip: (ids: string[]) => set({ queue: unskip(state.queue, ids) }),
+  unskip: (ids: string[]) => setOwnQueue(unskip(ownQueue(), ids)),
+  /** M11a "Clear queue" (queue.ts clearQueue): the playing song keeps playing, everything after it goes. Returns the
+   * queue before (for Undo: `undoClear`), or null when there was nothing to clear. */
+  clearQueue(): QueueState | null {
+    const before = ownQueue();
+    const q = clearQueue(before);
+    if (q === before) return null;
+    setOwnQueue(q);
+    return before;
+  },
+  /** Undo "Clear queue": the queue before comes back (Played and the playing song as they are now). Only while the same
+   * song is Now; returns whether it did. */
+  undoClear(before: QueueState): boolean {
+    const now = ownQueue();
+    if (now.current !== before.current) return false;
+    setOwnQueue({ ...before, history: now.history, ended: now.ended });
+    return true;
+  },
   /** Undo for Clear / removing an Added row: put Added by you back as it was. */
-  restoreUpNext: (ids: string[]) => set({ queue: { ...state.queue, upNext: [...ids] } }),
+  restoreUpNext: (ids: string[]) => setOwnQueue({ ...ownQueue(), upNext: [...ids] }),
   /** Play the k-th upcoming row now (a tap in the queue). Returns the Left songs it jumped over (for Undo). */
   async jumpTo(k: number): Promise<string[]> {
-    const target = queueRows(state.queue)[k];
+    const target = queueRows(ownQueue())[k];
     if (!target) return [];
+    if (asideQueue()) return asOwnStart(async () => (await player.leaveSession(), player.jumpTo(k))); // a song of the own list: that list is back first
     let skipped: string[] = [];
     // The row is found again by what it is, on the queue as it is after the await (it may have moved by then).
     await startCurrent((before) => {
@@ -721,7 +1154,182 @@ export const player = {
     }, 'queue');
     return skipped;
   },
+  /**
+   * M13 WP-D (T6): play session songs (another device's files) from `index`. The first call sets this device's own
+   * queue aside (it comes back with `leaveSession`); the session queue starts with Repeat and Shuffle off (P12: the
+   * host's queue governs).
+   */
+  async playSession(tracks: readonly SessionTrack[], index: number): Promise<void> {
+    if (!tracks[index]) return;
+    if (!aside) {
+      await closeSafely('picked-other');
+      audio?.pause();
+      // (looked at again after the wait: two session songs in quick succession must not set the session's own list aside)
+      aside ??= { ...player.snapshot(), playing: false };
+      set({ sessionMode: true, queue: emptyQueue(), playing: false });
+      audioLog.add('session mode on');
+    }
+    for (const t of tracks) sessionTracks.set(sessionTrackId(t.sid), t);
+    setSessionKeys([...sessionTracks.values()].map((t) => t.trackKey));
+    const ids = tracks.map((t) => sessionTrackId(t.sid));
+    await startCurrent((q) => playFrom(q, ids, index, undefined, { label: 'the remote mix', origin: 'other' }), 'queue');
+  },
+  /** M13 WP-D (T6): the session is over for this device: its own queue comes back, paused where it was, and its own
+   *  sound with it. Nothing to do outside session mode. */
+  async leaveSession(): Promise<void> {
+    if (!aside) return;
+    const my = ++loadSeq;
+    audio?.pause(); // silent at once (the session's bytes are being wiped); then the log row closes
+    await closeSafely('stopped');
+    const s = dropSessionMode();
+    unplayableHere.clear();
+    if (!s) return;
+    const t = s.queue.current ? (tracksById().get(s.queue.current) ?? null) : null;
+    set({ track: t, position: s.position, duration: tagDuration(t), playing: false, error: null });
+    audioLog.add('session mode off', { own: !!t });
+    revokeSrc?.();
+    revokeSrc = null;
+    objectUrl = null;
+    const el = audio;
+    if (!el) return;
+    // No src (and a fresh pipeline): Play then loads the own song inside the tap (toggle's `!el.src` path).
+    el.removeAttribute?.('src');
+    el.load?.();
+    if (!t) return;
+    // Like restoreResume: the file loads now only if it needs no permission prompt; else Play loads it (inside a tap).
+    const folder = libraryStore.get().folders.find((f) => f.id === t.folderId);
+    if (!sessionFiles.get(t.folderId)?.has(t.fileKey) && folder?.access !== 'granted') return;
+    try {
+      const src = await sourceFor(t);
+      if (my !== loadSeq) return void src.revoke();
+      fileSeq = my;
+      takeSource(el, src);
+      newFile();
+      el.currentTime = s.position;
+      updateMediaSession(t);
+    } catch {
+      // Play tries again (and may ask)
+    }
+  },
 };
+
+/* M13 WP-D: the player's side of the session seam (sessionTrack.ts). */
+const ownQuiet = () => aside === null && !state.playing && ownHeardAt < sessionSince();
+bindSessionPlayer({
+  playSession: (tracks, index) => player.playSession(tracks, index),
+  leaveSession: () => player.leaveSession(),
+  setOwnerSound(o) {
+    if (state.session?.sid === o.sid && state.session.owner === o.owner) setOwnerSound(o);
+  },
+  markUnplayable(sid, why) {
+    const id = sessionTrackId(sid);
+    if (state.queue.current === id && state.session?.sid === sid) {
+      // It plays now: stop it and go on (the error path, never Repeat one).
+      const t = state.track;
+      void closeSafely('error').then(() => skipUnplayable(id, !audio?.paused, t?.title ?? 'A song', why));
+    } else unplayableHere.add(id);
+  },
+  retryUnplayable: (sid) => void unplayableHere.delete(sessionTrackId(sid)),
+  current: () => state.session,
+  ownerSound: () => state.ownerSound,
+  inSession: () => aside !== null,
+  asideTrack() {
+    const t = aside?.queue.current ? tracksById().get(aside.queue.current) : undefined;
+    return aside && t ? { track: t, position: aside.position } : null;
+  },
+  // (a song left over from an earlier visit is not "on": a queued song must not wait behind it for ever)
+  ownBusy: () => aside === null && !demo && !!state.queue.current && !state.queue.ended && !!state.track && !ownQuiet(),
+  ownQuiet,
+  ownIds() {
+    const q = ownQueue();
+    return new Set([...(q.current ? [q.current] : []), ...q.upNext, ...q.remaining, ...q.source]);
+  },
+  ownModes: () => ({ shuffle: ownQueue().shuffle, repeat: ownQueue().repeat }),
+  setOwnModes(m) {
+    if (m.shuffle !== undefined) player.shuffle(m.shuffle);
+    if (m.repeat) player.repeat(m.repeat);
+  },
+  async resumeOwn() {
+    if (!aside) return;
+    await asOwnStart(async () => {
+      await player.leaveSession();
+      if (!aside && state.track) await player.play();
+    });
+  },
+  /* M13 WP-E: the sync engine's hands on the element (session songs only). */
+  async syncLoad(t, startSec) {
+    const id = sessionTrackId(t.sid);
+    if (unplayableHere.has(id)) return false;
+    const my = loadSeq + 1;
+    if (!aside) {
+      await closeSafely('picked-other');
+      audio?.pause();
+      // (looked at again after the wait: two session songs in quick succession must not set the session's own list aside)
+      aside ??= { ...player.snapshot(), playing: false };
+      set({ sessionMode: true, queue: emptyQueue(), playing: false });
+      audioLog.add('session mode on', { synced: true });
+    } else await closeSafely('next');
+    sessionTracks.set(id, t);
+    setSessionKeys([...sessionTracks.values()].map((x) => x.trackKey));
+    audio?.pause();
+    set({ queue: playFrom(emptyQueue(), [id], 0, undefined, { label: 'the remote mix', origin: 'other' }), source: 'queue', playing: false });
+    // The graph exists and its context runs BEFORE the scheduled start (a resume at that moment would delay it).
+    ensureAudio();
+    ensureGraph();
+    if (ctx && ctx.state !== 'running') void ctx.resume().catch(() => {});
+    await load(id, false, Math.max(0, startSec));
+    return loadSeq === my && state.session?.sid === t.sid && !unplayableHere.has(id);
+  },
+  async syncPlay() {
+    const el = audio;
+    if (!el || !state.session || !el.src) return false;
+    ensureGraph();
+    if (ctx && ctx.state !== 'running') void ctx.resume().catch(() => {});
+    if (!tracker && state.track) openPlay(state.track, el.currentTime);
+    try {
+      await el.play();
+      if (!ctx && !el.muted) ensureGraph(true);
+      return true;
+    } catch (e) {
+      audioLog.add('synced play refused', { error: e instanceof Error ? e.name : String(e) });
+      return false;
+    }
+  },
+  syncPause() {
+    if (audio && !audio.paused) audio.pause();
+  },
+  syncSeek(sec) {
+    if (audio && Number.isFinite(sec)) audio.currentTime = Math.max(0, Math.min(sec, Number.isFinite(audio.duration) ? audio.duration : sec));
+  },
+  setNudge(factor) {
+    rateOwner.setNudge(factor, 'sync');
+  },
+  syncIdle() {
+    if (audio && !audio.paused) audio.pause();
+    rateOwner.setNudge(1, 'sync idle');
+    setOwnerSound(null);
+  },
+  media(): SessionMedia {
+    const el = audio;
+    const want = rateTarget(heardSound());
+    const c = ctx as (AudioContext & { outputLatency?: number }) | null;
+    const latency = c ? (Number(c.outputLatency) || 0) + (Number(c.baseLatency) || 0) : 0;
+    return {
+      sid: state.session?.sid ?? null,
+      t: el ? el.currentTime : 0,
+      paused: el ? el.paused : true,
+      ended: el ? el.ended : false,
+      seeking: el ? el.seeking : false,
+      ready: el ? el.readyState >= 3 : false,
+      duration: el && Number.isFinite(el.duration) ? el.duration : 0,
+      rate: want.rate,
+      keepPitch: want.preservesPitch,
+      nudge: rateOwner.nudge,
+      latency,
+      ownPlaying: aside === null && (state.playing || ownStarts > 0),
+    };
+  },
+});
 
 // ---------- demo clock (picker boards only) ----------
 /**
@@ -851,7 +1459,12 @@ function updatePositionState() {
 }
 
 // ---------- resume ----------
-type Resume = { queue: QueueState; position: number; source: SourceKind };
+/**
+ * Each tab saves its own queue (`resume:<tab>`), so reloading one of two tabs brings back that tab's queue. A new tab
+ * starts from the one that saved last (`lastTab`), as a closed and reopened app always did.
+ */
+type Resume = { queue: QueueState; position: number; source: SourceKind; at?: number };
+export const LAST_TAB_KEY = 'lastTab';
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 function scheduleSave() {
   clearTimeout(saveTimer);
@@ -862,7 +1475,63 @@ function saveResume() {
   if (demo) return; // the demo clock's stub song and position are never saved
   // While paused (or before a restored file loads) the element may not know the position yet: use the store's.
   const position = audio && !audio.paused ? audio.currentTime : state.position;
-  void libraryDb().then((d) => d.put('meta', { queue: state.queue, position, source: state.source } satisfies Resume, 'resume'));
+  // M13 WP-D: session songs are never saved; in session mode the own queue (set aside) is what a reload finds.
+  const r: Resume = aside ? { queue: aside.queue, position: aside.position, source: aside.source } : { queue: state.queue, position, source: state.source };
+  void libraryDb().then((d) => {
+    if (tabId()) ((r.at = Date.now()), void d.put('meta', tabId(), LAST_TAB_KEY));
+    return d.put('meta', r satisfies Resume, tabKey('resume'));
+  });
+  saveKeys(r.queue);
+}
+/** The songs (trackKey) behind the saved queue's file ids, saved when the list changes: a folder that was linked again
+ * gives every file a new id, and the queue must still find its songs. */
+let keysOf: readonly string[] | null = null;
+function saveKeys(q: QueueState) {
+  if (keysOf === q.source) return;
+  keysOf = q.source;
+  const byId = tracksById();
+  const keys: Record<string, string> = {};
+  for (const id of [...(q.current ? [q.current] : []), ...q.upNext, ...q.source]) {
+    const t = byId.get(id);
+    if (t) keys[id] = t.trackKey;
+  }
+  if (Object.keys(keys).length) void libraryDb().then((d) => d.put('meta', keys, tabKey('resumeKeys'))).catch(() => {});
+}
+/** This tab's own record, else the one of the tab that saved last, else the one from before tabs had ids. */
+async function saved(name: 'resume' | 'resumeKeys'): Promise<unknown> {
+  const d = await libraryDb();
+  if (!tabId()) return d.get('meta', name);
+  const last = (await d.get('meta', LAST_TAB_KEY)) as string | undefined;
+  return (await d.get('meta', tabKey(name))) ?? (last ? await d.get('meta', tabKey(name, last)) : undefined) ?? d.get('meta', name);
+}
+/** Queues of tabs that were closed for good: a closed tab can be opened again, so they stay a week. */
+const KEEP_MS = 7 * 86_400_000;
+export async function forgetClosedTabs(now = Date.now()): Promise<void> {
+  if (!tabId()) return;
+  const d = await libraryDb();
+  const keep = (await otherTabs()).add(tabId()).add(String(await d.get('meta', LAST_TAB_KEY)));
+  for (const k of (await d.getAllKeys('meta')).map(String)) {
+    const tab = k.startsWith('resume:') ? k.slice('resume:'.length) : null;
+    if (!tab || keep.has(tab)) continue;
+    const r = (await d.get('meta', k)) as Resume | undefined;
+    if (now - (r?.at ?? 0) > KEEP_MS) for (const name of ['resume', 'resumeKeys']) await d.delete('meta', tabKey(name, tab));
+  }
+}
+async function findAgain(q: QueueState): Promise<QueueState> {
+  const shown = tracksById();
+  const ids = [...new Set([...(q.current ? [q.current] : []), ...q.upNext, ...q.remaining, ...q.source, ...q.skipped, ...q.history])];
+  if (ids.every((id) => shown.has(id))) return q;
+  const keys = ((await saved('resumeKeys').catch(() => null)) ?? {}) as Record<string, string>;
+  const byKey = new Map([...shown.values()].map((t) => [t.trackKey, trackId(t)]));
+  const to = new Map<string, string>();
+  for (const id of ids) {
+    const key = shown.has(id) ? null : (keyOfCopy(id) ?? keys[id]);
+    const now = key ? byKey.get(key) : undefined;
+    if (now) to.set(id, now);
+  }
+  if (!to.size) return q;
+  const map = (l: readonly string[]) => [...new Set(l.map((id) => to.get(id) ?? id))];
+  return { ...q, current: q.current ? (to.get(q.current) ?? q.current) : q.current, upNext: map(q.upNext), remaining: map(q.remaining), source: map(q.source), skipped: map(q.skipped), history: map(q.history) };
 }
 /**
  * Restore the last track, queue and position, PAUSED (no autoplay without a click). An old saved queue is migrated.
@@ -874,9 +1543,10 @@ export async function restoreResume(): Promise<void> {
   // The library loads first (seconds on a big one): a song started meanwhile wins over the saved queue.
   const seq = loadSeq;
   const q0 = state.queue;
-  const r = (await (await libraryDb()).get('meta', 'resume')) as { queue?: unknown; position?: unknown } | undefined;
+  const r = (await saved('resume')) as { queue?: unknown; position?: unknown } | undefined;
   if (!r || loadSeq !== seq || state.queue !== q0) return;
-  let q = migrateQueue(r.queue);
+  let q = await findAgain(migrateQueue(r.queue));
+  if (loadSeq !== seq || state.queue !== q0) return;
   let position = typeof r.position === 'number' && Number.isFinite(r.position) ? r.position : 0;
   const byId = tracksById();
   if (!q.current) {
@@ -909,10 +1579,10 @@ export async function restoreResume(): Promise<void> {
   const folder = libraryStore.get().folders.find((f) => f.id === t.folderId);
   if (sessionFiles.get(t.folderId)?.has(t.fileKey) || folder?.access === 'granted') {
     try {
-      const file = await fileFor(t);
-      if (loadSeq !== seq) return; // a song was started while the file was read
-      objectUrl = URL.createObjectURL(file);
-      el.src = objectUrl;
+      const src = await sourceFor(t);
+      if (loadSeq !== seq) return void src.revoke(); // a song was started while the file was read
+      fileSeq = seq;
+      takeSource(el, src);
       newFile();
       el.currentTime = position;
     } catch (e) {
@@ -922,9 +1592,19 @@ export async function restoreResume(): Promise<void> {
   }
 }
 if (typeof window !== 'undefined') {
+  // M14 leftovers: the IndexedDB write below is async and may not land before the page is gone; the journal write is
+  // synchronous (localStorage). visibilitychange to hidden is the last event a phone reliably fires (pagehide often
+  // does not come when a backgrounded tab is killed).
+  const journalNow = () => {
+    if (tracker) journalCheckpoint(tracker.checkpoint(Date.now()));
+  };
   window.addEventListener('pagehide', () => {
     saveResume();
-    if (tracker) void libraryDb().then((d) => d.put('meta', tracker!.checkpoint(Date.now()), 'currentPlay'));
+    journalNow();
+    if (tracker) void libraryDb().then((d) => d.put('meta', tracker!.checkpoint(Date.now()), tabKey('currentPlay')));
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) journalNow();
   });
   window.setInterval(() => state.playing && saveResume(), 5000);
 }
@@ -933,7 +1613,9 @@ if (typeof window !== 'undefined') {
 export function handlePlayerKey(e: KeyboardEvent): boolean {
   const el = e.target as HTMLElement | null;
   if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return false;
-  if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return false;
+  // (a slider keeps its arrows, but Space does nothing on it: after moving the volume, Space still plays and pauses)
+  const slider = el?.tagName === 'INPUT' && (el as HTMLInputElement).type === 'range';
+  if (el && !(slider && e.code === 'Space') && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return false;
   // 2026-12-18: "Space for pause and play, next and previous arrows to switch tracks".
   // Space plays / pauses even when a button or row has focus (a clicked row kept focus and Space replayed it instead
   // of pausing); Enter still presses the focused button. preventDefault on keydown stops the button's own Space click.

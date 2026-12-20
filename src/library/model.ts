@@ -53,6 +53,8 @@ export const LinkedFolderSchema = z.object({
   linkedAt: z.number(),
   lastScanAt: z.number().nullable(),
   trackCount: z.number().int(),
+  /** The user stopped its scan: it is not taken up again by itself. */
+  stopped: z.boolean().optional(),
 });
 export type LinkedFolder = z.infer<typeof LinkedFolderSchema>;
 

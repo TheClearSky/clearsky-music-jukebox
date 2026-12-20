@@ -1,4 +1,6 @@
-import { useMemo, type ReactNode } from 'react';
+import { lazy, Suspense, useMemo, useState, type ReactNode } from 'react';
+import { useDecks } from './deck';
+import '@/together/ui/session/mix.css';
 import { createFx } from '@/player/fx';
 import { EQ_FREQS, EQ_MAX_DB, HIGHCUT, LOWCUT, PITCH_MAX, PRESETS, fmtHz, fmtPitch, fromFreq, isNeutral, sound, toFreq, useSound, type Sound } from '@/player/sound';
 import { I } from './kit';
@@ -8,6 +10,12 @@ import { SoundSky } from './sound/SoundSky';
 import { SoundTape } from './sound/SoundTape';
 import { SoundBlend } from './sound/SoundBlend';
 import { SoundCards } from './sound/SoundCards';
+import { DownloadSoundButton } from '@/download/open';
+import { usePlayerSel } from '@/player/player';
+
+/** M13 WP-H: the same panel on the OWNER's settings while a session song plays (loaded only then). */
+const OwnerPanel = lazy(() => import('@/together/ui/session/OwnerPanel'));
+const StreamSound = lazy(() => import('@/together/ui/session/OwnerPanel').then((m) => ({ default: m.StreamSound })));
 
 /** R3s: which Sound panel design the card shows (2026-12-11: "sound effects panel looks a bit too generic, experiment"). */
 export type SoundVariant = 'classic' | 'console' | 'pad' | 'sky' | 'tape' | 'cards' | 'blendA' | 'blendB' | 'blendC' | 'blendW1' | 'blendW2' | 'blendW3' | 'blendX1' | 'blendX2' | 'final';
@@ -177,18 +185,45 @@ function EqCurve({ s }: { s: Sound }) {
 /** The Sound card: rises from the bar like the queue. */
 export function SoundCard({ onClose, variant = 'classic' }: { onClose: () => void; variant?: SoundVariant }) {
   const Panel = PANELS[variant];
+  // M13 (Q1/Q3): a song from another device plays with its owner's sound: this panel shows and (P11) edits that one.
+  const owner = usePlayerSel((s) => s.ownerSound);
+  const ownPlays = usePlayerSel((s) => s.playing && !s.session);
+  const decks = useDecks();
+  // Somebody else's effects are what is heard: the switch (2026-12-20: "the effects popover has a remote/local toggle when
+  // it's using someone else's effects ... local is unused when they are controlling it, it should say unused").
+  const theirs = !!owner || (!!decks.remote && !ownPlays);
+  const [side, setSide] = useState<'remote' | 'local'>('remote');
+  const name = owner?.name || decks.remote?.from || 'The host';
   return (
     <>
       <div className="pb-scrim" onClick={onClose} aria-hidden />
       <section className={`pb-qcard pb-scard pb-scard-${variant}`} role="dialog" aria-label="Sound: equalizer and effects">
         <header className="flex items-center justify-between px-4 pt-3">
           <h2 className="pb-qtitle">Sound</h2>
+          <span className="ml-auto flex"><DownloadSoundButton /></span>
           <button type="button" aria-label="Close sound" onClick={onClose} className="px-ibtn">
             <I.close size={20} />
           </button>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <Panel />
+          {theirs && (
+            <div className="mx-snd">
+              <div className="mx-sw is-wide" role="group" aria-label="Whose effects to show">
+                <button type="button" aria-pressed={side === 'remote'} onClick={() => setSide('remote')}>
+                  Remote
+                </button>
+                <button type="button" aria-pressed={side === 'local'} onClick={() => setSide('local')}>
+                  Local · unused
+                </button>
+              </div>
+              {side === 'local' && (
+                <p className="mx-unused" role="status">
+                  <b>Unused right now.</b> You are hearing {name}’s effects. These are your own; they apply again when your own music, or a song you added, plays.
+                </p>
+              )}
+            </div>
+          )}
+          {theirs && side === 'remote' ? <Suspense fallback={null}>{owner ? <OwnerPanel o={owner}><Panel /></OwnerPanel> : <StreamSound><Panel /></StreamSound>}</Suspense> : <Panel />}
         </div>
       </section>
     </>

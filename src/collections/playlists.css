@@ -180,3 +180,37 @@
   .pl-dcard.is-big .pl-dcard-open { padding-right: 12px; padding-bottom: 46px; }
   .pl-dcard.is-big .pl-dacts { top: auto; bottom: 10px; right: 12px; translate: none; }
 }
+
+/* ---------------- M11 WP5 folder playlists ---------------- */
+/* m11r1-c: folder playlists as index-card tabs across the top of the tab. Paper tabs on black, ink text:
+   ink #0b0a08 on #efe6d2 15.9:1; #3d3526 count on #efe6d2 9.8:1; label #f4f1e8 on #000 18.6:1. */
+.pl-fstrip { display: flex; align-items: center; gap: 14px; padding: 14px 28px 4px; }
+.pl-fstrip-k { flex-shrink: 0; font: 800 12px/1 'Barlow Condensed', var(--font-ui); letter-spacing: .32em; text-transform: uppercase; color: #f4f1e8; }
+.pl-fstrip-row { display: flex; gap: 8px; min-width: 0; overflow-x: auto; scrollbar-width: none; padding: 4px 2px 6px; margin: 0; list-style: none; }
+.pl-fstrip-row::-webkit-scrollbar { display: none; }
+.pl-ftab { display: inline-flex; align-items: center; gap: 7px; max-width: 260px; min-height: 40px; padding: 8px 12px 7px; border-radius: 6px 6px 2px 2px;
+  background: #efe6d2; color: #0b0a08; border-bottom: 3px double #3d3526; white-space: nowrap; transition: transform .2s cubic-bezier(.2,.8,.2,1); }
+@media (hover: hover) { .pl-ftab:hover { transform: translateY(-2px); } }
+.pl-ftab:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+.pl-ftab[data-playing] { border-bottom-color: #8e1b1b; }
+.pl-ftab-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 600 15px/1.1 'Cormorant Garamond Variable', 'Cormorant Garamond', serif; }
+.pl-ftab-n { font: 700 12px/1 'Cinzel Variable', serif; color: #3d3526; }
+[data-motion='reduced'] .pl-ftab { transition: none; }
+@media (prefers-reduced-motion: reduce) { .pl-ftab { transition: none; } .pl-ftab:hover { transform: none; } }
+@container (max-width: 767px) {
+  .pl-fstrip { padding: 12px 12px 2px; gap: 10px; }
+}
+
+/* The Queue card's "Playing from ‹playlist› · Open" on the paper Queue cards (M4-R4 a, menu skins): ink, not the dark
+   card's lilac / gold (was unreadable there; seen in the M11 WP5 check with a folder playlist playing). */
+.mk:is(.ms-queue-a, .mk-paper, .mk-card, .mk-strap) .pb-qcard:not(.snd-card) .pl-from { color: var(--mk-ink2); }
+.mk:is(.ms-queue-a, .mk-paper, .mk-card, .mk-strap) .pb-qcard:not(.snd-card) :is(.pl-from b, .pl-from-go) { color: var(--mk-ink); }
+.mk:is(.ms-queue-a, .mk-paper, .mk-card, .mk-strap) .pb-qcard:not(.snd-card) .pl-from-tag { color: var(--mk-ink); border-color: var(--mk-ink); }
+
+/* An opened playlist inside the shell (ProtoA3 LISTS_IN_SHELL): its title wears the title card's own type. */
+.pl-title-edit.is-bare { width: 100%; margin: 0; font: inherit; color: inherit; }
+.pl-basis { flex-shrink: 0; padding: 0 24px 8px; font-size: 13px; line-height: 1.4; color: #cdbde0; }
+@media (max-width: 767.98px) { .pl-basis { padding-inline: 16px; } }
+.pl-title.is-bare { display: inline-flex; align-items: center; max-width: 100%; min-width: 0; }
+.pl-title.is-bare .pl-title-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-title.is-bare .pl-pencil { flex-shrink: 0; }

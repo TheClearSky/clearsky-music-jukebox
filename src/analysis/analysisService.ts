@@ -4,6 +4,7 @@ import type { Track } from '@/library/model';
 import { analyseFile } from './analysisClient';
 import { getAnalysis, putAnalysis } from './cache';
 import { readTrackFile } from './files';
+import { exclusive, tooLongToAnalyse } from './heavy';
 import type { SongAnalysis } from './model';
 import { createAnalysisQueue, type AnalysisQueue, type QueueState } from './queue';
 
@@ -24,13 +25,14 @@ let queue: AnalysisQueue | null = null;
 export function analysisQueue(): AnalysisQueue {
   return (queue ??= createAnalysisQueue({
     isDone: async (key) => !!(await getAnalysis(await libraryDb(), key)),
-    analyse: async (key, signal) => {
-      const t = trackByKey(key);
-      if (!t) return 'skip';
-      const file = await readTrackFile(t, { prompt: false }).catch(() => null);
-      if (!file) return 'skip';
-      return analyseFile(file, key, signal);
-    },
+    analyse: (key, signal) =>
+      exclusive(async () => {
+        const t = trackByKey(key);
+        if (!t || tooLongToAnalyse(t)) return 'skip' as const;
+        const file = await readTrackFile(t, { prompt: false }).catch(() => null);
+        if (!file) return 'skip' as const;
+        return analyseFile(file, key, signal);
+      }),
     save: async (a) => putAnalysis(await libraryDb(), a),
     idle,
   }));
@@ -50,14 +52,20 @@ export function useAnalysisQueue(): QueueState {
  * A song's analysis: the cached one, or null while none exists. With `request`, a missing analysis is queued at the
  * FRONT of the background queue; the hook updates when it lands.
  */
-export function useAnalysis(track: Track | null, opts: { request?: boolean } = {}): SongAnalysis | null {
+export const useAnalysis = (track: Track | null, opts: { request?: boolean } = {}): SongAnalysis | null => useAnalysisState(track, opts).a;
+/** The same, and `gaveUp`: none is coming (a friend's song whose file is not in this library, a closed folder, a file
+ * that cannot be decoded), so nothing should say it is still being found. */
+export function useAnalysisState(track: Track | null, opts: { request?: boolean } = {}): { a: SongAnalysis | null; gaveUp: boolean } {
   const key = track?.trackKey ?? null;
   const [a, setA] = useState<SongAnalysis | null>(null);
+  const [gaveUp, setGaveUp] = useState<string | null>(null);
   useEffect(() => {
     setA(null);
+    setGaveUp(null);
     if (!key) return;
     let live = true;
     const off = analysisQueue().onResult((r) => r.trackKey === key && live && setA(r));
+    const offGiveUp = analysisQueue().onGiveUp((k) => k === key && live && setGaveUp(k));
     void libraryDb()
       .then((db) => getAnalysis(db, key))
       .then((r) => {
@@ -68,7 +76,8 @@ export function useAnalysis(track: Track | null, opts: { request?: boolean } = {
     return () => {
       live = false;
       off();
+      offGiveUp();
     };
   }, [key, opts.request]);
-  return a;
+  return { a, gaveUp: gaveUp !== null && gaveUp === key };
 }

@@ -1,0 +1,40 @@
+/* 2026-12-20 Local | Remote: the switch on the title card (ink on paper, the shape of the "+ Filter" keys beside it) and in
+   the Queue and Sound cards (which have their own paper). One look for all three. */
+.ax-line { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; }
+.ax-line > .ax-search { flex: 0 1 auto; }
+.mx-sw { display: inline-flex; flex-shrink: 0; border: 1.5px solid #0b0a08; border-radius: 6px; overflow: hidden; background: #f4f1e8; }
+.mx-sw button { min-height: 32px; padding: 0 16px; font: 600 13px/1 var(--font-ui); color: #0b0a08; white-space: nowrap; }
+.mx-sw button + button { border-left: 1.5px solid #0b0a08; }
+.mx-sw button[aria-pressed='true'] { background: #0b0a08; color: #f4f1e8; }
+.mx-sw button:focus-visible { outline: 2px solid #6fe3ff; outline-offset: -4px; }
+@media (hover: hover) { .mx-sw button[aria-pressed='false']:hover { background: #e4dcc8; } }
+.mx-sw.is-wide { display: flex; }
+.mx-sw.is-wide button { flex: 1; }
+@media (pointer: coarse), (max-width: 767.98px) { .mx-sw button { min-height: 40px; } }
+@media (max-width: 767.98px) { .ax-line > .mx-sw { width: 100%; } .ax-line > .mx-sw button { flex: 1; } .ax-line > .ax-search { width: 100% !important; } }
+
+/* the narrow rows' one key; wide rows have the two words */
+@container (min-width: 640px) { .px-row .ss-narrow { display: none; } }
+.ss-keys { display: none; flex-shrink: 0; gap: 8px; }
+@container (min-width: 640px) { .ss-keys { display: flex; } }
+.px-pill.is-in { color: #f4e2a6; border-color: rgb(217 169 60 / .75); }
+
+/* how much of a song from another device is here: a thin line along the row's foot */
+.ss-data { position: absolute; left: 16px; right: 16px; bottom: 0; height: 2px; background: rgb(130 106 183 / .35); overflow: hidden; pointer-events: none; }
+.ss-data i { display: block; height: 100%; background: #d9a93c; transform-origin: left; transition: transform .6s linear; }
+[data-motion='reduced'] .ss-data i { transition: none; }
+
+/* a key the host has not allowed (a tap offers to ask) */
+.px-ibtn.is-dim, .px-play.is-dim, .ph-key.is-dim { opacity: .55; }
+
+/* Sound card: whose effects */
+.mx-snd { padding: 12px 16px 0; }
+.mx-unused { margin-top: 10px; padding: 8px 10px; border: 1.5px dashed #0b0a08; border-radius: 4px; font-size: 13px; line-height: 1.4; color: #0b0a08; background: #f4f1e8; }
+
+/* Queue card, Remote side */
+.mx-time { flex-shrink: 0; font-size: 12px; color: #46413a; font-variant-numeric: tabular-nums; }
+.mx-qcover { border-radius: 4px; object-fit: cover; }
+.px-qlink.is-dim { opacity: .6; }
+.px-q-now.mx-qnow { margin: 0 10px 0 14px; padding-left: 2px; padding-right: 0; }
+/* Play / Shuffle / Add all at the start of the artist line keep their width on a phone (the line scrolls). */
+.fx-abar > .flex { flex-shrink: 0; }

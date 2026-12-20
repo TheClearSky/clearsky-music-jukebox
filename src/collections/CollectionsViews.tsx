@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Track } from '@/library/model';
 import { trackId } from '@/library/search';
 import { Cover } from '@/library/ui/Cover';
@@ -34,10 +34,40 @@ export function LikeButton({ t }: { t: Track }) {
   );
 }
 
-/** "Add to playlist" dialog: existing playlists, or a new one. */
-export function AddToPlaylistDialog({ track, onClose }: { track: Track; onClose: () => void }) {
+/**
+ * "Add to playlist" dialog: existing playlists, or a new one. M14 leftovers (phone survey): Escape closes it, a close
+ * key sits at the heading's end (in the dialog's own ink), Tab stays inside, and focus goes back to the opener (the
+ * song's ⋯ key when it came from the song menu, else whatever had focus when it opened).
+ */
+export function AddToPlaylistDialog({ track, onClose, opener }: { track: Track; onClose: () => void; opener?: HTMLElement | null }) {
   const { playlists } = useCollections();
   const [name, setName] = useState('');
+  const box = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const back = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    box.current?.focus({ preventScroll: true });
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        // the dialog is on top: Escape is its alone (a menu or the page under it must not also take it)
+        e.preventDefault();
+        e.stopPropagation();
+        close.current();
+      } else if (e.key === 'Tab' && box.current) {
+        const all = [...box.current.querySelectorAll<HTMLElement>('button, input, [href], [tabindex]:not([tabindex="-1"])')].filter((el) => !el.hasAttribute('disabled'));
+        if (!all.length) return;
+        const first = all[0], last = all[all.length - 1], at = document.activeElement;
+        if (e.shiftKey && (at === first || at === box.current)) (e.preventDefault(), last.focus());
+        else if (!e.shiftKey && at === last) (e.preventDefault(), first.focus());
+      }
+    };
+    window.addEventListener('keydown', key, true);
+    return () => {
+      window.removeEventListener('keydown', key, true);
+      if (back?.isConnected) back.focus({ preventScroll: true });
+    };
+  }, [opener]);
   const add = async (id: string) => {
     await collections().addToPlaylist(id, [track.trackKey]);
     onClose();
@@ -45,13 +75,20 @@ export function AddToPlaylistDialog({ track, onClose }: { track: Track; onClose:
   return (
     <div className="cv-add-scrim fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={onClose} role="presentation">
       {/* cv-add*: hooks for the m4r3 paper menu skins (src/proto/menu-skins.css); no styles of their own */}
-      <div role="dialog" aria-label="Add to playlist" onClick={(e) => e.stopPropagation()} className="cv-add w-full max-w-sm rounded-xl border border-gold-500/40 bg-night-900 p-5 shadow-2xl">
-        <p className="cv-add-h font-title text-sm tracking-[0.2em] text-gold-100 uppercase">Add to playlist</p>
+      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Add to playlist" onClick={(e) => e.stopPropagation()} className="cv-add relative w-full max-w-sm rounded-xl border border-gold-500/40 bg-night-900 p-5 shadow-2xl outline-none">
+        <button type="button" aria-label="Close" title="Close (Esc)" onClick={onClose} className="cv-add-x px-ibtn absolute top-[11px] right-[14px]">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <path d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </button>
+        <p className="cv-add-h pr-10 font-title text-sm tracking-[0.2em] text-gold-100 uppercase">Add to playlist</p>
         <p className="mt-1 truncate text-sm text-lilac">{track.title} · {track.artist}</p>
         <div className="mt-4 grid max-h-64 gap-1 overflow-y-auto">
           {playlists.map((p) => (
             <button key={p.id} type="button" onClick={() => void add(p.id)} className="cv-add-row rounded-md px-3 py-2 text-left text-sm text-paper hover:bg-gold-500/10">
               {p.name} <span className="text-xs text-lilac">· {p.items.length}</span>
+              {/* M11 WP5: a song is in a playlist at most once; adding it again changes nothing. */}
+              {p.items.includes(track.trackKey) && <span className="text-xs text-lilac"> · already in it</span>}
             </button>
           ))}
           {playlists.length === 0 && <p className="px-3 py-2 text-xs text-lilac">No playlists yet.</p>}

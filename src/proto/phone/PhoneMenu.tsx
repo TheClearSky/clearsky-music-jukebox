@@ -6,6 +6,8 @@ import { useLyricsOpen, lyricsUi } from '@/lyrics/ui';
 import { AlikeIcon, openMoreLike, useSeed } from '@/understand/ui/entries';
 import { soundView } from '@/understand/ui/view';
 import { Cover, I, NpCoverSrc, PlayButton, useData, type Track } from '../kit';
+import { useDeck, useDecks } from '../deck';
+import { useSessionLib } from '@/together/sessionLib';
 import type { PhoneBarCtx, PhoneCardCtx, PhoneSlots } from './slots';
 import './phone.css';
 
@@ -78,17 +80,17 @@ export const TogetherIcon = ({ size = 20 }: { size?: number }) => (
 export const openTogether = () => document.querySelector<HTMLButtonElement>('.px-root .tg-seal')?.click();
 
 /** The song's cover + title + artist; taps open Now Playing. `lines`: the title may wrap to 2 lines. */
-export function NowLine({ t, onOpen, size = 44, lines = 1 }: { t: Track; onOpen: () => void; size?: number; lines?: 1 | 2 }) {
+export function NowLine({ t, onOpen, size = 44, lines = 1, src }: { /** a cover that is not in this library */ src?: string | null; t: Pick<Track, 'title' | 'artist' | 'coverId'> & { featuring?: readonly string[] }; onOpen: () => void; size?: number; lines?: 1 | 2 }) {
   return (
     <button type="button" onClick={onOpen} className={`ph-now ${lines === 2 ? 'is-2' : ''}`} aria-label={`Open now playing: ${t.title}`}>
       <NpCoverSrc>
         <span className="pb-cover">
-          <Cover coverId={t.coverId} size={size} label={t.title} />
+          <Cover coverId={t.coverId} src={src} size={size} label={t.title} />
         </span>
       </NpCoverSrc>
       <span className="ph-now-t">
         <span className="ph-title">{t.title}</span>
-        <span className="ph-artist">{[t.artist, ...t.featuring].join(', ')}</span>
+        <span className="ph-artist">{[t.artist, ...(t.featuring ?? [])].join(', ')}</span>
       </span>
     </button>
   );
@@ -97,7 +99,9 @@ export function NowLine({ t, onOpen, size = 44, lines = 1 }: { t: Track; onOpen:
 function useUpNext(): string | null {
   const { byId } = useData();
   useQueue();
+  const d = useDecks();
   const id = player.upcoming(1)[0];
+  if (d.connected && d.side === 'remote' && d.next) return d.next[0]?.title ?? null;
   return id ? (byId.get(id)?.title ?? null) : null;
 }
 
@@ -109,13 +113,17 @@ export function useBarItems(c: PhoneBarCtx): Item[] {
   const lyr = useLyricsOpen();
   const seed = useSeed();
   const next = useUpNext();
+  const d = useDecks();
+  const rq = useSessionLib()?.queue();
+  const far = d.connected && d.side === 'remote';
+  const first = rq?.next[0] ?? rq?.song[0];
   return [
-    { id: 'next', label: 'Next song', hint: next ? `Up next: ${next}` : undefined, icon: <I.next size={20} />, run: () => void player.next() },
+    { id: 'next', label: 'Next song', hint: far ? undefined : next ? `Up next: ${next}` : undefined, icon: <I.next size={20} />, run: () => void player.next() },
     { id: 'prev', label: 'Previous', icon: <I.prev size={20} />, run: () => void player.prev() },
-    { id: 'queue', label: 'Queue', hint: next ? `${next} and on` : 'Nothing queued', icon: <I.queue size={20} />, run: c.onQueue, on: c.queueOpen },
+    { id: 'queue', label: 'Queue', hint: far ? (first ? `Remote: ${first.ti} and on` : 'Remote: what everyone hears') : next ? `${next} and on` : 'Nothing queued', icon: <I.queue size={20} />, run: c.onQueue, on: c.queueOpen },
     { id: 'sound', label: 'Sound', hint: shaped ? 'Effects on' : 'Equalizer and effects', icon: <I.sliders size={20} />, run: c.onSound, on: shaped || c.soundOpen },
     { id: 'lyrics', label: 'Lyrics', icon: <LyricsIcon />, run: () => lyricsUi.toggle(), on: lyr },
-    { id: 'like', label: 'More like this', hint: seed.state === 'measuring' ? 'Measuring this song…' : seed.state === 'off' ? 'Analysis is off' : undefined, icon: <AlikeIcon size={20} />, run: () => seed.t && (seed.open ? soundView.close() : openMoreLike(seed.t)), on: seed.open, disabled: seed.state === 'off' || seed.state === 'none' },
+    { id: 'like', label: 'More like this', hint: seed.state === 'measuring' ? 'Measuring this song…' : seed.state === 'off' ? 'Analysis is off' : seed.state === 'cant' ? 'Not possible for this song' : undefined, icon: <AlikeIcon size={20} />, run: () => seed.t && (seed.open ? soundView.close() : openMoreLike(seed.t)), on: seed.open, disabled: seed.state === 'off' || seed.state === 'cant' || seed.state === 'none' },
     { id: 'together', label: 'Listen together', icon: <TogetherIcon />, run: openTogether },
   ];
 }
@@ -139,22 +147,26 @@ export function MenuList({ items, close, className = '' }: { items: Item[]; clos
 
 /** a · ⋯ overflow menu. `transport` (the app): Previous and Next in the bar beside Play, not in the menu. */
 export function BarMenu({ transport = false, ...c }: PhoneBarCtx & { transport?: boolean }) {
-  const t = useTrack();
+  const own = useTrack();
+  const deck = useDeck();
+  const t = deck ? { title: deck.title, artist: deck.kind === 'remote' ? `With ${deck.from} · ${deck.artist}` : deck.artist, coverId: deck.coverId } : own;
+  const skip = (a: 'next' | 'prev') => (deck ? deck.act(a) : void (a === 'next' ? player.next() : player.prev()));
+  const dim = deck && !deck.may('next') ? ' is-dim' : '';
   const all = useBarItems(c);
   const items = transport ? all.filter((x) => x.id !== 'next' && x.id !== 'prev') : all;
   const p = usePopup();
   if (!t) return null;
   return (
     <div className={`ph-row ph-a ${transport ? 'ph-a-tp' : ''}`}>
-      <NowLine t={t} onOpen={c.onOpen} />
+      <NowLine t={t} src={deck?.cover} onOpen={c.onOpen} />
       {transport && (
-        <button type="button" className="ph-key ph-tp" aria-label="Previous" onClick={() => void player.prev()}>
+        <button type="button" className={`ph-key ph-tp${dim}`} aria-label="Previous" onClick={() => skip('prev')}>
           <I.prev size={20} />
         </button>
       )}
       <PlayButton size={44} />
       {transport && (
-        <button type="button" className="ph-key ph-tp" aria-label="Next" onClick={() => void player.next()}>
+        <button type="button" className={`ph-key ph-tp${dim}`} aria-label="Next" onClick={() => skip('next')}>
           <I.next size={20} />
         </button>
       )}
@@ -195,6 +207,8 @@ export function FiltersMenu(c: PhoneCardCtx) {
               <small>Every kind at once</small>
             </span>
           </button>
+          {/* M11 WP2 + WP3: save the shown songs / the filters, and your saved filters (FilterSave.tsx PhoneFilterRows). */}
+          {c.filterRows?.(p.close, () => p.btn.current)}
         </PopMenu>
       )}
     </span>

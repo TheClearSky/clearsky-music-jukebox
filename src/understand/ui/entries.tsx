@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Track } from '@/library/model';
-import { useQueue, useTrack } from '@/player/player';
+import { tooLongToAnalyse } from '@/analysis/heavy';
+import { useLibrary } from '@/library/store';
+import { SESSION_FOLDER } from '@/player/sessionTrack';
+import { usePlayerSel, useQueue, useTrack } from '@/player/player';
 import { queueView } from '@/player/queue';
 import { usePrefs } from '@/prefs/prefs';
 import { Cover, I, toast } from '@/proto/kit';
@@ -23,8 +26,10 @@ import './sound.css';
  *   ready      - measured: results are there at once
  * Colours: paper / gold / lilac on the night panels and on the cover tint (paper on --cv-deep >= 7:1); no green; cyan
  * only as the focus ring. Nothing here follows the beat.
+ *   cant       - it will never be measured here (a friend's song that is not in this library, or a very long file):
+ *                disabled, says why, and never "measuring" for ever (2026-12-20)
  */
-export type SeedState = 'none' | 'off' | 'measuring' | 'ready';
+export type SeedState = 'none' | 'off' | 'cant' | 'measuring' | 'ready';
 export type Seed = { t: Track | null; state: SeedState; open: boolean };
 
 /** The playing song as a "More like this" seed: can it be used yet, and is its page open now. */
@@ -35,14 +40,16 @@ export function useSeed(): Seed {
   const v = useSoundView();
   const key = t?.trackKey ?? null;
   const off = !p.signalMaths && !p.clapAudio;
+  const { tracks } = useLibrary();
+  const cant = useMemo(() => !!t && (tooLongToAnalyse(t) || (t.folderId === SESSION_FOLDER && !tracks.some((x) => x.trackKey === t.trackKey && !x.unplayable))), [t, tracks]);
   const measured = !!key && (ix.profiles.has(key) || (p.clapAudio && ix.vecs.has(key)));
   // A song you are listening to is the one you are most likely to ask about: measure it next.
   useEffect(() => {
-    if (!key || off || !ix.loaded || measured) return;
+    if (!key || off || cant || !ix.loaded || measured) return;
     requestProfile(key);
     if (p.clapAudio) requestEmbedding(key);
-  }, [key, off, ix.loaded, measured, p.clapAudio]);
-  const state: SeedState = !t ? 'none' : off ? 'off' : measured ? 'ready' : 'measuring';
+  }, [key, off, cant, ix.loaded, measured, p.clapAudio]);
+  const state: SeedState = !t ? 'none' : off ? 'off' : measured ? 'ready' : cant ? 'cant' : 'measuring';
   return { t, state, open: !!t && v?.kind === 'similar' && v.seedKey === t.trackKey };
 }
 
@@ -64,6 +71,7 @@ export function startRadioFrom(t: Track) {
 export function seedHint(s: Seed): string {
   if (s.state === 'none') return 'Play a song first, then find songs that sound like it';
   if (s.state === 'off') return 'Sound analysis is off: turn it on in Settings to find songs that sound alike';
+  if (s.state === 'cant') return s.t!.folderId === SESSION_FOLDER ? `“${s.t!.title}” is not in your library, so similar songs cannot be found for it here` : `“${s.t!.title}” is too long to compare with other songs`;
   if (s.state === 'measuring') return `Measuring “${s.t!.title}” first; similar songs appear in a moment`;
   return s.open ? 'Close the songs like this one' : `Songs that sound like “${s.t!.title}”`;
 }
@@ -84,7 +92,7 @@ export function TitleChip() {
   if (!s.t) return null;
   const run = () => (s.open ? soundView.close() : openMoreLike(s.t!));
   return (
-    <button type="button" className={`mlt-chip is-${s.state}`} disabled={s.state === 'off'} aria-pressed={s.open} aria-label={seedHint(s)} title={seedHint(s)} onClick={run}>
+    <button type="button" className={`mlt-chip is-${s.state}`} disabled={s.state === 'off' || s.state === 'cant'} aria-pressed={s.open} aria-label={seedHint(s)} title={seedHint(s)} onClick={run}>
       <AlikeIcon size={14} />
       <span className="mlt-wide">{s.state === 'off' ? 'Analysis off' : 'More like this'}</span>
       <span className="mlt-narrow">{s.state === 'off' ? 'Analysis off' : 'Like this'}</span>
@@ -102,7 +110,7 @@ export function BarButton() {
     <button
       type="button"
       className={`pb-snd mlt-barbtn ${s.open ? 'is-active' : ''}`}
-      disabled={s.state === 'off' || s.state === 'none'}
+      disabled={s.state === 'off' || s.state === 'cant' || s.state === 'none'}
       aria-pressed={s.open}
       aria-label={seedHint(s)}
       title={seedHint(s)}
@@ -122,7 +130,7 @@ export function NpPill() {
   const s = useSeed();
   if (!s.t) return null;
   return (
-    <button type="button" className="px-pill mlt-nppill bg-black/50" disabled={s.state === 'off'} aria-label={seedHint(s)} title={seedHint(s)} onClick={() => openMoreLike(s.t!)}>
+    <button type="button" className="px-pill mlt-nppill bg-black/50" disabled={s.state === 'off' || s.state === 'cant'} aria-label={seedHint(s)} title={seedHint(s)} onClick={() => openMoreLike(s.t!)}>
       <AlikeIcon size={16} />
       {s.state === 'off' ? 'Analysis off' : s.state === 'measuring' ? 'More like this · measuring' : 'More like this'}
     </button>
@@ -158,6 +166,12 @@ export function NpPeek() {
     return (
       <p className="mlt-peek is-off">
         <AlikeIcon size={16} /> Songs like this one show here when Sound analysis is on (Settings).
+      </p>
+    );
+  if (s.state === 'cant')
+    return (
+      <p className="mlt-peek is-off">
+        <AlikeIcon size={16} /> {seedHint(s)}.
       </p>
     );
   const waiting = s.state === 'measuring' || list.length === 0;
@@ -199,7 +213,9 @@ export function QueueEndPrompt({ force = false }: { force?: boolean }) {
     const v = queueView(q);
     return !!v.current && !v.ended && v.upNextCount === 0 && v.end.kind === 'stops' && q.origin !== 'radio';
   }, [q]);
-  if (!s.t || !(force || ending) || gone === s.t.trackKey) return null;
+  // M13: while a session's song plays, what comes next is the session's queue, not this device's.
+  const session = usePlayerSel((x) => x.sessionMode);
+  if (!s.t || session || s.state === 'cant' || !(force || ending) || gone === s.t.trackKey) return null;
   const t = s.t;
   const done = () => setGone(t.trackKey);
   return (

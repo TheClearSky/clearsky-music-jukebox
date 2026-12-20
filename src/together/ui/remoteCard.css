@@ -1,0 +1,12 @@
+/* M12 WP4: the remote playlist's card in the Playlists tab (the tab's paper card language; text >= 7:1, no green,
+   cyan only for the focus ring). */
+.rq-card { position: relative; display: flex; flex-direction: column; gap: 6px; width: min(760px, 100%); margin: 18px 0 4px; padding: 16px 110px 14px 18px; text-align: left;
+  background: #f4f1e8; color: #0b0a08; border-radius: 2px; box-shadow: inset 0 0 0 4px #f4f1e8, inset 0 0 0 5.5px #0b0a08, 0 0 0 1px #0b0a08; }
+.rq-card:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 3px; }
+.rq-card-k { font: 800 11px/1 'Barlow Condensed', var(--font-ui); letter-spacing: .32em; text-transform: uppercase; color: #0b0a08; }
+.rq-card-t { font: 800 clamp(22px, 3vw, 34px)/1.05 'Shippori Mincho B1', 'Cormorant Garamond', serif; color: #0b0a08; overflow-wrap: anywhere; }
+.rq-card-f { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: #3d3526; }
+.rq-card-stamp { position: absolute; right: 16px; top: 16px; padding: 3px 8px; border: 1.5px dashed #0b0a08; font: 800 12px/1 'Barlow Condensed', var(--font-ui); letter-spacing: .2em; text-transform: uppercase; color: #0b0a08; transform: rotate(-4deg); }
+@media (hover: hover) { .rq-card:hover { transform: translateY(-1px); } }
+@container (max-width: 767px) { .rq-card { padding-right: 18px; padding-top: 38px; } }
+.rq-card.rq-card-empty { margin: 0 auto 26px; padding-right: 18px; width: min(420px, 100%); }

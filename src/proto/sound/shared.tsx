@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type KeyboardEvent, type PointerEvent as RPointerEvent, type RefObject } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type KeyboardEvent, type PointerEvent as RPointerEvent, type RefObject } from 'react';
 import { createFx } from '@/player/fx';
 import { getAnalyser, usePlaying } from '@/player/player';
 import { HIGHCUT, LOWCUT, PITCH_MAX, fmtHz, fmtPitch, fromFreq, sound, toFreq, type Sound } from '@/player/sound';
@@ -25,6 +25,21 @@ export type Ctl = {
   /** Where the "nothing changed" value sits (0 for most, 0.5 for width/speed/pitch, 1 for high cut). */
   home: number;
 };
+
+/**
+ * M13 WP-H: what a Sound panel reads and writes. The app's own `sound` store by default; while a song from another device
+ * plays (Listen together's session library), the Sound card hands its panel the OWNER's settings instead
+ * (src/together/ui/session/OwnerPanel.tsx), editable or `locked`. A panel inside it never touches the app's store.
+ */
+export type SoundTarget = { get(): Sound; set(patch: Partial<Sound>): void; preset(id: string): void; subscribe(l: () => void): () => unknown; readonly locked?: boolean };
+export const SoundTargetContext = createContext<SoundTarget>(sound);
+export const useSoundTarget = () => useContext(SoundTargetContext);
+export function useTargetSound(): Sound {
+  const t = useSoundTarget();
+  return useSyncExternalStore(t.subscribe as (l: () => void) => () => void, t.get);
+}
+/** Screen readers hear a locked control as unavailable (it keeps its value and its place in the tab order). */
+export const lockAria = (t: SoundTarget) => (t.locked ? { 'aria-disabled': true as const } : {});
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 export const pct = (v: number) => (v === 0 ? 'Off' : `${Math.round(v * 100)}%`);
@@ -76,10 +91,10 @@ export const CTL: Record<CtlKey, Ctl> = {
 export const speedHint = (s: Sound) => (s.keepPitch ? 'faster or slower, same pitch' : 'faster = higher, slower = deeper');
 
 /** Set a control from a position (clamped; pitch snaps to whole semitones inside `at`). */
-export const setPos = (c: Ctl, p: number) => sound.set(c.at(clamp01(p)));
+export const setPos = (c: Ctl, p: number, to: SoundTarget = sound) => to.set(c.at(clamp01(p)));
 
 /** Slider keys on a 0-1 position: arrows = one step (Shift = finer), PageUp/Down = ten, Home/End = ends. */
-export function sliderKey(e: KeyboardEvent, c: Ctl, s: Sound) {
+export function sliderKey(e: KeyboardEvent, c: Ctl, s: Sound, to: SoundTarget = sound) {
   const step = c.steps ? 1 / c.steps : e.shiftKey ? 0.002 : 0.01;
   const p = c.pos(s);
   const next =
@@ -92,7 +107,7 @@ export function sliderKey(e: KeyboardEvent, c: Ctl, s: Sound) {
     : null;
   if (next === null) return;
   e.preventDefault();
-  setPos(c, next);
+  setPos(c, next, to);
 }
 
 /** ARIA slider props for a control (valuenow is the stored value; valuetext the plain words). */
@@ -110,7 +125,7 @@ export function sliderAria(c: Ctl, s: Sound, label = c.label) {
 }
 
 /** EQ band keys: arrows ±0.5 dB (Shift ±0.1... rounded to 0.5), PageUp/Down ±3 dB, Home/End ±12 dB. */
-export function bandKey(e: KeyboardEvent, i: number, s: Sound, max: number) {
+export function bandKey(e: KeyboardEvent, i: number, s: Sound, max: number, to: SoundTarget = sound) {
   const g = s.eq[i];
   const next =
     e.key === 'ArrowUp' || e.key === 'ArrowRight' ? g + 0.5
@@ -122,12 +137,12 @@ export function bandKey(e: KeyboardEvent, i: number, s: Sound, max: number) {
     : null;
   if (next === null) return;
   e.preventDefault();
-  setBand(i, next, s, max);
+  setBand(i, next, s, max, to);
 }
-export function setBand(i: number, db: number, s: Sound, max: number) {
+export function setBand(i: number, db: number, s: Sound, max: number, to: SoundTarget = sound) {
   const v = Math.round(Math.min(max, Math.max(-max, db)) * 2) / 2;
   if (v === s.eq[i]) return;
-  sound.set({ eq: s.eq.map((g, k) => (k === i ? v : g)) });
+  to.set({ eq: s.eq.map((g, k) => (k === i ? v : g)) });
 }
 export const dbText = (g: number) => (g === 0 ? '0 dB' : `${g > 0 ? '+' : '−'}${Math.abs(g)} dB`);
 export const shortHz = (f: number) => (f >= 1000 ? `${f / 1000}k` : `${f}`);

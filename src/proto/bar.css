@@ -51,6 +51,9 @@
 
 /* queue fan (E's idea) */
 .pb-fan-btn { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 2px 6px; border-radius: 12px; color: #d8cdea; flex-shrink: 0; min-width: 56px; }
+/* nothing next: a plain icon key, level with Sections, Lyrics and Sound */
+.pb-fan-btn.is-none { padding: 4px 6px; }
+.pb-fan-btn.is-none .pb-fan { height: 20px; }
 .pb-fan-label { font-size: 10px; letter-spacing: .06em; }
 .pb-fan { position: relative; width: 56px; height: 36px; display: flex; align-items: center; justify-content: center; }
 .pb-fan-card { position: absolute; left: 50%; top: 50%; border-radius: 6px; overflow: hidden; outline: 1px solid color-mix(in srgb, var(--cv-accent) 60%, transparent); box-shadow: 0 4px 10px rgb(0 0 0 / .5);

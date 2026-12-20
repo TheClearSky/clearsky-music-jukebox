@@ -20,7 +20,8 @@ function whenNear(el: Element, fn: () => void): () => void {
         f?.();
       }
     },
-    { rootMargin: '400px' },
+    // (`scrollMargin`: the same head start inside a scrolling list; older browsers ignore it and load at the edge)
+    { rootMargin: '400px', scrollMargin: '400px' } as IntersectionObserverInit,
   );
   waiting.set(el, fn);
   io.observe(el);
@@ -32,8 +33,9 @@ function whenNear(el: Element, fn: () => void): () => void {
 
 /** A track or album cover from the content-addressed store; a quiet gradient tile when there is none. */
 /** `fill`: take the parent's width as a square (cards, grids); otherwise a fixed `size` px square. */
-export function Cover({ coverId, size, label, className, fill }: { coverId: string | null; size: number; label: string; className?: string; fill?: boolean }) {
-  const [url, setUrl] = useState<string | null>(null);
+export function Cover({ coverId, size, label, className, fill, src }: { /** An image address that is not in this library's store (a song heard from another device). */ src?: string | null; coverId: string | null; size: number; label: string; className?: string; fill?: boolean }) {
+  const [own, setUrl] = useState<string | null>(null);
+  const url = src ?? own;
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let live = true;

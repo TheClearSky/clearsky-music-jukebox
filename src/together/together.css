@@ -63,16 +63,28 @@
 .tg-info-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; color: var(--tg-fg); }
 @media (hover: hover) { .tg-info-btn:hover { background: var(--tg-wash); } }
 .tg-info-btn[aria-expanded='true'] { background: var(--tg-ink); color: var(--tg-paper); }
-.tg-tip { position: absolute; z-index: 45; width: min(310px, calc(100vw - 56px)); display: flex; flex-direction: column; gap: 8px; padding: 12px 14px 13px;
+.tg-tip { position: absolute; z-index: 65; width: min(310px, calc(100vw - 56px)); display: flex; flex-direction: column; gap: 8px; padding: 12px 14px 13px;
   background: #f4f1e8; color: var(--tg-ink); border-radius: 2px; box-shadow: 0 0 0 1.5px var(--tg-ink), 3px 4px 0 rgb(11 10 8 / .2); font-size: 13.5px; line-height: 1.5; text-align: left;
   animation: tg-tip-in .16s cubic-bezier(.2, .8, .2, 1) both; }
-.tg-tip::before { content: ''; position: absolute; top: -6px; right: 15px; width: 10px; height: 10px; background: #f4f1e8; transform: rotate(45deg); box-shadow: -1.5px -1.5px 0 0 var(--tg-ink); }
+.tg-tip::before { content: ''; position: absolute; top: -6px; left: var(--tip-x, 15px); width: 10px; height: 10px; background: #f4f1e8; transform: rotate(45deg); box-shadow: -1.5px -1.5px 0 0 var(--tg-ink); }
 .tg-tip-p { display: block; color: var(--tg-ink2); }
 .tg-tip-p b { color: var(--tg-ink); font-weight: 700; }
 .tg-tip.is-up::before { top: auto; bottom: -6px; box-shadow: 1.5px 1.5px 0 0 var(--tg-ink); }
 .tg-tip.is-up { animation-name: tg-tip-up; }
 @keyframes tg-tip-in { from { opacity: 0; transform: translateY(-4px); } }
 @keyframes tg-tip-up { from { opacity: 0; transform: translateY(4px); } }
+
+/* 2026-12-20: several guests, a row each (the host's status line and strip open it) */
+.tg-guests { display: flex; flex-direction: column; }
+.tg-guest { display: flex; align-items: center; gap: 10px; padding: 7px 0; }
+.tg-guest + .tg-guest { border-top: 1px solid rgb(11 10 8 / .2); }
+.tg-guest > .tg-glyph { margin: 0; color: var(--tg-ink); }
+.tg-guest-t { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.3; }
+.tg-guest-t b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tg-ink); }
+.tg-guest-t small { font-size: 13px; color: var(--tg-ink2); }
+.tg-state-more { display: block; max-width: 100%; text-align: left; color: var(--tg-fg); border-radius: 2px; }
+.tg-state-more .tg-state-t { text-decoration: underline dotted; text-decoration-thickness: 1.5px; text-underline-offset: 4px; }
+.tg-strip-k.is-more { text-align: left; text-decoration: underline dotted; text-underline-offset: 4px; }
 
 /* invite */
 .tg-invite { display: flex; gap: 16px; align-items: flex-start; }
@@ -197,6 +209,10 @@
 @keyframes tg-pop-fade-out { to { opacity: 0; } }
 .tg-pop-h { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; margin: 16px 18px 0 22px; padding: 10px 0 10px; border-top: 3px double var(--tg-ink); border-bottom: 3px double var(--tg-ink); flex-shrink: 0; }
 .tg-pop-h .px-ibtn { color: var(--tg-ink); }
+/* M14 leftovers (phone survey, 320 px): the heading is drawn at 80 % (scaleX), but its layout box was its column's
+   width, narrower than the unscaled text, so the text spilled out of its own box (6 px, drawn inside). The box now
+   takes the text's own width; nothing moves on screen. */
+.tg-pop-h .tg-h { width: max-content; }
 .tg-pop-b { display: flex; flex-direction: column; gap: 14px; padding: 14px 22px 22px; overflow-y: auto; min-height: 0; }
 @container (max-width: 767px) { .tg-pop { left: 8px; right: 8px; width: auto; bottom: var(--pb-qcard-bottom, 132px); max-height: calc(100% - 160px); } .ax .tg-pop { --pb-qcard-bottom: 128px; } }
 

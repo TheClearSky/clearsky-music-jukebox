@@ -29,10 +29,4 @@ export async function heavyTurn(gapMs = 1500): Promise<void> {
   await idleCallback(8000);
 }
 
-let chain: Promise<unknown> = Promise.resolve();
-/** Run `fn` when no other M5 heavy job runs (a FIFO lock). */
-export function exclusive<T>(fn: () => Promise<T>): Promise<T> {
-  const run = chain.then(fn, fn);
-  chain = run.catch(() => {});
-  return run;
-}
+export { exclusive } from '@/analysis/heavy';

@@ -1,0 +1,497 @@
+import { describe, expect, it } from 'vitest';
+import {
+  decide, expectedPos, GATE_MS, latencySec, LEAD_MIN_MS, leadMs, ReadyGate, SeekLead, SYNC_MAX_CHARS, SyncMsgSchema, TUNING_KEEP_PITCH, TUNING_PITCH_FREE, tuningFor,
+  type DriftTuning, type Timeline,
+} from '@/together/library/timeline';
+import { createFollower, createGovernor, rowWithSource, actionOfOp, type FollowerDeps, type GovernorDeps } from '@/together/library/sync';
+import type { LibRow } from '@/together/library/protocol';
+import type { SessionMedia, SessionPlayer, SessionTrack } from '@/player/sessionTrack';
+import { mergeEditAcks, splitEditKeys } from '@/together/remoteQueue';
+import { EditSchema, REMOTE_MAX_CHARS, TRACK_KEY_MAX } from '@/together/protocol';
+import { rateTarget } from '@/player/rate';
+
+/**
+ * M13 WP-E, the sync engine (made-up songs and devices only):
+ *  - the timeline / report / request messages (schema, caps, malformed dropped)
+ *  - scheduling maths: lead = max(300 ms, 2 x worst RTT), the virtual timeline, the latency offset
+ *  - the ready gate (Q5 A): everyone ready, the 8 s timeout, a device that leaves
+ *  - the drift controller (WT's, ported) against a simulated clock error of +-0.5 %: held within +-100 ms, no seeks,
+ *    for both pitch modes (Chrome ignores rates within +-0.1 % while pitch is kept: simulated too)
+ *  - the governor (host) and the follower (every device) together on a fake clock and fake players
+ *  - WP-D open item 6: a `many` edit with long keys is split into messages that each fit
+ */
+const HASH = 'a'.repeat(64);
+const row = (sid: string, owner = 'host-1', p: Partial<LibRow> = {}): LibRow => ({
+  key: `kestrel vane|harbour ${sid}|45`,
+  title: `Harbour ${sid}`,
+  artist: 'Kestrel Vane',
+  ms: 180_000,
+  src: [{ sid, owner, hash: HASH, size: 4000, mime: 'audio/ogg', codec: 'opus', snd: { ref: 'snd-owner1', ver: 2 } }],
+  ...p,
+});
+const tl = (p: Partial<Timeline> = {}): Timeline => ({ t: 'tl', v: 1, epoch: 'ep01', seq: 1, phase: 'play', row: row('song0001'), pos: 10, at: 1_000_000, rate: 1, i: 0, n: 1, ...p });
+
+/* ───────────────────────── messages ───────────────────────── */
+describe('M13 WP-E: the timeline messages', () => {
+  it('a timeline, a report, a request and an answer parse; malformed ones are dropped', () => {
+    expect(SyncMsgSchema.safeParse(tl()).success).toBe(true);
+    expect(SyncMsgSchema.safeParse(tl({ phase: 'idle', row: null, pos: 0 })).success).toBe(true);
+    expect(SyncMsgSchema.safeParse({ t: 'st', v: 1, epoch: 'ep01', seq: 3, state: 'ready', rtt: 12.5, drift: -4 }).success).toBe(true);
+    expect(SyncMsgSchema.safeParse({ t: 'ctl', v: 1, id: 1, op: 'seek', sec: 42 }).success).toBe(true);
+    expect(SyncMsgSchema.safeParse({ t: 'ctl', v: 1, id: 2, op: 'list', sids: ['song0001', 'song0002'], index: 1 }).success).toBe(true);
+    expect(SyncMsgSchema.safeParse({ t: 'ack', v: 1, id: 2, ok: false, why: 'not-allowed', need: 'P5' }).success).toBe(true);
+    // dropped: unknown phase, negative position, a rate out of range, a bad epoch, an unknown op, an unknown type
+    for (const bad of [tl({ phase: 'stop' as never }), tl({ pos: -1 }), tl({ rate: 9 }), tl({ epoch: 'x' }), { t: 'ctl', v: 1, id: 1, op: 'skip' }, { t: 'now', v: 1 }, { ...tl(), v: 2 }]) {
+      expect(SyncMsgSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+  it('a timeline with the longest trackKey and long words stays under the cap (and an oversized one is refused)', () => {
+    const big = tl({ row: row('song0001', 'host-1', { key: 'k'.repeat(TRACK_KEY_MAX), title: 't'.repeat(300), artist: 'a'.repeat(300), album: 'b'.repeat(300) }) });
+    expect(JSON.stringify(big).length).toBeLessThan(SYNC_MAX_CHARS);
+    expect(SyncMsgSchema.safeParse(big).success).toBe(true);
+    expect(SyncMsgSchema.safeParse({ t: 'ctl', v: 1, id: 1, op: 'list', sids: Array.from({ length: 201 }, (_, i) => `song${1000 + i}`) }).success).toBe(false);
+  });
+});
+
+/* ───────────────────────── maths ───────────────────────── */
+describe('M13 WP-E: scheduling maths', () => {
+  it('lead = max(300 ms, 2 x the worst round trip), capped at 3 s; unknown round trips ignored', () => {
+    expect(leadMs([])).toBe(LEAD_MIN_MS);
+    expect(leadMs([10, 50, null])).toBe(300);
+    expect(leadMs([20, 210.4])).toBe(421);
+    expect(leadMs([5000])).toBe(3000);
+    expect(leadMs([NaN, -3, undefined])).toBe(300);
+    expect(leadMs([100], 0)).toBe(200);
+  });
+  it('the virtual timeline: playing moves at the owner speed; paused / gate / idle stay', () => {
+    expect(expectedPos(tl({ pos: 10, at: 1000, rate: 1 }), 3000)).toBe(12);
+    expect(expectedPos(tl({ pos: 10, at: 1000, rate: 0.85 }), 3000)).toBeCloseTo(11.7, 9);
+    expect(expectedPos(tl({ pos: 10, at: 5000, rate: 1 }), 4800)).toBeCloseTo(9.8, 9); // a scheduled start not reached yet
+    for (const phase of ['pause', 'gate', 'idle'] as const) expect(expectedPos(tl({ phase, pos: 10 }), 99_000)).toBe(10);
+  });
+  it('the output-latency offset: reported + manual, clamped 0-1 s', () => {
+    expect(latencySec(0, 0)).toBe(0);
+    expect(latencySec(0.012, 150)).toBeCloseTo(0.162, 9);
+    expect(latencySec(null, 2000)).toBe(1);
+    expect(latencySec(0.02, -100)).toBe(0);
+    expect(latencySec(NaN, NaN)).toBe(0);
+  });
+  it('the seek lead learns how late seeks land here', () => {
+    const l = new SeekLead(0.03);
+    l.observe(-0.2); // landed 200 ms behind
+    expect(l.value).toBeCloseTo(0.15, 9);
+    l.observe(0.05); // then a little ahead
+    expect(l.value).toBeCloseTo(0.12, 9);
+    l.observe(-100);
+    expect(l.value).toBe(3);
+    l.observe(NaN);
+    expect(l.value).toBe(3);
+  });
+});
+
+/* ───────────────────────── ready gate ───────────────────────── */
+describe('M13 WP-E: the ready gate (Q5 A)', () => {
+  it('everyone ready: done at once; an answer for an older gate does not count', () => {
+    const g = new ReadyGate(7, ['host', 'a', 'b'], 0);
+    expect(g.status(10)).toBeNull();
+    g.ready('a', 6); // old seq
+    expect(g.waiting().sort()).toEqual(['a', 'b', 'host']);
+    g.ready('a', 7);
+    g.ready('host', 7);
+    expect(g.ready('b', 7)).toBe(true);
+    expect(g.status(20)).toBe('all');
+  });
+  it('a device still buffering: the room waits 8 s, then plays; a device that leaves is not waited for', () => {
+    expect(GATE_MS).toBe(8000);
+    const g = new ReadyGate(1, ['host', 'slow', 'gone'], 1000);
+    g.ready('host', 1);
+    expect(g.drop('gone')).toBe(false);
+    expect(g.status(8999)).toBeNull();
+    expect(g.status(9000)).toBe('timeout');
+    expect(g.waiting()).toEqual(['slow']);
+    expect(new ReadyGate(1, [], 0).status(0)).toBe('all');
+  });
+});
+
+/* ───────────────────────── the drift controller ───────────────────────── */
+describe('M13 WP-E: the drift controller (watch-together R12, ported)', () => {
+  const base = { tl: tl({ pos: 0, at: 0, rate: 1 }), playing: true };
+  it('dead band, nudge, hysteresis, hard seek with cooldown, catch-up, pause, end of a short copy', () => {
+    expect(decide({ ...base, hostNow: 10_000, position: 10.04 })).toMatchObject({ kind: 'none' });
+    const behind = decide({ ...base, hostNow: 10_000, position: 9.8 });
+    expect(behind).toMatchObject({ kind: 'nudge' });
+    expect((behind as { factor: number }).factor).toBeCloseTo(1.05, 9); // -0.2 s / 4 = 5 % faster, the cap
+    const ahead = decide({ ...base, hostNow: 10_000, position: 10.12 });
+    expect((ahead as { factor: number }).factor).toBeCloseTo(0.97, 9);
+    expect(decide({ ...base, hostNow: 10_000, position: 10.06, nudging: true })).toMatchObject({ kind: 'nudge' }); // keeps going to 0.02
+    expect(decide({ ...base, hostNow: 10_000, position: 10.015, nudging: true })).toMatchObject({ kind: 'none' });
+    expect(decide({ ...base, hostNow: 10_000, position: 8, seekLead: 0.05 })).toMatchObject({ kind: 'seek', to: 10.05 });
+    expect(decide({ ...base, hostNow: 10_000, position: 8, lastSeekAt: 500, localNow: 1500 })).toMatchObject({ kind: 'nudge' }); // cooling down
+    expect(decide({ ...base, hostNow: 10_000, position: 3, playing: false, seekLead: 0.1 })).toMatchObject({ kind: 'play', to: 10.1 });
+    expect(decide({ tl: tl({ phase: 'pause', pos: 42 }), hostNow: 0, position: 41, playing: true })).toMatchObject({ kind: 'pause', to: 42 });
+    expect(decide({ tl: tl({ phase: 'pause', pos: 42 }), hostNow: 0, position: 42.01, playing: false })).toMatchObject({ kind: 'none' });
+    // P13: this copy is 0.3 s shorter and already ended; the timeline is still before the end
+    expect(decide({ ...base, hostNow: 179_900, position: 179.7, playing: false, duration: 179.7 })).toMatchObject({ kind: 'none' });
+    // the output latency: a device with a 150 ms late speaker plays 150 ms (x speed) ahead
+    expect(decide({ ...base, tl: tl({ pos: 0, at: 0, rate: 0.85 }), hostNow: 10_000, position: 8.5 + 0.1275, offsetSec: 0.15 })).toMatchObject({ kind: 'none' });
+  });
+  it('the cap depends on the pitch mode (pitch kept 5 %; pitch follows speed 1 %, a knob)', () => {
+    expect(tuningFor(true)).toEqual(TUNING_KEEP_PITCH);
+    expect(tuningFor(false).maxNudge).toBe(0.01);
+    expect(tuningFor(false, { syncNudgeMaxPitchFree: 0.004 }).maxNudge).toBe(0.004);
+    expect(tuningFor(false, { syncNudgeMaxPitchFree: 0.5 }).maxNudge).toBe(0.01); // out of range: default
+    expect(tuningFor(true, { syncSeekAbove: 2, syncInSync: 0.1 })).toMatchObject({ seekAbove: 2, inSync: 0.1 });
+    expect(tuningFor(true, { syncInSync: 0.1 }).settle).toBeCloseTo(0.04, 9);
+    const f = decide({ tl: tl({ pos: 0, at: 0 }), hostNow: 10_000, position: 9.8, playing: true, tuning: TUNING_PITCH_FREE });
+    expect((f as { factor: number }).factor).toBeCloseTo(1.01, 9);
+  });
+
+  /**
+   * A device whose audio clock runs `err` fast (or slow) against the host's, unknown to the controller: the element moves
+   * at speed x factor x (1 + err). Chrome ignores a playbackRate within +-0.1 % of the speed while pitch is kept
+   * (MEASUREMENTS §3.4): simulated. The composed rate is rate.ts's (rounded to 4 decimals). 180 s, a tick every 250 ms.
+   */
+  function simulate(err: number, speed: number, keepPitch: boolean, tuning: DriftTuning, seconds = 180) {
+    const at = 0;
+    const timeline = tl({ pos: 0, at, rate: speed });
+    let pos = 0;
+    let factor = 1;
+    let nudging = false;
+    let seeks = 0;
+    let nudges = 0;
+    let maxAbs = 0;
+    let lastSeekAt: number | undefined;
+    for (let ms = 0; ms <= seconds * 1000; ms += 10) {
+      const target = rateTarget({ on: true, speed, keepPitch }, factor);
+      const effective = keepPitch && Math.abs(target.rate / speed - 1) < 0.001 ? speed : target.rate; // Chrome's dead zone
+      pos += 0.01 * effective * (1 + err);
+      if (ms % 250 !== 0 || ms < 1000) continue;
+      const c = decide({ tl: timeline, hostNow: ms, position: pos, playing: true, nudging, lastSeekAt, localNow: ms, tuning });
+      if ('drift' in c) maxAbs = Math.max(maxAbs, Math.abs(c.drift));
+      if (c.kind === 'nudge') {
+        if (!nudging) nudges++;
+        factor = c.factor;
+        nudging = true;
+      } else if (c.kind === 'none') (factor = 1), (nudging = false);
+      else if (c.kind === 'seek') (seeks++, (pos = c.to), (lastSeekAt = ms), (factor = 1), (nudging = false));
+    }
+    return { seeks, nudges, maxAbsMs: Math.round(maxAbs * 1000) };
+  }
+  for (const err of [0.005, -0.005]) {
+    it(`a ${err > 0 ? '+' : ''}${err * 100} % clock error is held within +-100 ms with no seeks (pitch kept, 1x; pitch follows speed, 0.85x)`, () => {
+      const kept = simulate(err, 1, true, tuningFor(true));
+      const free = simulate(err, 0.85, false, tuningFor(false));
+      for (const r of [kept, free]) {
+        expect(r.seeks).toBe(0);
+        expect(r.maxAbsMs).toBeLessThanOrEqual(60); // detected at 50 ms, corrected from the next tick
+        expect(r.nudges).toBeGreaterThan(0);
+      }
+    });
+  }
+  it('without the controller the same error drifts 0.9 s in 3 minutes (what it is there for)', () => {
+    let pos = 0;
+    for (let s = 0; s < 180; s += 0.01) pos += 0.01 * 1.005;
+    expect(pos - 180).toBeGreaterThan(0.85);
+  });
+});
+
+/* ───────────────────────── governor + followers on a fake clock ───────────────────────── */
+type Fake = { sid: string | null; t: number; paused: boolean; ready: boolean; seeking: boolean; nudge: number; plays: number; loads: string[]; inSession: boolean; idled: number; rate: number; loadOk: boolean; loadMs: number; /** its own music plays */ own: boolean };
+function fakePlayer(clock: { now: number }, timers: Timer[]) {
+  const f: Fake = { sid: null, t: 0, paused: true, ready: true, seeking: false, nudge: 1, plays: 0, loads: [], inSession: false, idled: 0, rate: 1, loadOk: true, loadMs: 0, own: false };
+  const p = {
+    async syncLoad(t: SessionTrack, startSec: number) {
+      f.loads.push(t.sid);
+      if (f.loadMs) await new Promise<void>((r) => timers.push({ at: clock.now + f.loadMs, fn: r }));
+      if (!f.loadOk) return false;
+      f.sid = t.sid;
+      f.t = startSec;
+      f.paused = true;
+      f.inSession = true;
+      f.own = false;
+      return true;
+    },
+    async syncPlay() {
+      f.paused = false;
+      f.plays++;
+      return true;
+    },
+    syncPause: () => void (f.paused = true),
+    syncSeek: (s: number) => void (f.t = s),
+    setNudge: (n: number) => void (f.nudge = n),
+    syncIdle: () => void ((f.paused = true), f.idled++),
+    media: (): SessionMedia => ({ sid: f.sid, t: f.t, paused: f.paused, ended: false, seeking: f.seeking, ready: f.ready, duration: 180, rate: f.rate, keepPitch: true, nudge: f.nudge, latency: 0, ownPlaying: f.own }),
+    inSession: () => f.inSession,
+  } as unknown as SessionPlayer;
+  return { f, p };
+}
+type Timer = { at: number; fn: () => void };
+
+function world(guests: string[], opts: { gateMs?: number } = {}) {
+  const clock = { now: 1_000_000 };
+  const timers: Timer[] = [];
+  const sent: Timeline[] = [];
+  const rows = [row('song0001'), row('song0002'), row('song0003', 'guest-a')];
+  const devices = new Map<string, ReturnType<typeof fakePlayer> & { fol: ReturnType<typeof createFollower> }>();
+  let gov!: ReturnType<typeof createGovernor>;
+  const mk = (id: string) => {
+    const fp = fakePlayer(clock, timers);
+    const deps: FollowerDeps = {
+      player: () => fp.p,
+      hostNow: () => clock.now,
+      localNow: () => clock.now,
+      schedule: (at, cb) => {
+        const t = { at, fn: () => cb(Math.max(0, clock.now - at)) };
+        timers.push(t);
+        return () => void timers.splice(timers.indexOf(t), 1);
+      },
+      trackOf: (r) => ({ sid: r.src[0].sid }) as SessionTrack,
+      report: (st) => gov.onSt(id, st),
+      rtt: () => (id === 'host' ? 0 : 40),
+      latencyMs: () => 0,
+      knobs: {},
+      log: () => {},
+      canFollow: () => true,
+    };
+    devices.set(id, { ...fp, fol: createFollower(deps) });
+  };
+  for (const id of ['host', ...guests]) mk(id);
+  const gdeps: GovernorDeps = {
+    now: () => clock.now,
+    me: () => 'host',
+    members: () => guests,
+    rowOf: (sid) => rowWithSource(rows, sid),
+    publish: (t) => {
+      sent.push(t);
+      for (const d of devices.values()) d.fol.apply(t);
+    },
+    beat: (t) => {
+      for (const d of devices.values()) d.fol.apply(t);
+    },
+    media: () => devices.get('host')!.p.media(),
+    inSession: () => devices.get('host')!.f.inSession,
+    taking: () => devices.get('host')!.fol.take(),
+    knobs: opts.gateMs === undefined ? {} : { syncGateMs: opts.gateMs },
+    log: () => {},
+    epoch: 'ep01',
+  };
+  gov = createGovernor(gdeps);
+  for (const d of devices.values()) d.fol.apply(gov.timeline()); // everyone reports "idle": the gate knows them
+  /** Advance the fake clock, running timers, ticks (250 ms) and heartbeats (1 s); media positions move while playing. */
+  const run = async (ms: number) => {
+    for (let i = 0; i < ms; i += 10) {
+      clock.now += 10;
+      for (const d of devices.values()) if (!d.f.paused && d.f.ready) d.f.t += 0.01 * d.f.rate * d.f.nudge;
+      for (const t of [...timers].sort((a, b) => a.at - b.at)) if (t.at <= clock.now && timers.includes(t)) (timers.splice(timers.indexOf(t), 1), t.fn());
+      if (clock.now % 250 === 0) {
+        gov.tick();
+        for (const d of devices.values()) d.fol.tick();
+      }
+      if (clock.now % 1000 === 0) gov.heartbeat();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+  };
+  return { clock, devices, gov, sent, rows, run };
+}
+
+describe('M13 WP-E: governor + followers (fake clock, fake players)', () => {
+  it("a session song chosen while the host's OWN music plays: the host's device goes with it (2026-12-19: the two split)", async () => {
+    const w = world(['guest-a', 'alone']);
+    w.devices.get('host')!.f.own = true;
+    w.devices.get('alone')!.f.own = true; // a guest with its own music on was not asked: it stays with that (P5)
+    w.gov.setQueue([rowWithSource(w.rows, 'song0001')!], 0);
+    await w.run(1500);
+    expect(w.gov.timeline().phase).toBe('play');
+    expect(['host', 'guest-a', 'alone'].map((id) => [w.devices.get(id)!.f.sid, w.devices.get(id)!.f.paused])).toEqual([['song0001', false], ['song0001', false], [null, true]]);
+    // afterwards the host's own music counts again: it stays out of the session until a song is chosen
+    Object.assign(w.devices.get('host')!.f, { own: true, inSession: false, sid: null });
+    await w.run(1500);
+    expect(w.gov.timeline().phase).toBe('idle');
+    expect(w.devices.get('host')!.f.loads).toEqual(['song0001']);
+  });
+
+  it('play: a gate, everyone loads and reports ready, then ONE scheduled start (lead from the round trips) on every device', async () => {
+    const w = world(['guest-a', 'guest-b']);
+    w.gov.setQueue([rowWithSource(w.rows, 'song0001')!, rowWithSource(w.rows, 'song0002')!], 0);
+    expect(w.sent.at(-1)).toMatchObject({ phase: 'gate', pos: 0 });
+    await w.run(60);
+    const play = w.sent.at(-1)!;
+    expect(play.phase).toBe('play');
+    expect(w.gov.gates().at(-1)).toMatchObject({ reason: 'all', waitingFor: 0, members: 3, leadMs: 300 });
+    expect(play.at - w.clock.now).toBeGreaterThan(200); // scheduled ahead
+    for (const d of w.devices.values()) expect([d.f.sid, d.f.paused]).toEqual(['song0001', true]);
+    await w.run(400);
+    for (const d of w.devices.values()) expect([d.f.paused, d.f.plays]).toEqual([false, 1]);
+    // all started together: the same position everywhere
+    const ts = [...w.devices.values()].map((d) => d.f.t);
+    expect(Math.max(...ts) - Math.min(...ts)).toBeLessThan(0.011);
+  });
+
+  it('a device still buffering: the room waits 8 s, then plays; the late device catches up (seek to the timeline, then plays)', async () => {
+    const w = world(['guest-a', 'slow']);
+    const slow = w.devices.get('slow')!;
+    slow.f.ready = false; // its bytes are not here
+    w.gov.setQueue([rowWithSource(w.rows, 'song0001')!], 0);
+    await w.run(7000);
+    expect(w.sent.at(-1)!.phase).toBe('gate');
+    await w.run(1500);
+    expect(w.gov.gates().at(-1)).toMatchObject({ reason: 'timeout', waitingFor: 1 });
+    expect(w.sent.at(-1)!.phase).toBe('play');
+    await w.run(3000);
+    expect(w.devices.get('guest-a')!.f.paused).toBe(false);
+    slow.f.ready = true; // the bytes arrived
+    await w.run(3000);
+    const host = w.devices.get('host')!.f;
+    expect(slow.f.paused).toBe(false);
+    expect(Math.abs(slow.f.t - host.t)).toBeLessThan(0.11);
+    // nobody waited mid-song: the timeline never paused
+    expect(w.sent.filter((t) => t.phase === 'pause')).toHaveLength(0);
+  });
+
+  it('pause and resume are scheduled; a seek is a gate; the song change is the host event at the end; the queue end is idle', async () => {
+    const w = world(['guest-a']);
+    w.gov.setQueue([rowWithSource(w.rows, 'song0001')!, rowWithSource(w.rows, 'song0002')!], 0);
+    await w.run(1000);
+    w.gov.request('pause');
+    const pause = w.sent.at(-1)!;
+    expect(pause.phase).toBe('pause');
+    expect(pause.at - w.clock.now).toBe(300);
+    await w.run(500);
+    const g = w.devices.get('guest-a')!.f;
+    expect(g.paused).toBe(true);
+    expect(g.t).toBeCloseTo(pause.pos, 2);
+    w.gov.request('toggle'); // resume = a gate, then a scheduled start
+    expect(w.sent.at(-1)!.phase).toBe('gate');
+    await w.run(600);
+    expect(g.paused).toBe(false);
+    w.gov.request('seek', 120);
+    expect(w.sent.at(-1)).toMatchObject({ phase: 'gate', pos: 120 });
+    await w.run(600);
+    expect(g.t).toBeGreaterThan(120);
+    w.gov.request('seek', 179);
+    await w.run(2500);
+    expect(w.sent.at(-1)!.row?.src[0].sid).toBe('song0002'); // the end reached: the next song, for everyone
+    expect(g.sid).toBe('song0002');
+    w.gov.request('next');
+    expect(w.sent.at(-1)).toMatchObject({ phase: 'idle', row: null });
+    await w.run(300);
+    for (const d of w.devices.values()) expect(d.f.idled).toBe(1); // WP-D item 3: the owner's sound ends
+  });
+
+  it('drift on a guest is nudged back through the factor (rate.ts composes it); a big jump is a hard seek', async () => {
+    const w = world(['guest-a']);
+    w.gov.setQueue([rowWithSource(w.rows, 'song0001')!], 0);
+    await w.run(2000);
+    const g = w.devices.get('guest-a')!;
+    g.f.t -= 0.3;
+    await w.run(300);
+    expect(g.f.nudge).toBeGreaterThan(1.04);
+    await w.run(14_000); // proportional (drift / 4): 0.3 s closes to the 0.02 s settle point in ~11 s
+    expect(g.fol.stats()).toMatchObject({ nudges: 1, seeks: 0 });
+    expect(g.f.nudge).toBe(1);
+    expect(Math.abs(g.f.t - w.devices.get('host')!.f.t)).toBeLessThan(0.05);
+    g.f.t -= 5;
+    await w.run(1000);
+    expect(g.fol.stats().seeks).toBe(1);
+    expect(Math.abs(g.f.t - w.devices.get('host')!.f.t)).toBeLessThan(0.1);
+  });
+
+  it('a seek that waits for bytes lands behind: re-aimed once when the bytes are here (not a 10 s nudge); the seek lead does not learn the byte wait', async () => {
+    const w = world(['guest-a']);
+    w.gov.setQueue([rowWithSource(w.rows, 'song0001')!], 0);
+    await w.run(2000);
+    const g = w.devices.get('guest-a')!;
+    const lead0 = g.fol.stats().seekLeadMs;
+    g.f.t -= 3; // far behind: a hard seek, into bytes that are not here yet
+    g.f.ready = false;
+    await w.run(1500); // the bytes arrive 1.5 s later; it plays from where it waited
+    g.f.ready = true;
+    await w.run(2000);
+    const host = w.devices.get('host')!.f;
+    expect(g.fol.stats()).toMatchObject({ seeks: 2, reaims: 1 });
+    expect(g.fol.stats().seekLeadMs).toBeLessThanOrEqual(lead0); // learned from the re-aim (instant here), not the 1.5 s wait
+    expect(Math.abs(g.f.t - host.t)).toBeLessThan(0.05);
+  });
+
+  it('a seek that lands 0.3 s behind without a long wait is re-aimed too (once), and does not teach the seek lead', async () => {
+    const w = world(['guest-a']);
+    w.gov.setQueue([rowWithSource(w.rows, 'song0001')!], 0);
+    await w.run(2000);
+    const g = w.devices.get('guest-a')!;
+    g.f.t -= 3;
+    await w.run(250); // the hard seek
+    expect(g.fol.stats()).toMatchObject({ seeks: 1, reaims: 0 });
+    g.f.t -= 0.3; // where it landed
+    await w.run(1250);
+    expect(g.fol.stats()).toMatchObject({ seeks: 2, reaims: 1 });
+    expect(Math.abs(g.f.t - w.devices.get('host')!.f.t)).toBeLessThan(0.05);
+    await w.run(3000);
+    expect(g.fol.stats()).toMatchObject({ seeks: 2, reaims: 1 });
+    expect(g.fol.stats().seekLeadMs).toBeLessThanOrEqual(30);
+  });
+
+  it('a seek that lands 45 ms off (inside the dead band) is nudged down to the settle point, not left there', async () => {
+    const w = world(['guest-a']);
+    w.gov.setQueue([rowWithSource(w.rows, 'song0001')!], 0);
+    await w.run(2000);
+    const g = w.devices.get('guest-a')!;
+    const off = () => Math.abs(g.f.t - w.devices.get('host')!.f.t);
+    g.f.t -= 3;
+    await w.run(250);
+    g.f.t -= 0.075; // the 30 ms seek lead + this: 45 ms behind
+    await w.run(500);
+    expect(off()).toBeGreaterThan(0.04);
+    await w.run(6000);
+    expect(off()).toBeLessThan(0.022);
+    expect(g.fol.stats()).toMatchObject({ seeks: 1, reaims: 0, nudging: false });
+  });
+
+  it('a guest that cannot play the song: the gate does not wait for it; the room plays', async () => {
+    const w = world(['guest-a', 'cannot']);
+    w.devices.get('cannot')!.f.loadOk = false;
+    w.gov.setQueue([rowWithSource(w.rows, 'song0001')!], 0);
+    await w.run(1000);
+    expect(w.gov.gates().at(-1)).toMatchObject({ reason: 'all' });
+    expect(w.devices.get('cannot')!.fol.stats().unplayable).toEqual(['song0001']);
+  });
+
+  it('the host plays its own music (leaves session mode): the timeline goes idle', async () => {
+    const w = world(['guest-a']);
+    w.gov.setQueue([rowWithSource(w.rows, 'song0001')!], 0);
+    await w.run(1000);
+    w.devices.get('host')!.f.inSession = false;
+    await w.run(300);
+    expect(w.sent.at(-1)!.phase).toBe('idle');
+  });
+
+  it('a guest request needs its power (P1 play/pause/seek, P2 next/previous, P5 play now)', () => {
+    expect(['play', 'pause', 'toggle', 'seek', 'next', 'prev', 'list'].map((op) => actionOfOp(op as never))).toEqual(['play', 'pause', 'toggle', 'seek', 'next-song', 'prev', 'now']);
+  });
+});
+
+/* ───────────────────────── WP-D open item 6 ───────────────────────── */
+describe('M13 WP-D item 6: a many-edit with long keys is split, not refused whole', () => {
+  it('ten ~3000-character keys: several messages, each valid under the cap, order kept', () => {
+    const keys = Array.from({ length: 10 }, (_, i) => `${i}|${'w'.repeat(2990)}`);
+    expect(EditSchema.safeParse({ id: 1, op: 'many', keys }).success).toBe(false); // one message: too large
+    const parts = splitEditKeys(keys);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.flat()).toEqual(keys);
+    for (const part of parts) {
+      const m = { id: 2_000_000_000, op: 'many' as const, keys: part };
+      expect(EditSchema.safeParse(m).success).toBe(true);
+      expect(JSON.stringify(m).length).toBeLessThanOrEqual(REMOTE_MAX_CHARS);
+    }
+    // short keys: one message, as before
+    expect(splitEditKeys(['a', 'b', 'c'])).toEqual([['a', 'b', 'c']]);
+    // keys with characters JSON escapes still fit
+    const q = Array.from({ length: 12 }, () => '"\\'.repeat(1500));
+    for (const part of splitEditKeys(q)) expect(EditSchema.safeParse({ id: 1, op: 'many', keys: part }).success).toBe(true);
+  });
+  it('the answers merge into one (counts added; all refused -> the first refusal)', () => {
+    expect(mergeEditAcks([{ id: 1, ok: true, added: 3, moved: 1 }, { id: 2, ok: true, added: 2, playing: 1 }])).toMatchObject({ ok: true, added: 5, moved: 1, playing: 1 });
+    expect(mergeEditAcks([{ id: 1, ok: true, added: 3 }, { id: 2, ok: false, reason: 'cap' }])).toMatchObject({ ok: true, added: 3 });
+    expect(mergeEditAcks([{ id: 1, ok: false, reason: 'not-allowed', need: 'P6' }, { id: 2, ok: false, reason: 'cap' }])).toMatchObject({ ok: false, reason: 'not-allowed', need: 'P6' });
+  });
+});

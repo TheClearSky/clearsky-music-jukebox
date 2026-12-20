@@ -1,3 +1,4 @@
+import { tooLongToAnalyse } from '@/analysis/heavy';
 import { useSyncExternalStore } from 'react';
 import { readTrackFile } from '@/analysis/files';
 import { createJobQueue, type AnalysisQueue, type QueueState } from '@/analysis/queue';
@@ -61,7 +62,7 @@ export function clapQueue(): AnalysisQueue<StoredEmbedding> {
       exclusive(async () => {
         if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
         const t = trackByKey(key);
-        if (!t) return 'skip' as const;
+        if (!t || tooLongToAnalyse(t)) return 'skip' as const;
         const file = await readTrackFile(t, { prompt: false }).catch(() => null);
         if (!file) return 'skip' as const;
         return embedFile(file, key);

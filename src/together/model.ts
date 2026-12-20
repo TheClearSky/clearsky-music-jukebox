@@ -1,5 +1,6 @@
 import type { ResolvedLyrics } from '@/lyrics/sources';
 import { LYRIC_TEXT_MAX, LYRICS_MAX_CHARS, type ControlMessage, type LyricsMessage, type NowMessage } from './protocol';
+import { actionOfControl, allows, leastPower, type Power } from './powers';
 
 /**
  * M10 Listen together, the pure parts (unit-tested in src/__tests__/together.test.ts): what the session UI shows
@@ -59,6 +60,25 @@ const hostPeer = (s: ViewInput): Peer | null => {
   return { id, name: s.members.find((m) => m.id === id)?.name ?? 'The host' };
 };
 
+/** Host: how one guest is connected. 'off': in the room's list, but not here since this page opened. */
+export type GuestLink = 'direct' | 'trying' | 'none' | 'away' | 'off';
+export type GuestState = Peer & { online: boolean; link: GuestLink };
+export const guestLink = (o: { online: boolean; direct: boolean; seen: boolean; trying: boolean }): GuestLink => (!o.online ? (o.seen ? 'away' : 'off') : o.direct ? 'direct' : o.trying ? 'trying' : 'none');
+
+/**
+ * Host with two or more guests (2026-12-20: "for 2 or more guests make it a hover popover, and have the summary in the
+ * connection status"): the summary over all of them. null with one guest or none (the line is about that guest then).
+ */
+export type GuestsSummary = { guests: readonly GuestState[]; direct: number; glyph: 'live' | 'half' | 'drop'; /** "1 without audio, 1 offline"; '' = all well. */ trouble: string };
+export function guestsSummary(all: readonly GuestState[]): GuestsSummary | null {
+  const guests = all.filter((g) => g.link !== 'off');
+  if (guests.length < 2) return null;
+  const n = (...ls: GuestLink[]) => guests.filter((g) => ls.includes(g.link)).length;
+  const direct = n('direct'), none = n('none', 'trying'), away = n('away');
+  const trouble = [none && `${none} without audio`, away && `${away} offline`].filter(Boolean).join(', ');
+  return { guests, direct, glyph: !trouble ? 'live' : none || direct ? 'half' : 'drop', trouble };
+}
+
 export function deriveView(s: ViewInput): TogetherView {
   const requests = s.requests.map((r) => ({ id: r.memberId, name: r.name }));
   const k = s.status.kind;
@@ -74,7 +94,9 @@ export function deriveView(s: ViewInput): TogetherView {
   if (s.role === 'host') {
     if (k === 'connecting' || k === 'waiting') return base('starting', { requests });
     const guests = s.members.filter((m) => m.id !== s.me);
-    const on = guests.find((g) => s.online.has(g.id));
+    // With several guests the one in trouble is the one to name and to reconnect to; `guestsSummary` speaks for them all.
+    const here = guests.filter((g) => s.online.has(g.id));
+    const on = here.find((g) => !s.direct.has(g.id)) ?? here[0];
     if (on) return base('live', { peer: { id: on.id, name: on.name }, direct: s.direct.has(on.id), requests });
     const dropped = guests.find((g) => s.guestsSeen.has(g.id));
     if (dropped) return base('reconnecting', { peer: { id: dropped.id, name: dropped.name }, requests });
@@ -94,14 +116,21 @@ export function deriveView(s: ViewInput): TogetherView {
 
 /* ---------------- control permission ---------------- */
 
-export type ControlContext = { allowControl: boolean; from: string; host: string; members: readonly string[]; hasTrack: boolean };
-export type ControlDecision = { ok: true } | { ok: false; reason: 'not-allowed' | 'nothing-loaded' | 'bad-request' };
+/** `powers` (M12 WP5): this guest's powers (session rule + its exception); when given it decides instead of the old
+ *  all-or-nothing `allowControl` switch: play / pause / toggle / seek need P1, next / previous P2. */
+export type ControlContext = { allowControl: boolean; from: string; host: string; members: readonly string[]; hasTrack: boolean; powers?: ReadonlySet<Power> };
+export type ControlDecision = { ok: true } | { ok: false; reason: 'not-allowed' | 'nothing-loaded' | 'bad-request'; need?: Power };
 
-/** May this request from a guest run on the host's player? Only admitted guests, only while the host allows it. */
+/** May this request from a guest run on the host's player? Only admitted guests, only with the power (or, without
+ *  `powers`, only while the host allows control). A refusal names the least power that would allow it (D3). */
 export function controlDecision(msg: ControlMessage, ctx: ControlContext): ControlDecision {
   if (ctx.from === ctx.host || !ctx.members.includes(ctx.from)) return { ok: false, reason: 'not-allowed' };
-  if (!ctx.allowControl) return { ok: false, reason: 'not-allowed' };
+  if (ctx.powers) {
+    const a = actionOfControl(msg.action);
+    if (!allows(ctx.powers, a)) return { ok: false, reason: 'not-allowed', need: leastPower(a) };
+  } else if (!ctx.allowControl) return { ok: false, reason: 'not-allowed' };
   if (msg.action === 'seek' && (msg.sec === undefined || !Number.isFinite(msg.sec))) return { ok: false, reason: 'bad-request' };
+  if ((msg.action === 'shuffle' && msg.on === undefined) || (msg.action === 'repeat' && msg.mode === undefined)) return { ok: false, reason: 'bad-request' };
   if (!ctx.hasTrack && msg.action !== 'next') return { ok: false, reason: 'nothing-loaded' };
   return { ok: true };
 }
