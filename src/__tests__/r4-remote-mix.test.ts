@@ -15,12 +15,12 @@ const src = (sid: string, owner: string, by?: string): LibSource => ({ sid, owne
 const row = (title: string, s: LibSource): LibRow => ({ key: `kestrel vane|${title.toLowerCase()}|45`, title, artist: 'Kestrel Vane', ms: 180_000, src: [s] });
 const rows = ['s0001', 's0002', 's0003', 's0004'].map((sid, i) => row(`Song ${i + 1}`, src(sid, i === 3 ? 'maya' : 'host', i === 2 ? 'maya' : undefined)));
 
-function rig(own = false) {
+function rig() {
   const sent: Timeline[] = [];
-  const o = { own, inSession: true, queued: 0, taken: 0, resumed: 0 };
+  const o = { queued: 0 };
   const g = createGovernor({
     now: () => 1000, me: () => 'host', members: () => [], rowOf: (sid: string) => rowWithSource(rows, sid), publish: (t: Timeline) => void sent.push(t), beat: (t: Timeline) => void sent.push(t),
-    media: () => null, inSession: () => o.inSession, ownBusy: () => o.own, resumeOwn: () => void o.resumed++, taking: () => void o.taken++, queued: () => void o.queued++, knobs: {}, log: () => {}, epoch: 'ep01',
+    media: () => null, queued: () => void o.queued++, knobs: {}, log: () => {}, epoch: 'ep01',
   } as unknown as GovernorDeps);
   const v = () => { const q = g.queueView(); return [q.next, q.song, q.end].map((l) => l.map((x) => x.sid)); };
   return { g, sent, o, v, now: () => g.timeline().row?.src[0] };
@@ -34,12 +34,22 @@ describe('the remote queue', () => {
     expect(r.g.queueView().next[0]).toMatchObject({ ti: 'Song 3', ar: 'Kestrel Vane', ow: 'host', by: 'maya' });
     expect(r.o.queued).toBeGreaterThan(0);
   });
-  it('shows songs waiting behind the host’s own song and its whole list', () => {
-    const r = rig(true);
-    r.g.enqueue([rows[0]], 'next', 'maya');
+  it('with nothing on, a queued song starts for everyone; the next ones wait behind it', () => {
+    const r = rig();
+    r.g.enqueue([rows[0]], 'end', 'maya');
+    expect([r.now()?.sid, r.g.timeline().phase]).toEqual(['s0001', 'gate']);
     r.g.enqueue([rows[1]], 'end', 'host');
-    expect(r.v()).toEqual([[], ['s0001'], ['s0002']]);
-    expect(r.g.timeline().phase).toBe('idle');
+    r.g.enqueue([rows[2]], 'next', 'host');
+    expect(r.v()).toEqual([['s0003', 's0002'], [], []]);
+  });
+  it('a list goes in piece by piece; what was queued by hand stays in front; a song already there is not doubled', () => {
+    const r = rig();
+    r.g.setQueue([rows[0]], 0);
+    r.g.enqueue([rows[3]], 'next', 'maya');
+    r.g.append([rows[1]]);
+    r.g.append([rows[1], rows[2]]);
+    expect(r.v()[0]).toEqual(['s0004', 's0002', 's0003']);
+    expect(r.g.timeline().n).toBe(4);
   });
   it('next / out / clear change only what waits', () => {
     const r = rig();
@@ -60,18 +70,6 @@ describe('the remote queue', () => {
     r.g.editQueue('now', 's0003');
     expect(r.now()?.sid).toBe('s0003');
     expect(r.v()[0]).toEqual(['s0002', 's0004']);
-  });
-  it('now, over the host’s own list: the list goes on afterwards and the rest still waits', () => {
-    const r = rig(true);
-    r.g.enqueue([rows[0], rows[1]], 'next', 'maya');
-    expect(r.g.editQueue('now', 's0002')).toBe(true);
-    expect(r.now()?.sid).toBe('s0002');
-    expect(r.g.timeline().back).toBe(true);
-    expect(r.o.taken).toBe(1);
-    expect(r.v()).toEqual([[], ['s0001'], []]);
-    r.g.request('next');
-    expect(r.o.resumed).toBe(1);
-    expect(r.v()).toEqual([[], ['s0001'], []]);
   });
   it('needs the same permissions as the own queue', () => {
     expect(['qnow', 'qnext', 'qout', 'qclear'].map((x) => actionOfOp(x as 'qnow'))).toEqual(['now', 'next', 'remove', 'clear']);

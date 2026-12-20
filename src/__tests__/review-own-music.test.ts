@@ -171,25 +171,28 @@ describe('own music in front of a session', () => {
   }
   const endNaturally = () => { el().ended = true; el().paused = true; el().fire('pause'); el().fire('ended'); };
 
-  it(`a guest's own list goes on to its next song; the session does not step in between`, async () => {
+  it(`on Local a guest's own list goes on to its next song; the session does not step in between`, async () => {
     await P.player.playList(['A', 'B', 'C'].map(id), 0, 'songs', { label: 'My list' });
     await settle();
     const { f, tl } = await follower('play');
+    f.leave(); // this device is on Local
     f.apply(tl); f.tick(); await settle();
-    expect([cur().sessionMode, cur().track?.title]).toEqual([false, 'Tune A']); // own music wins while it plays (P5)
+    expect([cur().sessionMode, cur().track?.title]).toEqual([false, 'Tune A']);
     h.db.delete = async (s: string, k: string) => { await settle(40); return dbWas(s, k); }; // the log row is written
     const iv = setInterval(() => f.tick(), 25); // (the app: every 250 ms)
     endNaturally();
     await settle(1500); clearInterval(iv);
     expect([cur().sessionMode, cur().track?.title, el().paused]).toEqual([false, 'Tune B', false]);
   });
-  it('a tap on an own song while the session is paused plays it', async () => {
+  it('from a paused session to Local: a tap on an own song plays it, and the session stays out', async () => {
     const { f, tl } = await follower('pause');
     f.apply(tl); await settle(); f.tick(); await settle();
     expect(cur().session?.sid).toBe('s1');
     const gfh = h.lib.folders[0].handle.getFileHandle;
     h.lib.folders[0].handle.getFileHandle = async (n: string) => { await settle(80); return gfh(n); };
     const iv = setInterval(() => f.tick(), 25);
+    f.leave();
+    await T.getSessionPlayer()!.leaveSession(true);
     await P.player.playList(['A', 'B'].map(id), 0, 'songs', { label: 'My list' });
     await settle(200); clearInterval(iv);
     expect([cur().sessionMode, cur().track?.title, el().paused]).toEqual([false, 'Tune A', false]);

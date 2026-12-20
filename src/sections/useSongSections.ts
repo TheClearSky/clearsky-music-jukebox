@@ -1,4 +1,5 @@
-import { useMemo } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
+import { sharedInfo } from '@/lib/sharedInfo';
 import { useAnalysisState } from '@/analysis/analysisService';
 import type { SongAnalysis } from '@/analysis/model';
 import { player, usePlayerSel, useTrack } from '@/player/player';
@@ -21,7 +22,9 @@ export function useSongSections(): SongSections {
   // Switched off: nothing is decoded for it (one that exists already is still used).
   const { seekSections } = usePrefs();
   const { a: real, gaveUp } = useAnalysisState(isDemo ? null : track, { request: seekSections });
-  const a = isDemo ? (demo.ready ? demo.analysis : null) : real && track && real.trackKey === track.trackKey ? real : null;
+  // (a song of the remote mix: found on the device that has it)
+  const shared = useSyncExternalStore(sharedInfo.subscribe, () => (track && sharedInfo.get(track.trackKey)?.a) || null);
+  const a = isDemo ? (demo.ready ? demo.analysis : null) : real && track && real.trackKey === track.trackKey ? real : shared;
   const t = usePlayerSel((s) => s.position);
   const playerDur = usePlayerSel((s) => s.duration);
   const dur = playerDur || (a?.durationSec ?? 0) || (track ? track.durationMs / 1000 : 0);

@@ -161,8 +161,11 @@ export function shufflePlay(list: readonly Track[], source: SourceKind, o?: List
 export function playInOrder(list: readonly Track[], source: SourceKind, o?: ListOpts) {
   if (list.length) void player.playAll(list.map(trackId), false, source, listOpts(source, o));
 }
-export const playNext = (t: Track) => player.addUpNext([trackId(t)], true);
-export const addToQueue = (t: Track) => player.addUpNext([trackId(t)], false);
+/** Play next / Add to queue, on the queue this device is on (Local or Remote), and the words for it. */
+export function queueSong(t: Track, next: boolean) {
+  const o = player.addUpNext([trackId(t)], next);
+  if (!o.remote) toast(queueToast(o, t.title, next));
+}
 /** The toast after Play next / Add to queue: the queue holds a song once (D6 C), so an add may be a move. */
 export function queueToast(o: { moved: string[]; playing: string[] }, title: string, next: boolean): string {
   if (o.playing.length) return `“${title}” is playing now`;
@@ -527,8 +530,8 @@ export function SongMenu({ t, onArtist }: { t: Track; onArtist?: (name: string) 
         createPortal(
         <div ref={menu} role="menu" aria-label={`Actions for ${t.title}`} className={`px-menu ${open.up ? 'is-up' : ''}`} style={{ ...(open.up ? { right: open.x, bottom: open.y + 4 } : { right: open.x, top: open.y + 4 }), maxWidth: `calc(100cqw - ${Math.round(open.x) + 8}px)`, maxHeight: open.room, overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
           {ses?.only ? sesLines : <>
-          {item('Play next', () => toast(queueToast(playNext(t), t.title, true)))}
-          {item('Add to queue', () => toast(queueToast(addToQueue(t), t.title, false)))}
+          {item('Play next', () => queueSong(t, true))}
+          {item('Add to queue', () => queueSong(t, false))}
           {item('Add to playlist…', () => openAdd?.(t, btn.current))}
           {(() => {
             const at = playlistsView.get().open;

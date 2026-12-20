@@ -289,128 +289,97 @@ describe('M13 WP-E: the player under the sync engine', () => {
   });
 });
 
-/* 2026-12-19: "i queued a song from search of guest, it replaced the playlist" / "play next, or add to the end". */
-describe('session songs queued behind the own list (real player + real queue engine)', () => {
+/* 2026-12-21: "there's no functional separation between local and remote ... everyone can switch at any time". */
+describe('Local and Remote are separate (real player)', () => {
   let P: typeof import('@/player/player');
   let T: typeof import('@/player/sessionTrack');
   const el = () => h.FakeAudio.last!;
   const settle = () => new Promise((r) => setTimeout(r, 25));
   const cur = () => P.playerStore.get();
-  const rowOf = (sid: string) => ({ key: `kestrel vane|harbour ${sid}|45`, title: `Harbour ${sid}`, artist: 'Kestrel Vane', ms: 180_000, src: [{ sid, owner: 'host-1' }] }) as never;
-  async function setup(list = ['A', 'B', 'C']) {
-    const { createGovernor } = await import('@/together/library/sync');
-    const sp = T.getSessionPlayer()!;
-    let now = 1000;
-    const asked: string[] = [];
-    const g = createGovernor({
-      now: () => now,
-      me: () => 'host',
-      members: () => [],
-      rowOf: rowOf as never,
-      publish: (tl) => {
-        const sid = tl.row?.src[0].sid;
-        if (tl.phase === 'gate' && sid) (asked.push(sid), void sp.syncLoad(remote(sid), tl.pos).then(() => sp.syncPlay()));
-        if (tl.phase === 'idle' && sp.inSession()) sp.syncIdle();
-      },
-      beat: () => {},
-      media: () => sp.media(),
-      inSession: () => sp.inSession(),
-      ownBusy: () => sp.ownBusy(),
-      resumeOwn: () => void sp.resumeOwn(),
-      knobs: {},
-      log: () => {},
-      epoch: 'ep01',
-    });
-    T.setSessionGovernor({ request: (op, sec) => g.request(op, sec) });
-    T.setAfterOwn({ has: g.hasWaiting, start: (at, more) => g.startWaiting(at, more) });
-    await P.player.playList(list.map(id), 0, 'songs', { label: 'My list' });
-    await settle();
-    return { g, asked, sp, tick: (ms: number) => ((now += ms), g.tick()) };
-  }
+  const asks: import('@/player/sessionTrack').OwnStart[] = [];
+  const queued: [readonly string[], boolean][] = [];
   beforeEach(async () => {
     vi.resetModules();
     h.snd.ls.clear();
     h.rows.length = 0;
     h.meta.clear();
+    asks.length = queued.length = 0;
     h.lib.tracks = ['A', 'B', 'C'].map(track);
     P = await import('@/player/player');
     T = await import('@/player/sessionTrack');
     T.setSessionProvider({ source: async (t) => ({ url: `/s/${t.sid}`, kind: 'sw', revoke: () => {} }), sound: async () => null });
+    T.setSessionGovernor({ request: () => {} });
+    T.setOnRemote({ start: (x) => void asks.push(x), queue: (ids, next) => void queued.push([ids, next]) });
   });
+  const sp = () => T.getSessionPlayer()!;
 
-  it('Play next: nothing changes now; after the playing song it plays, then the own list goes on with its next song', async () => {
-    const { g, asked } = await setup();
+  it('Remote sets the own queue aside as it is, also while nothing plays for everyone; Local brings it back playing', async () => {
+    await P.player.playList(['A', 'B', 'C'].map(id), 1, 'songs', { label: 'My list' });
+    await settle();
+    el().currentTime = 42;
     const before = cur().queue;
-    g.enqueue([rowOf('s1')], 'next');
+    await sp().enterSession();
+    expect([cur().sessionMode, cur().track, cur().playing, el().paused]).toEqual([true, null, false, true]);
+    expect(P.player.ownQueue()).toBe(before);
+    await sp().leaveSession(true);
     await settle();
-    expect(asked).toEqual([]);
-    expect(cur().queue).toBe(before); // the playlist is untouched
-    expect([cur().track?.title, cur().playing]).toEqual(['Tune A', true]);
-    expect(g.timeline()).toMatchObject({ phase: 'idle', nx: 's1' });
-    el().fire('ended');
-    await settle();
-    expect([cur().session?.sid, cur().sessionMode, el().paused]).toEqual(['s1', true, false]);
-    expect(g.timeline().back).toBe(true);
-    g.request('next'); // the session song is over
-    await settle();
-    expect([cur().sessionMode, cur().track?.title, cur().playing, el().paused]).toEqual([false, 'Tune B', true, false]);
-    expect(cur().queue.remaining).toEqual([id('C')]);
-    expect(cur().queue.label).toBe('My list');
+    expect([cur().sessionMode, cur().track?.title, cur().playing, cur().queue.label]).toEqual([false, 'Tune B', true, 'My list']);
+    expect(el().currentTime).toBe(42);
+    expect(cur().queue.remaining).toEqual(before.remaining);
   });
 
-  it('Next reaches a waiting song too; two songs keep their order', async () => {
-    const { g, asked } = await setup();
-    g.enqueue([rowOf('s2')], 'next');
-    g.enqueue([rowOf('s1')], 'next');
-    await P.player.next();
+  it('a song that was paused stays paused on Local', async () => {
+    await P.player.playList(['A', 'B'].map(id), 0, 'songs');
     await settle();
+    P.player.pause();
+    await settle();
+    await sp().enterSession();
+    await sp().leaveSession(true);
+    await settle();
+    expect([cur().track?.title, cur().playing, el().paused]).toEqual(['Tune A', false, true]);
+  });
+
+  it('playing own songs on Remote asks, and changes nothing until it is answered; "here" plays them on Local', async () => {
+    await P.player.playList(['A', 'B'].map(id), 0, 'songs', { label: 'My list' });
+    await settle();
+    await sp().enterSession();
+    await sp().syncLoad(remote('s1'), 0);
+    await sp().syncPlay();
+    const own = P.player.ownQueue();
+    await P.player.playList(['C', 'B'].map(id), 1, 'playlist', { label: 'Other' });
+    expect(asks.map((x) => [x.ids, x.index, x.shuffle, x.label])).toEqual([[['C', 'B'].map(id), 1, null, 'Other']]);
+    expect([cur().session?.sid, cur().playing]).toEqual(['s1', true]);
+    expect(P.player.ownQueue()).toBe(own);
+    await P.player.playAll(['A', 'C'].map(id), true, 'songs');
+    expect(asks[1].shuffle).toBe(true);
+    await sp().leaveSession(false);
+    await asks[0].here();
+    await settle();
+    expect([cur().sessionMode, cur().track?.title, cur().playing, cur().queue.label]).toEqual([false, 'Tune B', true, 'Other']);
+  });
+
+  it('Play next / Add to queue act on the queue this device is on', async () => {
+    await P.player.playList(['A'].map(id), 0, 'songs');
+    await settle();
+    expect(P.player.addUpNext([id('B')], true).remote).toBeUndefined();
+    expect(cur().queue.upNext).toEqual([id('B')]);
+    await sp().enterSession();
+    expect(P.player.addUpNext([id('C')], true).remote).toBe(true);
+    expect(P.player.addUpNext([id('C')], false).remote).toBe(true);
+    expect(queued).toEqual([[[id('C')], true], [[id('C')], false]]);
+    expect(P.player.ownQueue().upNext).toEqual([id('B')]);
+  });
+
+  it('a session song before and after: its controls stay requests, the own queue never moves', async () => {
+    await P.player.playList(['A', 'B'].map(id), 0, 'songs');
+    await settle();
+    const own = cur().queue;
+    await sp().syncLoad(remote('s1'), 0);
+    await P.player.next();
+    el().fire('ended');
+    await settle();
+    expect(P.player.ownQueue()).toBe(own);
     expect(cur().session?.sid).toBe('s1');
-    g.request('next');
-    await settle();
-    expect(asked).toEqual(['s1', 's2']);
-    g.request('next');
-    await settle();
-    expect(cur().track?.title).toBe('Tune B');
-  });
-
-  it('Add to end: plays when the own list is over; nothing is cut off', async () => {
-    const { g, asked } = await setup(['A', 'B']);
-    g.enqueue([rowOf('s1')], 'end');
-    await P.player.next();
-    await settle();
-    expect([asked, cur().track?.title]).toEqual([[], 'Tune B']);
-    el().fire('ended');
-    await settle();
-    expect(asked).toEqual(['s1']);
-    expect(g.timeline().back).toBeUndefined(); // nothing of the own list is left
-  });
-
-  it('Add to end while a queued song plays still means after the own list', async () => {
-    const { g } = await setup(['A', 'B']);
-    g.enqueue([rowOf('s1')], 'next');
-    await P.player.next();
-    await settle();
-    g.enqueue([rowOf('s2')], 'end');
-    g.request('next');
-    await settle();
-    expect(cur().track?.title).toBe('Tune B');
-    await P.player.next();
-    await settle();
-    expect(cur().session?.sid).toBe('s2');
-  });
-
-  it('the host picks its own song while a queued one plays: that is what plays', async () => {
-    const { g, tick } = await setup();
-    g.enqueue([rowOf('s1')], 'next');
-    await P.player.next();
-    await settle();
-    g.onSt('host', { epoch: 'ep01', seq: g.timeline().seq, state: 'ready', rtt: 0, drift: null });
-    await settle();
-    await P.player.playList(['C'].map(id), 0, 'songs', { label: 'Other' });
-    await settle();
-    tick(250);
-    await settle();
-    expect([g.timeline().phase, cur().track?.title, cur().queue.label]).toEqual(['idle', 'Tune C', 'Other']);
   });
 });
 

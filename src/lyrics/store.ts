@@ -5,6 +5,7 @@ import { playerStore } from '@/player/player';
 import { prefs } from '@/prefs/prefs';
 import { readAudioFile, readEmbedded, readSidecar } from './files';
 import { lookupLrclib } from './lrclib';
+import { sharedInfo } from '@/lib/sharedInfo';
 import { resolveLyrics, type ResolveInfo } from './resolve';
 import type { ResolvedLyrics } from './sources';
 
@@ -60,11 +61,14 @@ async function refresh(opts: { forceOnline?: boolean } = {}) {
       readEmbedded,
       lookup: (q) => lookupLrclib(q),
     });
-    if (my === seq) set({ trackKey: t.trackKey, status: 'ready', lyrics: res.lyrics, info: res.info });
+    if (my === seq) set({ trackKey: t.trackKey, status: 'ready', lyrics: orShared(t.trackKey, res.lyrics), info: res.info });
   } catch (e) {
     if (my === seq) set({ trackKey: t.trackKey, status: 'ready', lyrics: { kind: 'none' }, info: { ...NO_INFO, onlineError: e instanceof Error ? e.message : String(e) } });
   }
 }
+
+/** A song of the remote mix: the words from the device that has it, when this one finds none. */
+const orShared = (key: string, own: ResolvedLyrics): ResolvedLyrics => (own.kind === 'none' ? (sharedInfo.get(key)?.lyrics ?? own) : own);
 
 let users = 0;
 let unsubs: (() => void)[] = [];
@@ -74,6 +78,11 @@ function start() {
       const t = playerStore.get().track;
       if (t !== lastTrack && t?.trackKey !== lastTrack?.trackKey) void refresh();
       else lastTrack = t;
+    }),
+    sharedInfo.subscribe(() => {
+      if (state.status !== 'ready' || !state.trackKey || state.lyrics.kind !== 'none') return;
+      const lyrics = orShared(state.trackKey, state.lyrics);
+      if (lyrics !== state.lyrics) set({ ...state, lyrics });
     }),
     prefs.subscribe(() => {
       const on = prefs.get().lyricsOnline;

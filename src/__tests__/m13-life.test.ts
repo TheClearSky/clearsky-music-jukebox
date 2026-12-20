@@ -105,7 +105,6 @@ function world(knobs: Record<string, unknown> = {}, resume?: { dump: GovernorDum
       for (const x of devs.values()) x.fol.apply(t);
     },
     media: () => null,
-    inSession: () => devs.get('host')!.d.inSession,
     knobs,
     log: () => {},
     epoch: resume ? 'ep02' : 'ep01',
@@ -124,6 +123,7 @@ function world(knobs: Record<string, unknown> = {}, resume?: { dump: GovernorDum
       syncSeek: (s: number) => void (d.t = s),
       setNudge: () => {},
       syncIdle: () => void (d.paused = true),
+      enterSession: async () => void (d.inSession = true),
       media: (): SessionMedia => ({ sid: d.sid, t: d.t, paused: d.paused, ended: false, seeking: false, ready: d.ready, duration: 180, rate: 1, keepPitch: true, nudge: 1, latency: 0, ownPlaying: false }),
       inSession: () => d.inSession,
     } as unknown as SessionPlayer;

@@ -420,3 +420,41 @@ describe('M13 WP-G (Q4): a host that never comes back', () => {
     expect(gone).toBe(1);
   }, 10_000);
 });
+
+describe('"Replace the remote mix" (2026-12-21)', () => {
+  it('the host: only the new list is left, whoever shared the rest, and nobody shares it again by itself', async () => {
+    const net = new Net();
+    const h = await dev(net, 'host', store());
+    const a = await dev(net, 'ga', store());
+    await h.x.share([share('Tin Harbour', 3), share('Salt Wire', 5)]);
+    await a.x.share([share('Low Orbit', 7), share('Salt Wire', 5)]);
+    await until(() => a.x.list().rows.length === 3);
+    h.x.only([h.x.shared().get(h.x.list().rows.find((r) => r.title === 'Salt Wire')!.key)!]);
+    await until(() => a.x.list().rows.length === 1);
+    expect(list(h.x)).toEqual(['Salt Wire host ga']);
+    expect(list(a.x)).toEqual(['Salt Wire host ga']);
+    expect([h.bytes.offered.size, a.bytes.offered.size]).toEqual([1, 1]);
+    clock += 60_000;
+    h.x.setShareRule({}); // (a head goes out: the guest must not read it as "share them again")
+    await wait(1500);
+    expect(list(h.x)).toEqual(['Salt Wire host ga']);
+  });
+  it('a guest without the "Clear" power: the others’ songs stay; with it they go', async () => {
+    const net = new Net();
+    const h = await dev(net, 'host', store());
+    const a = await dev(net, 'ga', store());
+    await h.x.share([share('Tin Harbour', 3)]);
+    await a.x.share([share('Low Orbit', 7)]);
+    await until(() => a.x.list().rows.length === 2);
+    const keep = [...a.x.shared().values()];
+    for (const p of ['P9'] as const) hostRules.setPower(p, false);
+    a.x.only(keep);
+    await wait(150);
+    expect(h.x.list().rows).toHaveLength(2);
+    hostRules.setPower('P9', true);
+    a.x.only(keep);
+    await until(() => h.x.list().rows.length === 1);
+    expect(list(h.x)).toEqual(['Low Orbit ga']);
+    expect(h.bytes.offered.size).toBe(0);
+  });
+});

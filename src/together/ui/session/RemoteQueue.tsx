@@ -85,8 +85,8 @@ export default function RemoteQueue({ onArtist }: { onArtist?: (name: string) =>
   const keyOf = (sid: string) => lib?.list().rows.find((x) => x.src.some((s) => s.sid === sid))?.key;
   const coverOf = (key: string | undefined, other: string | null = null) => (key && covers.get(key)) || other;
   const s = useTogether();
-  // (the host's own list: not when it only sits there from an earlier visit)
-  const back = inSession ? !!lib?.comesBack() : !s.now?.quiet;
+  // (without the session library the host's own list is what everyone hears)
+  const back = !lib && !s.now?.quiet;
   const modes = inSession ? (lib?.modes() ?? null) : (s.now?.modes ?? null);
 
   /** Do it, or offer to ask for the permission it needs. */
@@ -183,7 +183,7 @@ export default function RemoteQueue({ onArtist }: { onArtist?: (name: string) =>
     <div className="min-h-0 flex-1 overflow-y-auto pb-2">
       <div className="px-qhead">
         <p className="px-qfrom">
-          Everyone hears <b>{inSession ? 'the remote mix' : list}</b>
+          Everyone hears <b>{lib ? 'the remote mix' : list}</b>
         </p>
         <p className="px-qmeta">
           {waits === 1 ? '1 song' : `${waits} songs`} after this one{modes?.shuffle ? ' · Shuffled' : ''}{modes && modes.repeat !== 'off' ? (modes.repeat === 'one' ? ' · Repeat one' : ' · Repeat all') : ''} · {people} devices

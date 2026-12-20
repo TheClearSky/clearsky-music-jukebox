@@ -5,8 +5,7 @@ import { libraryStore } from '@/library/store';
 import { openAddToPlaylist, toast } from '@/proto/kit';
 import { SESSION_FOLDER } from '@/player/sessionTrack';
 import type { SessionLibrary } from '../../library/attach';
-import { remote, remoteApi } from '../../remote';
-import { together } from '../../session';
+import { remoteApi } from '../../remote';
 import { sessionLib, type MenuLine, type SessionUi } from '../../sessionLib';
 import { askFirst } from '../AskDialog';
 import { runShare, shareLine } from '../../library/shareFlow';
@@ -90,13 +89,12 @@ const openMix = () => void import('./shell').then((m) => m.openSession());
 export function enqueueSession(sids: readonly string[], title: string, where: 'next' | 'end') {
   const lib = sessionLib.get();
   if (!lib) return;
-  const behindOwn = lib.isHost && lib.replaces(sids) === 'own';
   if (!lib.enqueue(sids, where)) return toast('That did not go through');
   if (!lib.isHost) return; // (a guest hears from the host)
   const s = sids.length > 1 ? title : `“${title}”`;
   const verb = (one: string, many: string) => (sids.length > 1 ? many : one);
-  if (where === 'next') toast(behindOwn ? `${s} ${verb('plays', 'play')} after this song, then your playlist goes on` : `${s} ${verb('plays', 'play')} next for everyone`);
-  else toast(behindOwn ? `${s} ${verb('plays', 'play')} when your playlist is over` : `${s} added to the end of the queue`);
+  if (where === 'next') toast(`${s} ${verb('plays', 'play')} next for everyone`);
+  else toast(`${s} added to the end of the remote queue`);
 }
 
 /** Play session songs NOW. When that would take a playlist or a queue away, ask first, with the two ways that keep it. */
@@ -104,22 +102,19 @@ export function playSessionNow(sids: readonly string[], index: number, title: st
   const lib = sessionLib.get();
   if (!lib) return;
   const run = () => void lib.play.play(sids, index, shuffled);
-  const r = remote.get();
-  const nothingOn = !lib.nowNext().now;
-  const what = lib.replaces(sids) ?? (!lib.isHost && nothingOn && r.active && r.cache.total > 0 && !together.get().now?.quiet ? 'own' : null);
-  if (!what) return run();
-  const own = lib.isHost ? 'your playlist' : `${hostName(lib)}’s playlist`;
+  if (!lib.replaces(sids)) return run();
+  const many = only.length > 1;
   askFirst({
-    title: what === 'own' ? 'Replace the playlist?' : 'Replace the queue?',
+    title: 'Replace the queue?',
     text: (
       <p>
-        {only.length > 1 ? `Playing ${title} now` : `Playing “${title}” now`} stops {what === 'own' ? own : 'the session’s queue'} for everyone. Queue {only.length > 1 ? 'them' : 'it'} instead to keep {what === 'own' ? 'the playlist' : 'the queue'}.
+        {many ? `Playing ${title} now` : `Playing “${title}” now`} stops the remote queue for everyone. Queue {many ? 'them' : 'it'} instead to keep the queue.
       </p>
     ),
     actions: [
       { label: 'Play next', main: true, run: () => enqueueSession(only, title, 'next') },
       { label: 'Add to end', main: true, run: () => enqueueSession(only, title, 'end') },
-      { label: what === 'own' ? 'Replace the playlist' : 'Replace the queue', run },
+      { label: 'Replace the queue', run },
     ],
   });
 }
@@ -182,8 +177,13 @@ export const sessionUi: SessionUi = {
     if (t.folderId === SESSION_FOLDER) return { only: true, lines: sessionSong(lib, t) };
     const sid = lib.shared().get(t.trackKey);
     return { only: false, lines: [
-      { label: 'Play next for everyone', run: (from) => addToRemote([t], 'next', from) },
-      { label: 'Add to remote queue', run: (from) => addToRemote([t], 'end', from) },
+      // (on Remote the menu's own Play next / Add to queue already mean the remote queue)
+      ...(lib.mode() === 'remote'
+        ? []
+        : [
+            { label: 'Play next for everyone', run: (from: HTMLElement) => addToRemote([t], 'next', from) },
+            { label: 'Add to remote queue', run: (from: HTMLElement) => addToRemote([t], 'end', from) },
+          ]),
       sid ? { label: 'Take out of remote mix', run: () => void stopSharing(sid, t.title) } : { label: 'Add to remote mix', run: (from) => addToRemote([t], null, from) },
     ] };
   },

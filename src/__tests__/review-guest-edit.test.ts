@@ -144,7 +144,7 @@ const remote = (sid: string, p: Partial<SessionTrack> = {}): SessionTrack => ({
 });
 const settle = (ms = 25) => new Promise((r) => setTimeout(r, ms));
 const peer = vi.hoisted(() => ({ handlers: new Map<string, Set<(d: unknown, f: unknown) => void>>(), sent: [] as { ch: string; d: any; to: unknown }[] }));
-vi.mock('@/together/bytes/flag', async (orig) => ({ ...((await orig()) as object), sessionLibraryOn: () => false }));
+vi.mock('@/together/bytes/flag', async (orig) => ({ ...((await orig()) as object), sessionLibraryOn: () => true, readKnobs: () => ({ oneTab: false }) }));
 (globalThis as any).WebSocket = class { constructor() { throw new Error('no network in this test'); } };
 (globalThis as any).location = { href: 'http://localhost/', origin: 'http://localhost', pathname: '/', hash: '' };
 vi.mock('@theclearsky/easy-peer-room', () => {
@@ -160,8 +160,15 @@ vi.mock('@theclearsky/easy-peer-room', () => {
   return { createPeerRoom: () => room, createLogBuffer: () => ({ log() {}, text: () => '', size: () => 0, clear() {} }), subscribeLinkStatus: () => () => {}, getLinkStatus: () => null, DEFAULT_NOSTR_RELAYS: [], isRoomCode: () => true, parseRoomInput: (x: string) => x };
 });
 
-describe(`a guest edits the host's playlist while a song of the remote mix plays in front of it`, () => {
-  it('what the guest sees is what gets edited', async () => {
+/** The session library as the session sees it: one song of the mix plays, another one waits. */
+vi.mock('@/together/library/attach', () => ({ attachSessionLibrary: async () => ({ isHost: true, alive: () => true, end: async () => {}, subscribe: () => () => {}, line: () => ({ row: { key: 'kestrel vane|harbour s1|45', title: 'Harbour s1', artist: 'Kestrel Vane', ms: 180_000, src: [{ sid: 's1', owner: 'host' }] }, playing: true, position: 12, rate: 1.25 }), queue: () => ({ rev: 1, next: [{ sid: 's2', ti: 'Harbour s2', ar: 'Kestrel Vane', ms: 1, ow: 'host' }], song: [], end: [], more: 0 }), synced: () => new Set(['host', 'ga']), modes: () => null, shared: () => new Map() }) }));
+vi.mock('@/together/bytes/attach', () => ({ attachSessionBytes: async () => null }));
+vi.mock('@/together/bytes/swBridge', () => ({ registerSessionSw: () => {} }));
+vi.mock('@/together/ui/session/menu', () => ({ sessionUi: null }));
+vi.mock('@/together/ui/session/onRemote', () => ({}));
+
+describe(`the host's own playlist is private once everything flows through the remote mix (2026-12-21)`, () => {
+  it('guests neither see nor change it; what they hear is described from the mix', async () => {
     h.lib.tracks = ['A', 'B', 'C', 'D'].map(track);
     const P = await import('@/player/player');
     const T = await import('@/player/sessionTrack');
@@ -175,7 +182,8 @@ describe(`a guest edits the host's playlist while a song of the remote mix plays
     await S.startSession();
     R.hostRules.setPreset('all');
     for (const p of ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8', 'P9'] as const) R.hostRules.setPower(p, true);
-    L.sessionLib.set({ isHost: true, alive: () => true, subscribe: () => () => {}, comesBack: () => true, modes: () => null, shared: () => new Map() } as never);
+    for (let i = 0; i < 80 && !L.sessionLib.get(); i++) await settle(25);
+    expect(L.sessionLib.get()).toBeTruthy();
     await T.getSessionPlayer()!.syncLoad(remote('s1'), 0);
     await settle(200);
  const head = peer.sent.filter((x) => x.ch === 'jb.q').at(-1)!.d;
@@ -189,16 +197,13 @@ describe(`a guest edits the host's playlist while a song of the remote mix plays
       return r;
     };
     const key = (n: string) => track(n).trackKey;
-    expect(head.head.map((r: any) => r.title)).toEqual(['Tune A', 'Tune B', 'Tune C', 'Tune D']); // what the guest sees
-    expect(await edit('remove', [key('B')])).toMatchObject({ ack: { ok: true }, list: '/ C D', plays: 'Harbour s1' });
-    expect(await edit('move', [key('D')], -1)).toMatchObject({ ack: { ok: true }, list: '/ D C', plays: 'Harbour s1' });
-    const clear = await edit('clear', []);
-    expect(clear).toMatchObject({ ack: { ok: true }, list: '/', plays: 'Harbour s1' });
-    expect(clear.toast).toContain('cleared');
-    expect(await edit('add', [key('B')])).toMatchObject({ ack: { ok: true }, list: 'B /', plays: 'Harbour s1' });
-    const now = await edit('now', [key('D')]); // "play now" leaves the remote song for the host's own list
-    expect(now).toMatchObject({ ack: { ok: true }, list: 'B /', plays: 'Tune D' });
-    expect(P.playerStore.get().sessionMode).toBe(false);
+    expect(head).toMatchObject({ total: 0, head: [] });
+    const own = P.player.ownQueue();
+    for (const op of ['remove', 'add', 'now', 'next']) expect((await edit(op, [key('B')])).ack).toMatchObject({ ok: false, reason: 'not-found' });
+    expect(P.player.ownQueue()).toBe(own);
+    const now = peer.sent.filter((x) => x.ch === 'jb.now').at(-1)!.d;
+    expect(now).toMatchObject({ playing: true, rate: 1.25, sending: true, track: { title: 'Harbour s1' }, upNext: [{ title: 'Harbour s2' }] });
+    expect(peer.sent.filter((x) => x.ch === 'jb.now').some((x) => /^Tune/.test(x.d.track?.title ?? ''))).toBe(false); // the own music is never told
     await S.endSession();
   });
 });

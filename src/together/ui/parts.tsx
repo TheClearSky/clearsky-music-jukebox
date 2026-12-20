@@ -15,7 +15,7 @@ import { PowerRequests, PowersPanel, RemoteOpenButton } from './PowersPanel';
 import { guestNotices, useRemote } from '../remote';
 import { ByTag } from './GuestTag';
 import { byParts, type ByPart } from '../library/sessionRows';
-import { sessionLib, useSessionLibOpen } from '../sessionLib';
+import { sessionLib, useSessionLib, useSessionLibOpen } from '../sessionLib';
 import { POWER_INFO } from '../powers';
 
 /**
@@ -282,9 +282,15 @@ export function Knocks({ view }: { view: TogetherView }) {
 export type StateCopy = { glyph: 'wait' | 'live' | 'half' | 'drop' | 'end'; title: string; line: string };
 /** The host's line with two or more guests; null with one or none. */
 export const manyGuests = (s: TogetherState): GuestsSummary | null => (s.role === 'host' && (s.view.kind === 'live' || s.view.kind === 'reconnecting') ? guestsSummary(s.guests) : null);
+/** Every device plays the remote mix itself (the session library): nothing is sent as a stream. */
+export const mixMode = () => {
+  const lib = sessionLib.get();
+  return lib && (lib.isHost || lib.head()) ? lib.mode() : null;
+};
 function manyCopy(s: TogetherState, m: GuestsSummary): StateCopy {
   const n = m.guests.length;
   if (m.trouble) return { glyph: m.glyph, title: m.direct ? `${m.direct} of ${n} guests connected` : `${n} guests, none connected`, line: `${cap(m.trouble)}. It keeps trying by itself.` };
+  if (mixMode()) return { glyph: 'live', title: `${n} guests are listening`, line: 'All connected directly. Every device plays the remote mix, in step.' };
   if (s.sending) return { glyph: 'live', title: `${n} guests are listening`, line: 'All connected directly. They hear your music with your sound settings.' };
   return s.resumed
     ? { glyph: 'wait', title: `${n} guests are waiting for your music`, line: 'The page reloaded, and the browser needs one tap before it can send sound again.' }
@@ -334,6 +340,13 @@ export function stateCopy(s: TogetherState): StateCopy {
       return { glyph: 'wait', title: 'Waiting to be let in', line: 'The host sees your name and decides.' };
     case 'live':
       if (v.direct) {
+        const mix = mixMode();
+        if (mix && !s.stream.blocked)
+          return {
+            glyph: 'live',
+            title: host ? `${name} is listening` : `Listening with ${name}`,
+            line: mix === 'local' ? 'Direct connection. You are on Local; the remote mix goes on without you.' : 'Direct connection. Each device plays the remote mix, in step.',
+          };
         if (host)
           return s.sending
             ? { glyph: 'live', title: `${name} is listening`, line: 'Direct connection. They hear your music with your sound settings.' }
@@ -650,6 +663,7 @@ function SharedSeek({ pos, dur, enabled, label, onSeek }: { pos: number; dur: nu
 
 /** Guest-only notes that need an action: sound blocked by the browser, own music playing over the session. */
 export function GuestNotes({ s }: { s: TogetherState }) {
+  const lib = useSessionLib();
   const own = useSessionNotes().sound; // M13 WP-G: the session library's own "Tap to listen" does both
   if (s.role !== 'guest') return null;
   const out: ReactNode[] = [];
@@ -660,12 +674,12 @@ export function GuestNotes({ s }: { s: TogetherState }) {
       </button>,
     );
   // (M13: a session song plays on this device's own player: that is the session, not "your own music".)
-  if (s.ownMusic && !playerStore.get().sessionMode)
+  if (lib ? lib.mode() === 'local' : s.ownMusic && !playerStore.get().sessionMode)
     out.push(
       <p key="o" className="tg-note">
-        Your own music is playing, so the session is muted.{' '}
+        {lib ? 'You are on Local: the remote mix goes on without you.' : 'Your own music is playing, so the session is muted.'}{' '}
         <button type="button" className="tg-link-btn" onClick={backToSession}>
-          Pause yours and listen together
+          {lib ? 'Back to Remote' : 'Pause yours and listen together'}
         </button>
       </p>,
     );

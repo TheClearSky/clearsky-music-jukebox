@@ -101,6 +101,7 @@ function placeNow() {
 /** `phone` (picker round m14r1, "easier on phone"): board-only pieces that lay out the phone widths differently
  * (phone/slots.ts). Absent = the app exactly as before. */
 /** `keepPlace` (the app): a reload opens the page this tab was on (lib/place.ts). */
+const MIX_BACK = false;
 export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'classic', startSound = false, square = false, stageVariant, barAddon, npAddon, startNp = false, npLayer, npTop, rootAddon, soundLook = 'card', cardAddon, startQueue = false, queueFooter, menuSkin, playlists, startTab = 'songs', smart, extraTab, allFilters, phone, folderLook = APP_FOLDER_LOOK, queueSave, filterSave }: { keepPlace?: boolean; mode: FilterMode; sentence?: 'paper' | 'shelf'; soundVariant?: SoundVariant; startSound?: boolean; square?: boolean; stageVariant?: StageVariant; barAddon?: BarAddon; npAddon?: ReactNode; startNp?: boolean; npLayer?: ReactNode; npTop?: ReactNode; rootAddon?: ReactNode; soundLook?: SoundLook; cardAddon?: ReactNode; startQueue?: boolean; queueFooter?: (close: () => void) => ReactNode; menuSkin?: MenuSkin | MenuMix; playlists?: PlaylistsLook; startTab?: AnyTab; smart?: SmartLook; extraTab?: ExtraTab; allFilters?: AllFiltersAt; phone?: PhoneSlots; /** M11 WP5 (round m11r1): where folder playlists sit in Playlists and how the Folder phrase reads. */ folderLook?: FolderLook; /** M11 WP1 (round m11r2): Save queue / Clear / New session in the Queue card; absent = the card as before. */ queueSave?: QueueSaveLook; /** M11 WP2 + WP3 (round m11r3): save the shown songs / the filters, and apply saved filters; absent = none of it. */ filterSave?: FilterSaveLook }) {
   useBoot();
   const { lib, songs, artists, totalMs } = useData();
@@ -292,7 +293,9 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
   const mixOn = useMixSwitch();
   // "Local" goes back to the tab that was open before.
   const localTab = useRef<AnyTab>('songs');
-  if (!ses && tab !== 'extra') localTab.current = tab;
+  // (2026-12-21: not while the mix page opens: the tab turns to Playlists a moment before it, and Local went to the
+  // Playlists overview instead of the page you were on.)
+  if (!ses && plOpen?.kind !== 'session' && tab !== 'extra') localTab.current = tab;
   useEscape(ses && !queue && !snd && !np, () => !document.querySelector('.tg-pop:not(.is-leaving), .cv-add, .px-menu') && (sesHead.query ? sesHead.clear() : playlistsView.close()));
   const nFilters = activeCount(filters);
   const narrowed = !whole;
@@ -379,7 +382,9 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
       plainSearch
     );
 
-  const back = ses || list ? (
+  // 2026-12-21 ("have no layout shift"): with the Local | Remote switch on the card, the mix page has no back arrow, so its
+  // title, search and switch sit exactly where the Local page has them (Esc still goes back). MIX_BACK = true: as before.
+  const back = (ses && (MIX_BACK || !mixOn)) || list ? (
     <button type="button" aria-label="Back to playlists" onClick={() => (list ? go(() => playlistsView.close()) : playlistsView.close())} className="px-ibtn ax-back">
       <I.back size={20} />
     </button>

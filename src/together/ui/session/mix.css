@@ -2,6 +2,15 @@
    the Queue and Sound cards (which have their own paper). One look for all three. */
 .ax-line { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; }
 .ax-line > .ax-search { flex: 0 1 auto; }
+/* 2026-12-21: the switch keeps one place on every page (the right end of the line), whatever sits beside the search */
+.ax-line > .mx-sw { margin-left: auto; }
+/* the mix's search is as tall as the Local one (that one has the filter keys inside), so the card keeps its height */
+.ax-line > .ss-search { min-height: 40px; }
+/* the idle bar (nothing plays on this side) is as tall as the bar with a song (its 48 px cover and keys), so the page
+   above does not move when the side changes */
+.pb > .pb-row.pb-idle { min-height: 57px; }
+/* phones: the Local search has its 40 px Filters key inside (54 px in all), the phone bar's own row is 48 px */
+@media (max-width: 767.98px) { .ax-line > .ss-search { min-height: 54px; } .ph .pb > .pb-row.pb-idle { min-height: 48px; } }
 .mx-sw { display: inline-flex; flex-shrink: 0; border: 1.5px solid #0b0a08; border-radius: 6px; overflow: hidden; background: #f4f1e8; }
 .mx-sw button { min-height: 32px; padding: 0 16px; font: 600 13px/1 var(--font-ui); color: #0b0a08; white-space: nowrap; }
 .mx-sw button + button { border-left: 1.5px solid #0b0a08; }

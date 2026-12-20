@@ -220,6 +220,11 @@ function fakePlayer(clock: { now: number }, timers: Timer[]) {
     syncSeek: (s: number) => void (f.t = s),
     setNudge: (n: number) => void (f.nudge = n),
     syncIdle: () => void ((f.paused = true), f.idled++),
+    async enterSession() {
+      f.inSession = true;
+      f.paused = true;
+      f.own = false;
+    },
     media: (): SessionMedia => ({ sid: f.sid, t: f.t, paused: f.paused, ended: false, seeking: f.seeking, ready: f.ready, duration: 180, rate: f.rate, keepPitch: true, nudge: f.nudge, latency: 0, ownPlaying: f.own }),
     inSession: () => f.inSession,
   } as unknown as SessionPlayer;
@@ -269,8 +274,6 @@ function world(guests: string[], opts: { gateMs?: number } = {}) {
       for (const d of devices.values()) d.fol.apply(t);
     },
     media: () => devices.get('host')!.p.media(),
-    inSession: () => devices.get('host')!.f.inSession,
-    taking: () => devices.get('host')!.fol.take(),
     knobs: opts.gateMs === undefined ? {} : { syncGateMs: opts.gateMs },
     log: () => {},
     epoch: 'ep01',
@@ -296,19 +299,39 @@ function world(guests: string[], opts: { gateMs?: number } = {}) {
 }
 
 describe('M13 WP-E: governor + followers (fake clock, fake players)', () => {
-  it("a session song chosen while the host's OWN music plays: the host's device goes with it (2026-12-19: the two split)", async () => {
-    const w = world(['guest-a', 'alone']);
-    w.devices.get('host')!.f.own = true;
-    w.devices.get('alone')!.f.own = true; // a guest with its own music on was not asked: it stays with that (P5)
-    w.gov.setQueue([rowWithSource(w.rows, 'song0001')!], 0);
-    await w.run(1500);
-    expect(w.gov.timeline().phase).toBe('play');
-    expect(['host', 'guest-a', 'alone'].map((id) => [w.devices.get(id)!.f.sid, w.devices.get(id)!.f.paused])).toEqual([['song0001', false], ['song0001', false], [null, true]]);
-    // afterwards the host's own music counts again: it stays out of the session until a song is chosen
-    Object.assign(w.devices.get('host')!.f, { own: true, inSession: false, sid: null });
-    await w.run(1500);
+  it('on Remote a device sets its own queue aside at once, also while nothing plays for everyone', async () => {
+    const w = world(['guest-a']);
+    await w.run(600);
+    expect([...w.devices.values()].map((d) => d.f.inSession)).toEqual([true, true]);
     expect(w.gov.timeline().phase).toBe('idle');
-    expect(w.devices.get('host')!.f.loads).toEqual(['song0001']);
+  });
+
+  it('the host on Local: the mix goes on for the others, song after song, and back on Remote it joins where they are', async () => {
+    const w = world(['guest-a']);
+    w.gov.setQueue(w.rows, 0);
+    await w.run(3000);
+    const h = w.devices.get('host')!;
+    const g = w.devices.get('guest-a')!;
+    h.fol.leave();
+    h.f.inSession = false; // (its own queue is back)
+    h.f.sid = null;
+    const loads = h.f.loads.length;
+    await w.run(4000);
+    expect([w.gov.timeline().phase, g.f.paused]).toEqual(['play', false]);
+    expect(w.gov.followers()).not.toContain('host');
+    w.gov.request('pause');
+    await w.run(1500);
+    expect(g.f.paused).toBe(true);
+    w.gov.request('play');
+    await w.run(1500);
+    w.gov.request('next'); // the gate does not wait for the host
+    await w.run(1500);
+    expect([g.f.sid, g.f.paused]).toEqual(['song0002', false]);
+    expect(h.f.loads.length).toBe(loads);
+    h.fol.rejoin();
+    await w.run(4000);
+    expect([h.f.sid, h.f.paused, h.f.inSession]).toEqual(['song0002', false, true]);
+    expect(Math.abs(h.f.t - g.f.t)).toBeLessThan(0.2);
   });
 
   it('play: a gate, everyone loads and reports ready, then ONE scheduled start (lead from the round trips) on every device', async () => {
@@ -454,15 +477,6 @@ describe('M13 WP-E: governor + followers (fake clock, fake players)', () => {
     await w.run(1000);
     expect(w.gov.gates().at(-1)).toMatchObject({ reason: 'all' });
     expect(w.devices.get('cannot')!.fol.stats().unplayable).toEqual(['song0001']);
-  });
-
-  it('the host plays its own music (leaves session mode): the timeline goes idle', async () => {
-    const w = world(['guest-a']);
-    w.gov.setQueue([rowWithSource(w.rows, 'song0001')!], 0);
-    await w.run(1000);
-    w.devices.get('host')!.f.inSession = false;
-    await w.run(300);
-    expect(w.sent.at(-1)!.phase).toBe('idle');
   });
 
   it('a guest request needs its power (P1 play/pause/seek, P2 next/previous, P5 play now)', () => {

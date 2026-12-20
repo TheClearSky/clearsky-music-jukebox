@@ -12,7 +12,7 @@ import { useHostRules } from '../hostRules';
 import { fullCards, POWER_INFO, powerInfo } from '../powers';
 import { guestNotices, useRemote } from '../remote';
 import { useSessionLib } from '../sessionLib';
-import { Avatar, canReconnect, EndButton, GuestBody, HostBody, GuestRows, JoinForm, LibraryStrip, manyGuests, OtherTabNote, PrivacyInfo, RefusedToast, StartForm, TogetherIcon, useSharedLyric, useTick, usePrepared } from './parts';
+import { mixMode, Avatar, canReconnect, EndButton, GuestBody, HostBody, GuestRows, JoinForm, LibraryStrip, manyGuests, OtherTabNote, PrivacyInfo, RefusedToast, StartForm, TogetherIcon, useSharedLyric, useTick, usePrepared } from './parts';
 
 /**
  * m10r1-c · "Seal on the title card" (my idea): the session lives IN the title card, where the eye already is.
@@ -124,6 +124,7 @@ export function SharedStrip() {
       </div>
     ) : null;
   const v = s.view;
+  const mix = mixMode();
   if ((note.sound || note.keep) && v.kind !== 'host-left' && v.kind !== 'ended' && !v.requests.length)
     return (
       <LibraryStrip />
@@ -179,7 +180,7 @@ export function SharedStrip() {
   if (!STRIP_SONG && deck && v.kind === 'live' && n?.track && v.direct && n.sending !== false && !s.stream.blocked && !s.reconnect.busy)
     return (
       <div className="tg-strip-ink" role="status">
-        <span className="tg-strip-k">With {n.host} · {s.stream.live ? 'live' : 'audio arriving…'}</span>
+        <span className="tg-strip-k">{mix === 'local' ? `On Local · with ${n.host}` : `With ${n.host} · ${mix || s.stream.live ? 'live' : 'audio arriving…'}`}</span>
         <button type="button" className="tg-strip-btn" onClick={() => store.set(true)}>
           Session
         </button>
@@ -188,7 +189,7 @@ export function SharedStrip() {
   if (v.kind !== 'live' || !n?.track)
     return (
       <div className="tg-strip-ink" role="status">
-        <span className="tg-strip-k">{v.kind === 'host-left' ? `${v.peer?.name ?? 'The host'} ended the session` : v.kind === 'reconnecting' ? `${v.peer?.name ?? 'The host'} is reconnecting · please wait` : v.kind === 'live' ? `With ${v.peer?.name} · nothing playing` : 'Joining…'}</span>
+        <span className="tg-strip-k">{v.kind === 'host-left' ? `${v.peer?.name ?? 'The host'} ended the session` : v.kind === 'reconnecting' ? `${v.peer?.name ?? 'The host'} is reconnecting · please wait` : v.kind === 'live' ? (mix === 'local' ? `On Local · with ${v.peer?.name}` : `With ${v.peer?.name} · nothing playing`) : 'Joining…'}</span>
         {tapToListen ?? (canReconnect(s) || s.reconnect.busy ? <StripReconnect s={s} /> : (
           <button type="button" className="tg-strip-btn" onClick={() => store.set(true)}>
             Session

@@ -14,7 +14,7 @@ import { listeningSession } from './session';
 import { JOURNAL_KEY, journalCheckpoint, journalDone, journalEnded, journalKeys, playId, readJournal, rowsToRecover } from './playJournal';
 import { oneTabAtATime, otherTabs, tabId, tabKey } from '@/lib/tab';
 import {
-  bindSessionPlayer, getAfterOwn, getSessionGovernor, getSessionProvider, isSessionId, isSessionTrack, sessionSince, SessionUnplayable, sessionTrackId, setSessionKeys, viewTrack,
+  bindSessionPlayer, getOnRemote, getSessionGovernor, getSessionProvider, isSessionId, isSessionTrack, sessionSince, SessionUnplayable, sessionTrackId, setSessionKeys, viewTrack,
   type GovernorOp, type OwnerSound, type SessionMedia, type SessionTrack, type UnplayableWhy,
 } from './sessionTrack';
 import {
@@ -562,6 +562,27 @@ function takeSource(el: HTMLAudioElement, src: { url: string; revoke: () => void
 const sessionTracks = new Map<string, SessionTrack>();
 /** T6: this device's own queue, set aside while the session queue plays. */
 let aside: PlayerSnapshot | null = null;
+/** It played when it was set aside: going back to Local goes on with it. */
+let asidePlayed = false;
+let entering: Promise<void> | null = null;
+/** Set this device's own queue aside, as it is. Nothing of the session is loaded yet. */
+function setAside(how: string): Promise<void> {
+  if (aside) return Promise.resolve();
+  return (entering ??= (async () => {
+    try {
+      const played = state.playing || ownStarts > 0;
+      await closeSafely('picked-other');
+      audio?.pause();
+      if (aside) return;
+      aside = { ...player.snapshot(), playing: false };
+      asidePlayed = played;
+      set({ sessionMode: true, queue: emptyQueue(), playing: false });
+      audioLog.add('session mode on', { how });
+    } finally {
+      entering = null;
+    }
+  })());
+}
 /** Session songs that cannot play on this device (F2, a failed check): skipped when their turn comes. */
 const unplayableHere = new Set<string>();
 /** M13 WP-E: the session queue plays and the sync engine governs it (its controls are requests to the host). */
@@ -848,24 +869,6 @@ async function closeSafely(reason: EndReason) {
   }
 }
 
-/**
- * Session songs wait behind this device's own list (Play next / Add to end, while it plays its own music): instead of
- * the next own song they start now. The own list is set aside AT that next song and goes on with it afterwards. Repeat
- * one keeps repeating (as it does for Added songs). Returns true when the session took over.
- */
-function toWaitingSession(before: QueueState, q: QueueState): boolean {
-  const w = aside || q === before ? null : getAfterOwn();
-  if (!w) return false;
-  const at = w.has('song') ? 'song' : (q.ended || q.round > before.round) && w.has('end') ? 'end' : null;
-  if (!at) return false;
-  audio?.pause();
-  aside = { queue: q, position: 0, playing: false, source: state.source };
-  set({ sessionMode: true, queue: emptyQueue(), playing: false });
-  audioLog.add('session songs after the own list', { at, more: !q.ended });
-  w.start(at, !q.ended);
-  return true;
-}
-
 async function advance(auto: boolean, reason?: EndReason) {
   // An 'ended'/'error' event is about the song that was playing: if the queue moved on while the log row was being
   // written (Next, Previous, a jump at the same moment), it must not move a second time.
@@ -874,7 +877,6 @@ async function advance(auto: boolean, reason?: EndReason) {
   if (seq !== null && seq !== loadSeq) return;
   const before = state.queue;
   const q = next(before, auto);
-  if (toWaitingSession(before, q)) return;
   set({ queue: q });
   if (q.ended) {
     // RP-6: the end of the list keeps the song on the bar, paused at its end; Play starts the List again.
@@ -931,6 +933,15 @@ async function startNow(make: (q: QueueState) => QueueState, source: SourceKind)
 }
 
 export type ListOpts = { label?: string; origin?: ListOrigin };
+/** This device is on Remote and wants to play its own songs: the session asks what that should do (true: it does). Without
+ *  a synced session the own queue simply comes back first. */
+function askRemote(ids: readonly string[], index: number, shuffle: boolean | null, opts: ListOpts, here: () => Promise<unknown>): boolean {
+  if (!aside || ids.some(isSessionId)) return false;
+  const ask = governed() ? getOnRemote() : null;
+  if (ask) ask.start({ ids, index, shuffle, label: opts.label, here });
+  else dropSessionMode();
+  return !!ask;
+}
 /** Everything Undo needs to put playback back exactly (M8 chat). */
 export type PlayerSnapshot = { queue: QueueState; position: number; playing: boolean; source: SourceKind };
 
@@ -940,8 +951,7 @@ export const player = {
    * result while another song plays: it goes first in Added by you instead of cutting the playing song).
    */
   async playList(ids: string[], index: number, source: SourceKind, opts: ListOpts = {}): Promise<'played' | 'queued'> {
-    // P5: playing a list of this device's own songs leaves the session's queue (the own queue comes back first).
-    if (aside && !ids.some(isSessionId)) dropSessionMode();
+    if (askRemote(ids, index, null, opts, () => player.playList(ids, index, source, opts))) return 'played';
     const o = { ...opts, playing: state.playing };
     if (isQueueTap(state.queue, ids, o)) {
       set({ queue: playFrom(state.queue, ids, index, undefined, o) });
@@ -953,7 +963,7 @@ export const player = {
   /** The Play pill (`shuffle` false: from the top) or the Shuffle pill (true: a random song first). */
   async playAll(ids: string[], shuffle: boolean, source: SourceKind, opts: ListOpts = {}) {
     if (!ids.length) return;
-    if (aside && !ids.some(isSessionId)) dropSessionMode();
+    if (askRemote(ids, 0, shuffle, opts, () => player.playAll(ids, shuffle, source, opts))) return;
     const salt = Math.floor(Math.random() * 1e6);
     await startCurrent((q) => playAll(q, ids, { ...opts, shuffle }, (q.seed + 1 + salt) >>> 0), source);
   },
@@ -1095,7 +1105,9 @@ export const player = {
   repeat: (mode: RepeatMode) => setOwnQueue(setRepeat(ownQueue(), mode)),
   /** Play next / Add to queue. One copy (queue.ts queueRules, D6 C): a song already waiting moves. Returns what happened
    * (added / moved / already playing), for the toast. */
-  addUpNext(ids: string[], playNext: boolean) {
+  addUpNext(ids: string[], playNext: boolean): { added: string[]; moved: string[]; playing: string[]; /** It went to the remote queue (this device is on Remote), which says so itself. */ remote?: boolean } {
+    const far = aside && governed() && !ids.some(isSessionId) ? getOnRemote() : null;
+    if (far) return (far.queue(ids, playNext), { added: [], moved: [], playing: [], remote: true });
     const outcome = addOutcome(ownQueue(), ids);
     setOwnQueue(addUpNext(ownQueue(), ids, playNext));
     return outcome;
@@ -1161,14 +1173,7 @@ export const player = {
    */
   async playSession(tracks: readonly SessionTrack[], index: number): Promise<void> {
     if (!tracks[index]) return;
-    if (!aside) {
-      await closeSafely('picked-other');
-      audio?.pause();
-      // (looked at again after the wait: two session songs in quick succession must not set the session's own list aside)
-      aside ??= { ...player.snapshot(), playing: false };
-      set({ sessionMode: true, queue: emptyQueue(), playing: false });
-      audioLog.add('session mode on');
-    }
+    await setAside('play');
     for (const t of tracks) sessionTracks.set(sessionTrackId(t.sid), t);
     setSessionKeys([...sessionTracks.values()].map((t) => t.trackKey));
     const ids = tracks.map((t) => sessionTrackId(t.sid));
@@ -1176,8 +1181,10 @@ export const player = {
   },
   /** M13 WP-D (T6): the session is over for this device: its own queue comes back, paused where it was, and its own
    *  sound with it. Nothing to do outside session mode. */
-  async leaveSession(): Promise<void> {
+  async leaveSession(resume = false): Promise<void> {
+    if (entering) await entering;
     if (!aside) return;
+    const again = resume && asidePlayed;
     const my = ++loadSeq;
     audio?.pause(); // silent at once (the session's bytes are being wiped); then the log row closes
     await closeSafely('stopped');
@@ -1196,6 +1203,7 @@ export const player = {
     el.removeAttribute?.('src');
     el.load?.();
     if (!t) return;
+    if (again) return asOwnStart(() => player.toggle()); // (it loads the song at its place, inside the tap)
     // Like restoreResume: the file loads now only if it needs no permission prompt; else Play loads it (inside a tap).
     const folder = libraryStore.get().folders.find((f) => f.id === t.folderId);
     if (!sessionFiles.get(t.folderId)?.has(t.fileKey) && folder?.access !== 'granted') return;
@@ -1217,7 +1225,18 @@ export const player = {
 const ownQuiet = () => aside === null && !state.playing && ownHeardAt < sessionSince();
 bindSessionPlayer({
   playSession: (tracks, index) => player.playSession(tracks, index),
-  leaveSession: () => player.leaveSession(),
+  async enterSession() {
+    if (aside) return;
+    await setAside('remote');
+    loadSeq++; // (an own song still being opened must not start now)
+    revokeSrc?.();
+    revokeSrc = null;
+    objectUrl = null;
+    audio?.removeAttribute?.('src');
+    audio?.load?.();
+    if (!state.session) set({ track: null, position: 0, duration: 0, error: null });
+  },
+  leaveSession: (resume) => player.leaveSession(resume),
   setOwnerSound(o) {
     if (state.session?.sid === o.sid && state.session.owner === o.owner) setOwnerSound(o);
   },
@@ -1237,38 +1256,18 @@ bindSessionPlayer({
     const t = aside?.queue.current ? tracksById().get(aside.queue.current) : undefined;
     return aside && t ? { track: t, position: aside.position } : null;
   },
-  // (a song left over from an earlier visit is not "on": a queued song must not wait behind it for ever)
-  ownBusy: () => aside === null && !demo && !!state.queue.current && !state.queue.ended && !!state.track && !ownQuiet(),
   ownQuiet,
   ownIds() {
     const q = ownQueue();
     return new Set([...(q.current ? [q.current] : []), ...q.upNext, ...q.remaining, ...q.source]);
-  },
-  ownModes: () => ({ shuffle: ownQueue().shuffle, repeat: ownQueue().repeat }),
-  setOwnModes(m) {
-    if (m.shuffle !== undefined) player.shuffle(m.shuffle);
-    if (m.repeat) player.repeat(m.repeat);
-  },
-  async resumeOwn() {
-    if (!aside) return;
-    await asOwnStart(async () => {
-      await player.leaveSession();
-      if (!aside && state.track) await player.play();
-    });
   },
   /* M13 WP-E: the sync engine's hands on the element (session songs only). */
   async syncLoad(t, startSec) {
     const id = sessionTrackId(t.sid);
     if (unplayableHere.has(id)) return false;
     const my = loadSeq + 1;
-    if (!aside) {
-      await closeSafely('picked-other');
-      audio?.pause();
-      // (looked at again after the wait: two session songs in quick succession must not set the session's own list aside)
-      aside ??= { ...player.snapshot(), playing: false };
-      set({ sessionMode: true, queue: emptyQueue(), playing: false });
-      audioLog.add('session mode on', { synced: true });
-    } else await closeSafely('next');
+    if (aside) await closeSafely('next');
+    else await setAside('synced');
     sessionTracks.set(id, t);
     setSessionKeys([...sessionTracks.values()].map((x) => x.trackKey));
     audio?.pause();
