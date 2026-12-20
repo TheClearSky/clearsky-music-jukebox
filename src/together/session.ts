@@ -29,7 +29,7 @@ import type { SessionBytes } from './bytes/attach';
 import type { SessionLibrary } from './library/attach';
 import { clearGuestMediaSession, createAnchor, setGuestPosition, updateGuestMediaSession, type Anchor } from './guestMedia';
 import { watchLifecycle } from './lifecycle';
-import { createKeepAwake } from './keepAwake';
+import { createKeepAwake, othersHere } from './keepAwake';
 import { coverThumb } from './coverThumb';
 import { createReconnector, type Reconnector, type ReconnectResult } from './reconnect';
 import { AckSchema, CHANNELS, ControlSchema, CoverSchema, EnvSchema, HelloSchema, LyricsSchema, NowSchema, type AckMessage, type ControlAction, type ControlMessage, type CoverMessage, type EnvMessage, type LyricsMessage, type NowMessage, type SharedSection } from './protocol';
@@ -408,8 +408,9 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
       refresh();
     }),
   );
-  // A hidden, silent page of a session is kept awake: the other side's Play must not wait for it (keepAwake.ts).
-  const awake = createKeepAwake({ wanted: () => live === l, playing: () => playerStore.get().playing || !!state.now?.playing, log: slog });
+  // A hidden, silent page of a session is kept awake: the other side's Play must not wait for it (keepAwake.ts). Only
+  // while another device is there (Chrome shows its speaker on the tab for it).
+  const awake = createKeepAwake({ wanted: () => live === l && othersHere({ role: l.role, guestsOnline: state.guests.filter((g) => g.online).length, view: state.view.kind }), playing: () => playerStore.get().playing || !!state.now?.playing, log: slog });
   l.offs.push(awake.end);
   l.timers.push(setInterval(awake.check, 1000));
   l.offs.push(

@@ -13,6 +13,15 @@
 export const KEEP_AWAKE_LEVEL = 0.0005;
 export const KEEP_AWAKE_QUIET_MS = 30 * 60_000;
 
+/**
+ * Is another device there to wait for this page? (2026-12-21, option B: "even when nothing is playing the site tries to
+ * play something, i can see it on the tab": Chrome shows its speaker for the signal, so a host waiting alone has none.)
+ * The host: at least one guest online. A guest: live with the host.
+ */
+export function othersHere(x: { role: 'host' | 'guest'; guestsOnline: number; view: string }): boolean {
+  return x.role === 'host' ? x.guestsOnline > 0 : x.view === 'live';
+}
+
 /** Should the signal run now? (Pure, for the tests.) */
 export function keepAwakeNow(x: { hidden: boolean; mobile: boolean; wanted: boolean; quietForMs: number }, quietMs = KEEP_AWAKE_QUIET_MS): boolean {
   return x.hidden && !x.mobile && x.wanted && x.quietForMs < quietMs;
