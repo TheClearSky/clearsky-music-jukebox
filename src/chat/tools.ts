@@ -99,6 +99,18 @@ export async function plan(call: ToolCall, deps: ChatDeps, ctx: ToolCtx): Promis
       };
     }
     case 'savePlaylist': {
+      if (call.args.from) {
+        // M11 WP1 "save this queue as <name>" / "save everything this session".
+        if (!deps.saveQueue) return { kind: 'error', text: 'Saving the queue isn’t available here.' };
+        const saved = await deps.saveQueue(call.args.from === 'session' ? 'session' : 'rest', call.args.name);
+        if (!saved) return { kind: 'reply', text: 'Nothing is in the queue to save yet.' };
+        deps.log('savePlaylist', `${saved.name} (${saved.count}, ${call.args.from})`);
+        return {
+          kind: 'reply',
+          text: `Saved ${quote(saved.name)} to your playlists (${songs(saved.count)}, ${call.args.from === 'session' ? 'everything this listening session' : 'the rest of the queue'}).`,
+          follow: [{ label: 'Open it', call: { name: 'openPlaylist', args: { playlist: saved.name } } }],
+        };
+      }
       if (!ctx.temp) return { kind: 'error', text: 'There is no temporary playlist to save yet. Ask me to make one first.' };
       const name = call.args.name ?? ctx.temp.name;
       const saved = await deps.savePlaylist(name, ctx.temp.keys);
@@ -245,6 +257,19 @@ export async function plan(call: ToolCall, deps: ChatDeps, ctx: ToolCtx): Promis
     }
 
     /* ---------------- the screen (run at once, no approval) ---------------- */
+    case 'applyFilters': {
+      // M11 WP3 (2026-12-13: "save filters as a preset that i can just apply next time directly"): "apply my gym filters".
+      if (!deps.filterPresets || !deps.applyPreset) return { kind: 'error', text: 'Saved filters aren’t available here.' };
+      const list = deps.filterPresets();
+      if (!list.length) return { kind: 'reply', text: 'You have no saved filters yet. Pick filters on Songs, then “Save these filters”.' };
+      const names = list.map((x) => x.name).join(', ');
+      if (!call.args.preset) return { kind: 'reply', text: `Your saved filters: ${names}.` };
+      const hit = findPresetByName(list, call.args.preset);
+      if (!hit) return { kind: 'error', text: `You have no saved filters called ${quote(call.args.preset)}. Yours: ${names}.` };
+      deps.applyPreset(hit.id);
+      deps.log('applyFilters', hit.name);
+      return { kind: 'reply', text: `Showing your ${quote(hit.name)} filters on Songs.` };
+    }
     case 'panel': {
       if (call.args.panel === 'all') {
         const open = CLOSABLE.filter((x) => deps.panelOpen(x));
@@ -283,6 +308,13 @@ export async function plan(call: ToolCall, deps: ChatDeps, ctx: ToolCtx): Promis
       };
     }
   }
+}
+
+/** A saved filter preset by the words used: the exact name, then a name starting with them, then one holding them
+ * ("gym" finds "Gym", "Gym evenings"; "my gym filters" was already trimmed to "gym" by the rules). */
+export function findPresetByName<T extends { name: string }>(list: readonly T[], words: string): T | null {
+  const w = fold(words).replace(/\b(my|the|saved|filters?|preset|presets)\b/g, ' ').replace(/\s+/g, ' ').trim() || fold(words);
+  return list.find((p) => fold(p.name) === w) ?? list.find((p) => fold(p.name).startsWith(w)) ?? list.find((p) => w.length >= 3 && fold(p.name).includes(w)) ?? null;
 }
 
 /** What "close everything" checks (sections is a setting, and a tab is not a popover). */

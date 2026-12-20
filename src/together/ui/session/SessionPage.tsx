@@ -1,0 +1,247 @@
+import { place } from '@/lib/place';
+import { ByTag } from '../GuestTag';
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memberCover, sessionCover } from '@/library/sessionCovers';
+import { groupArtists } from '@/library/ui/groups';
+import { useLibrary } from '@/library/store';
+import { VirtualList } from '@/library/ui/VirtualList';
+import { useTrack } from '@/player/player';
+import { viewTrack } from '@/player/sessionTrack';
+import { useDecks } from '@/proto/deck';
+import { ArtistBar } from '@/proto/filters/ArtistBar';
+import { PlayAll, SongRow, toast, type Track } from '@/proto/kit';
+import type { FoundMsg, WholeRow, WholeState } from '../../library/protocol';
+import { sessionTrackOf } from '../../library/remotePlay';
+import { arrivedWords, matchRows, PLAY_MAX, playWindow, viewOf, type RowView } from '../../library/sessionRows';
+import type { SessionLibrary } from '../../library/attach';
+import { sessionLib, useSessionLib, useSessionQuery } from '../../sessionLib';
+import { addToRemote, enqueueSession, openShare, playSessionNow } from './menu';
+import { mb, useMixSeed, useOwnPlaylist } from './seed';
+import { askToAdd, wholeTrack } from './whole';
+import './session.css';
+
+/**
+ * The remote mix (M13 WP-H; 2026-12-20: "why doesnt the remote temp playlist look exactly like a normal temp playlist ...
+ * with extra progress bars for data exchange"): the one temporary playlist everyone in the session shares, host included
+ * ("It will just show most songs are by you"). The shell (ProtoA3) draws the same title card and search field as for any
+ * playlist; this is the list under them: Play, Shuffle, the artist bar, the same rows and menu. A row adds who owns the
+ * song and who added it, and a thin line with how much of it is on this device.
+ * "Maya's library" in the bar looks through that member's whole library instead (Q10 B), which Maya allows first.
+ */
+export default function SessionPage({ onArtist }: { onArtist?: (name: string) => void }) {
+  const lib = useSessionLib();
+  const q = useDeferredValue(useSessionQuery());
+  const [where, setWhere] = useState<string | null>(() => place.get().where ?? null); // null = the mix, else a member id
+  // (a reload comes back to the same library and search words)
+  const typed = useRef(place.get().mixQ ?? '');
+  useEffect(() => {
+    if (!lib) return;
+    if (typed.current && !q) return void (sessionLib.setQuery(typed.current), (typed.current = ''));
+    typed.current = '';
+    place.set({ where, mixQ: q });
+  }, [lib, where, q]);
+  const [picked, setPicked] = useState<readonly string[]>([]);
+  const own = useLibrary();
+  const seed = useMixSeed();
+  const deck = useDecks().remote;
+  const playing = useTrack();
+  const [, beat] = useState('');
+  useEffect(() => {
+    if (!lib) return;
+    void lib.loadAll();
+    // Once a second: what plays, how much of each song is here, and any page of the list still missing.
+    const look = () => {
+      const n = lib.nowNext();
+      const l = lib.list();
+      const d = lib.traffic();
+      beat(`${n.now}|${n.next}|${mb(d.in)}|${mb(d.out)}|${l.rows.map((r) => Math.floor(100 * (hereOf(lib, r) ?? -0.01))).join()}`);
+      if (l.rows.length < l.total) void lib.loadAll();
+    };
+    const t = setInterval(look, 1000);
+    return () => clearInterval(t);
+  }, [lib]);
+  const covers = useMemo(() => new Map(own.tracks.map((t) => [t.trackKey, t.coverId])), [own.tracks]);
+
+  const ownArtists = useMemo(() => new Set(own.tracks.map((t) => t.artist.toLowerCase())), [own.tracks]);
+  // "Go to <artist>" opens this device's own artist page, so only for an artist it has.
+  const go = (artist: string) => (ownArtists.has(artist.toLowerCase()) ? onArtist : undefined);
+
+  if (!lib) return <p className="p-6 text-sm text-lilac">Opening the remote mix…</p>;
+  const people = lib.people();
+  const target = people.find((p) => p.id === where && !p.me) ?? null; // (it left: back to the mix)
+  const { now, next } = lib.nowNext();
+  const deps = { me: lib.me(), host: people.find((p) => p.host)?.id, nameOf: lib.nameOf, now, blocked: lib.play.blocked };
+  const list = lib.list();
+  const all = list.rows.map((row) => viewOf(row, deps));
+  const trackOf = (v: RowView): Track => ({ ...viewTrack(sessionTrackOf(v.row, v.src, v.owners)), coverId: covers.get(v.row.key) ?? sessionCover(v.src.sid) });
+  const artists = groupArtists(all.map(trackOf));
+  const on = picked.filter((k) => artists.some((a) => a.key === k));
+  const shown = matchRows(all, target ? '' : q).filter((v) => !on.length || on.includes(v.row.artist.toLowerCase()));
+  const playable = shown.filter((v) => v.state !== 'away');
+  const play = (v: RowView) => {
+    if (v.state === 'away') return toast(`“${v.row.title}” can’t play now: the device that has it is away`);
+    if (v.state === 'cant') toast('This device can’t play this kind of file; the others can');
+    const at = playable.indexOf(v);
+    const w = playWindow(at < 0 ? [v.src.sid] : playable.map((x) => x.src.sid), Math.max(0, at));
+    playSessionNow(w.sids, w.index, v.row.title, [v.src.sid]);
+  };
+  const playAll = (shuffle: boolean) => {
+    const sids = playable.map((v) => v.src.sid);
+    if (shuffle)
+      for (let i = sids.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [sids[i], sids[j]] = [sids[j], sids[i]];
+      }
+    const some = sids.slice(0, PLAY_MAX);
+    if (some.length) playSessionNow(some, 0, some.length === 1 ? (playable.find((v) => v.src.sid === some[0])?.row.title ?? 'This song') : `${some.length} songs`, some, shuffle);
+  };
+  // The host's own playlist, streamed: its song is marked too when it is in the mix.
+  const isOn = (v: RowView) => (!now && (deck ? deck.title === v.row.title && deck.artist === v.row.artist : lib.isHost && playing?.trackKey === v.row.key)) || undefined;
+  const part = (v: RowView) => hereOf(lib, v.row);
+  const words = (v: RowView) =>
+    (v.state === 'away' ? ' · away' : v.state === 'cant' ? ' · can’t play here' : v.src.sid === next && next !== now ? ' · plays next' : '') + (v.state === 'away' ? '' : part(v) === 1 ? ' · on this device' : v.src.sid === now || v.src.sid === next || (part(v) ?? 0) > 0 ? arrivedWords(part(v)) : '');
+  // The two ways to add without stopping anything, always in sight (a narrow row asks them when it is tapped; "..." has them).
+  const keys = (v: RowView) => {
+    const p = part(v);
+    return (
+      <>
+        {p !== null && p < 1 && (
+          <span className="ss-data" role="progressbar" aria-label={`${v.row.title}: here on this device`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.floor(p * 100)}>
+            <i style={{ transform: `scaleX(${p})` }} />
+          </span>
+        )}
+        {v.state !== 'away' && v.src.sid !== now && (
+          <span className="ss-keys">
+            <button type="button" className="px-pill" onClick={(e) => (e.stopPropagation(), enqueueSession([v.src.sid], v.row.title, 'next'))} onKeyDown={(e) => e.stopPropagation()} aria-label={`Play next: ${v.row.title}`}>
+              Play next
+            </button>
+            <button type="button" className="px-pill" onClick={(e) => (e.stopPropagation(), enqueueSession([v.src.sid], v.row.title, 'end'))} onKeyDown={(e) => e.stopPropagation()} aria-label={`Add to end: ${v.row.title}`}>
+              Add to end
+            </button>
+          </span>
+        )}
+      </>
+    );
+  };
+  const d = lib.traffic();
+  const others = people.filter((p) => !p.me);
+
+  return (
+    <>
+      <ArtistBar
+        artists={artists}
+        selected={on}
+        onToggle={(k) => (setWhere(null), setPicked(on.includes(k) ? on.filter((x) => x !== k) : [...on, k]))}
+        onClear={() => (setWhere(null), setPicked([]))}
+        lead={
+          <>
+            <PlayAll tracks={playable.map(trackOf)} source="playlist" run={playAll} />
+            <button type="button" className="px-pill shrink-0" onClick={(e) => openShare(null, e.currentTarget)}>
+              Add songs…
+            </button>
+            {others.map((p) => (
+              <button key={p.id} type="button" className={`px-pill shrink-0${where === p.id ? ' is-in' : ''}`} aria-pressed={where === p.id} onClick={() => setWhere(where === p.id ? null : p.id)}>
+                {p.name}’s library
+              </button>
+            ))}
+            <span className="mx-1 h-5 w-px shrink-0 bg-violet-300/30" aria-hidden />
+          </>
+        }
+      />
+      {(seed || d.in > 1e5 || d.out > 1e5) && (
+        <p className="pl-basis" role={seed ? 'status' : undefined}>
+          {seed ? `Adding your playlist · ${seed.done} of ${seed.total}` : `Song data this session: ${mb(d.in)} received · ${mb(d.out)} sent`}
+        </p>
+      )}
+      {target ? (
+        <WholeList key={target.id} member={target.id} name={target.name} q={q} rows={all} trackOf={trackOf} onPlay={play} keys={keys} go={go} covers={covers} />
+      ) : shown.length === 0 ? (
+        list.total > list.rows.length || (!lib.isHost && !lib.head()) ? (
+          <p className="p-6 text-sm text-lilac">Loading the remote mix…</p>
+        ) : all.length ? (
+          <p className="p-6 text-sm text-lilac">No song in the remote mix matches.</p>
+        ) : (
+          <EmptyMix />
+        )
+      ) : (
+        <VirtualList
+          items={shown}
+          rowHeight={56}
+          className="min-h-0 flex-1"
+          itemKey={(v) => v.row.key}
+          render={(v, i) => <SongRow t={trackOf(v)} index={i} onPlay={() => play(v)} onArtist={go(v.row.artist)} extra={keys(v)} current={isOn(v)} lead={<ByTag parts={v.parts} />} tail={words(v)} />}
+        />
+      )}
+    </>
+  );
+}
+/** How much of a song is on this device (0..1): the best of its sources; null = nothing yet, or this device's own. */
+const hereOf = (lib: SessionLibrary, row: { src: readonly { sid: string }[] }) => row.src.reduce<number | null>((m, s) => { const a = lib.arrived(s.sid); return a === null ? m : Math.max(m ?? 0, a); }, null);
+
+/** Nothing in the mix yet: the playlist this device is playing is one tap away (the host's usual start). */
+function EmptyMix() {
+  const songs = useOwnPlaylist();
+  return (
+    <div className="grid justify-items-start gap-3 p-6 text-sm text-lilac">
+      <p>Nothing is in the remote mix yet. Everyone in the session can play, queue and add songs here.</p>
+      {songs.length > 0 && (
+        <button type="button" className="px-pill is-gold" onClick={(e) => addToRemote(songs, null, e.currentTarget)}>
+          Add your current playlist · {songs.length === 1 ? '1 song' : `${songs.length} songs`}
+        </button>
+      )}
+      <p>Songs, playlists and the queue have an “Add to remote mix” key too.</p>
+    </div>
+  );
+}
+
+const WHOLE_LINE: Record<NonNullable<FoundMsg['err']>, (n: string) => string> = {
+  asking: (n) => `Asked ${n}. Searching starts when they allow it.`,
+  denied: (n) => `${n} said not now. They can still allow it under Listen together.`,
+  off: (n) => `${n} has not allowed it yet.`,
+  timeout: (n) => `${n}’s device did not answer. Try again in a moment.`,
+  gone: (n) => `${n} left the session.`,
+};
+
+/** A member's whole library (Q10 B): asked for once, then searched on that member's device. */
+function WholeList({ member, name, q, rows, trackOf, onPlay, keys, go, covers }: { member: string; name: string; q: string; rows: readonly RowView[]; trackOf: (v: RowView) => Track; onPlay: (v: RowView) => void; keys: (v: RowView) => ReactNode; go: (artist: string) => ((name: string) => void) | undefined; covers: ReadonlyMap<string, string | null> }) {
+  const lib = useSessionLib();
+  const [asked, setAsked] = useState<ReadonlySet<string>>(new Set());
+  const [got, setGot] = useState<{ q: string; m: FoundMsg | null } | null>(null);
+  const state: WholeState = lib?.wholeState(member) ?? 'off';
+  useEffect(() => {
+    if (lib && lib.wholeState(member) !== 'on') void lib.wantWhole(member, true);
+  }, [lib, member]);
+  const text = q.trim();
+  useEffect(() => {
+    if (!lib || state !== 'on' || !text) return;
+    let off = false;
+    const t = setTimeout(() => void lib.find(text, 'whole', member).then((m) => !off && setGot({ q: text, m })), 280);
+    return () => ((off = true), clearTimeout(t));
+  }, [lib, member, state, text]);
+  const line = (s: string) => (
+    <p className="p-6 text-sm text-lilac" role="status">
+      {s}
+    </p>
+  );
+  if (state !== 'on') return line(state === 'off' ? `Asking ${name}…` : WHOLE_LINE[state](name));
+  if (!text) return line(`Type in the search field to look through ${name}’s whole library.`);
+  if (!got || got.q !== text) return line('Searching…');
+  if (!got.m) return line(WHOLE_LINE.timeout(name));
+  if (got.m.err) return line(WHOLE_LINE[got.m.err](name));
+  if (!got.m.songs.length) return line(`Nothing in ${name}’s library matches “${text}”.`);
+  const add = (s: WholeRow) => (askToAdd(member, name, s), setAsked(new Set([...asked, s.key])));
+  const byKey = new Map(rows.map((v) => [v.row.key, v]));
+  return (
+    <VirtualList
+      items={got.m.songs}
+      rowHeight={56}
+      className="min-h-0 flex-1"
+      itemKey={(s) => s.key}
+      render={(s, i) => {
+        const v = byKey.get(s.key);
+        if (v) return <SongRow t={trackOf(v)} index={i} onPlay={() => onPlay(v)} onArtist={go(v.row.artist)} extra={keys(v)} lead={<ByTag parts={v.parts} />} tail=" · in the remote mix" />;
+        return <SongRow t={{ ...wholeTrack(member, name, s), coverId: covers.get(s.key) ?? memberCover(member, s.key) }} index={i} onPlay={() => add(s)} lead={<span className="px-qtag">{asked.has(s.key) ? 'Asked' : 'Tap to ask'} ·</span>} />;
+      }}
+    />
+  );
+}

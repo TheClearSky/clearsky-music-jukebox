@@ -13,7 +13,7 @@ import { RibbonA } from './variants';
  *   b Ghost blocks - faint placeholder section blocks breathe on the line
  *   c Scanner      - a small tick runs from the playhead to the end, like the analyser reading ahead
  *   d Quiet words  - the line untouched; "Finding sections…" in small italics just under its right end
- *   e Paint-in     - a dotted line waits above the bar; when ready the colours paint in from left to right
+ *   e Paint-in     - a dotted line waits on the seek line; when ready the colours paint in from left to right
  */
 export type LoadingLook = 'a' | 'b' | 'c' | 'd' | 'e';
 

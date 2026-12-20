@@ -4,9 +4,15 @@ import { useLibrary } from '@/library/store';
 import type { SourceKind } from '@/player/playLog';
 import { Cover, formatDuration, I, play, playInOrder, shufflePlay, SongRow, toast } from '@/proto/kit';
 import { collections, useCollections } from './collections';
+import { useFolderPlaylists, type FolderPlace } from './folderPlaylists';
+import { uniqKeys } from '@/library/copies';
 import { playlistsView, usePlaylistsView, type ListRef } from './playlistsView';
 import { usePlayingPlaylist, type PlayingPlaylist } from './tempPlayerLink';
 import { RECENT_MAX, tempPlaylists, useTempPlaylists, type TempKind, type TempPlaylist } from './tempPlaylists';
+import { applyPreset, filterPresets, smartPlaylists, useFilterPresets } from './filterPresets';
+import { usePresetRunner, removeFromPreset, usePresetTools } from './FilterSave';
+import { MissingFilter } from '@/proto/filters/MissingFilter';
+import { closeRemote, RemotePageHost, RemoteSection } from '@/together/ui/RemoteCard';
 import '@/understand/ui/sound.css';
 import './playlists.css';
 
@@ -52,15 +58,20 @@ export function ago(ms: number, now = Date.now()): string {
 }
 const songsWord = (n: number) => (n === 1 ? '1 song' : `${n} songs`);
 
-type Entry = { ref: ListRef; name: string; kicker: string; tracks: Track[]; temp: TempPlaylist | null; when: string | null; playing: boolean };
+type Entry = { ref: ListRef; name: string; kicker: string; tracks: Track[]; temp: TempPlaylist | null; when: string | null; playing: boolean; folder?: boolean; /** M11b: a saved filter preset, live */ smart?: boolean };
 
 function useEntries() {
   const temps = useTempPlaylists();
   const { playlists } = useCollections();
   const byKey = useTracksByKey();
   const now = usePlayingPlaylist();
+  const folderLists = useFolderPlaylists();
+  // M11b: saved filters with "Also show in Playlists" on, their songs found again from the filters on every change.
+  const presets = useFilterPresets();
+  const runPreset = usePresetRunner();
   return useMemo(() => {
-    const list = (keys: readonly string[]) => keys.map((k) => byKey.get(k)).filter((t): t is Track => !!t);
+    // Each song once (M11 WP5), whatever the stored list holds.
+    const list = (keys: readonly string[]) => uniqKeys(keys).map((k) => byKey.get(k)).filter((t): t is Track => !!t);
     const isPlaying = (ref: ListRef) => !!now && now.ref.kind === ref.kind && now.ref.id === ref.id;
     const tempEntry = (p: TempPlaylist): Entry => {
       const ref: ListRef = { kind: 'temp', id: p.id };
@@ -71,8 +82,16 @@ function useEntries() {
       const ref: ListRef = { kind: 'saved', id: p.id };
       return { ref, name: p.name, kicker: 'Playlist', tracks: list(p.items), temp: null, when: null, playing: isPlaying(ref) };
     });
-    return { ready: temps.ready, current, saved, recent: temps.recent.map(tempEntry) };
-  }, [temps, playlists, byKey, now]);
+    const folders: Entry[] = folderLists.map((f) => {
+      const ref: ListRef = { kind: 'folder', id: f.id };
+      return { ref, name: f.name, kicker: 'Folder', tracks: list(f.items), temp: null, when: null, playing: isPlaying(ref), folder: true };
+    });
+    const smart: Entry[] = smartPlaylists(presets.presets).map((p) => {
+        const ref: ListRef = { kind: 'smart', id: p.id };
+      return { ref, name: p.name, kicker: 'Smart', tracks: runPreset(p), temp: null, when: null, playing: isPlaying(ref), smart: true };
+    });
+    return { ready: temps.ready, current, saved, smart, folders, recent: temps.recent.map(tempEntry) };
+  }, [temps, playlists, byKey, now, folderLists, presets, runPreset]);
 }
 
 /** Four covers in a 2 x 2 square (fewer songs: the first cover repeats; none: the quiet tile). */
@@ -106,14 +125,14 @@ export async function saveTemp(p: TempPlaylist) {
 }
 
 /** The playlist page's title: double-click it or press the pencil to rename (saved playlists). */
-function EditableTitle({ name, onRename }: { name: string; onRename?: (name: string) => Promise<void> }) {
+export function EditableTitle({ name, onRename, bare }: { name: string; onRename?: (name: string) => Promise<void>; /** Inside the shell's own <h1> (its type and size). */ bare?: boolean }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(name);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (editing) input.current?.select();
   }, [editing]);
-  if (!onRename) return <h2 className="snd-title">{name}</h2>;
+  if (!onRename) return bare ? <>{name}</> : <h2 className="snd-title">{name}</h2>;
   const start = () => (setText(name), setEditing(true));
   const commit = async () => {
     const next = text.trim();
@@ -131,7 +150,7 @@ function EditableTitle({ name, onRename }: { name: string; onRename?: (name: str
     return (
       <input
         ref={input}
-        className="snd-title pl-title-edit"
+        className={bare ? 'pl-title-edit is-bare' : 'snd-title pl-title-edit'}
         value={text}
         maxLength={120}
         aria-label="Playlist name"
@@ -143,13 +162,23 @@ function EditableTitle({ name, onRename }: { name: string; onRename?: (name: str
         }}
       />
     );
+  const pencil = (
+    <button type="button" className="pl-pencil" onClick={start} onDoubleClick={(e) => e.stopPropagation()} aria-label={`Rename ${name}`} title="Rename">
+      <PencilIcon />
+    </button>
+  );
+  if (bare)
+    return (
+      <span className="pl-title is-bare" onDoubleClick={start} title="Double-click to rename">
+        <span className="pl-title-t">{name}</span>
+        {pencil}
+      </span>
+    );
   return (
     // The pencil rides inside the title so it sits right after the (horizontally squeezed) name.
     <h2 className="snd-title pl-title" onDoubleClick={start} title="Double-click to rename">
       {name}
-      <button type="button" className="pl-pencil" onClick={start} onDoubleClick={(e) => e.stopPropagation()} aria-label={`Rename ${name}`} title="Rename">
-        <PencilIcon />
-      </button>
+      {pencil}
     </h2>
   );
 }
@@ -192,7 +221,36 @@ function Heading({ k, n, note }: { k: string; n?: string; note?: string }) {
     </h2>
   );
 }
-const foot = (e: Entry) => (e.playing ? 'Playing now' : e.when ? `Ended ${e.when}` : e.temp ? 'Not playing' : e.kicker);
+const foot = (e: Entry) => (e.playing ? 'Playing now' : e.when ? `Ended ${e.when}` : e.temp ? 'Not playing' : e.folder ? 'From the folder' : e.smart ? 'Live filters' : e.kicker);
+/** The smart playlists' heading note (M11b). */
+const SMART_NOTE = 'Your saved filters; the songs are found again each time you open or play one';
+
+/** M11b: the "Smart" heading (saved filters shown in Playlists), in each look's own pieces; nothing when there are none. */
+function SmartSec({ m, look }: { m: ReturnType<typeof useEntries>; look: PlaylistsLook }) {
+  if (!m.smart.length) return null;
+  return (
+    <section className="pl-sec" aria-label="Smart playlists">
+      <Heading k="Smart" n={String(m.smart.length)} note={SMART_NOTE} />
+      {look === 'index' ? (
+        <ol className="pl-index">
+          {m.smart.map((e, i) => (
+            <IndexRow key={e.ref.id} e={e} n={i + 1} />
+          ))}
+        </ol>
+      ) : look === 'shelf' ? (
+        <Shelf items={m.smart} label="Smart playlists" start={m.saved.length} />
+      ) : (
+        <div className="va-deck pl-ddeck">
+          {m.smart.map((e, i) => (
+            <DeckCard key={e.ref.id} e={e} i={i + 1 + m.saved.length} />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+/** The folder playlists' heading note (M11 WP5). */
+const FOLDER_NOTE = 'One per linked folder, in folder order; it updates when the folder is scanned';
 
 /* ---------------- look: deck ---------------- */
 
@@ -218,9 +276,24 @@ function DeckCard({ e, i, big }: { e: Entry; i: number; big?: boolean }) {
   );
 }
 
-function DeckLook({ m }: { m: ReturnType<typeof useEntries> }) {
+function DeckFolders({ m }: { m: ReturnType<typeof useEntries> }) {
+  if (!m.folders.length) return null;
+  return (
+    <section className="pl-sec" aria-label="Folder playlists">
+      <Heading k="Folders" n={String(m.folders.length)} note={FOLDER_NOTE} />
+      <div className="va-deck pl-ddeck">
+        {m.folders.map((e, i) => (
+          <DeckCard key={e.ref.id} e={e} i={i + 1 + m.saved.length} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function DeckLook({ m, place }: { m: ReturnType<typeof useEntries>; place: FolderPlace }) {
   return (
     <>
+      {place === 'first' && <DeckFolders m={m} />}
       {m.current && (
         <section className="pl-sec" aria-label="Current temporary playlist">
           <Heading k={m.current.playing ? 'Playing from' : 'Temporary'} note="It moves to Recent temporary when something else plays" />
@@ -241,6 +314,8 @@ function DeckLook({ m }: { m: ReturnType<typeof useEntries> }) {
           <Empty saved />
         )}
       </section>
+      <SmartSec m={m} look="deck" />
+      {place === 'after' && <DeckFolders m={m} />}
       <section className="pl-sec" aria-label="Recent temporary playlists">
         <Heading k="Recent temporary" n={`${m.recent.length} of ${RECENT_MAX}`} />
         {m.recent.length ? (
@@ -281,9 +356,24 @@ function IndexRow({ e, n }: { e: Entry; n: number }) {
   );
 }
 
-function IndexLook({ m }: { m: ReturnType<typeof useEntries> }) {
+function IndexFolders({ m }: { m: ReturnType<typeof useEntries> }) {
+  if (!m.folders.length) return null;
+  return (
+    <section className="pl-sec" aria-label="Folder playlists">
+      <Heading k="Folders" n={String(m.folders.length)} note={FOLDER_NOTE} />
+      <ol className="pl-index">
+        {m.folders.map((e, i) => (
+          <IndexRow key={e.ref.id} e={e} n={i + 1} />
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+function IndexLook({ m, place }: { m: ReturnType<typeof useEntries>; place: FolderPlace }) {
   return (
     <>
+      {place === 'first' && <IndexFolders m={m} />}
       {m.current && (
         <section className="pl-sec" aria-label="Current temporary playlist">
           <div className="pl-slip">
@@ -315,6 +405,8 @@ function IndexLook({ m }: { m: ReturnType<typeof useEntries> }) {
           <Empty saved />
         )}
       </section>
+      <SmartSec m={m} look="index" />
+      {place === 'after' && <IndexFolders m={m} />}
       <section className="pl-sec" aria-label="Recent temporary playlists">
         <Heading k="Recent temporary" n={`${m.recent.length} of ${RECENT_MAX}`} />
         {m.recent.length ? (
@@ -364,10 +456,21 @@ function Shelf({ items, label, start = 0 }: { items: Entry[]; label: string; sta
   );
 }
 
-function ShelfLook({ m }: { m: ReturnType<typeof useEntries> }) {
+function ShelfFolders({ m }: { m: ReturnType<typeof useEntries> }) {
+  if (!m.folders.length) return null;
+  return (
+    <section className="pl-sec" aria-label="Folder playlists">
+      <Heading k="Folders" n={String(m.folders.length)} note={FOLDER_NOTE} />
+      <Shelf items={m.folders} label="Folder playlists" start={m.saved.length} />
+    </section>
+  );
+}
+
+function ShelfLook({ m, place }: { m: ReturnType<typeof useEntries>; place: FolderPlace }) {
   const c = m.current;
   return (
     <>
+      {place === 'first' && <ShelfFolders m={m} />}
       {c && (
         <section className="pl-sec" aria-label="Current temporary playlist">
           <div className="pl-stand">
@@ -397,6 +500,8 @@ function ShelfLook({ m }: { m: ReturnType<typeof useEntries> }) {
         <Heading k="Saved" n={String(m.saved.length)} />
         {m.saved.length ? <Shelf items={m.saved} label="Saved playlists" /> : <Empty saved />}
       </section>
+      <SmartSec m={m} look="shelf" />
+      {place === 'after' && <ShelfFolders m={m} />}
       <section className="pl-sec" aria-label="Recent temporary playlists">
         <Heading k="Recent temporary" n={`${m.recent.length} of ${RECENT_MAX}`} />
         {m.recent.length ? <Shelf items={m.recent} label="Recent temporary playlists" start={m.saved.length} /> : <Empty />}
@@ -415,13 +520,44 @@ function Empty({ saved }: { saved?: boolean }) {
   );
 }
 
-/** The Playlists tab's list. */
-export function PlaylistsTab({ look = 'deck' }: { look?: PlaylistsLook }) {
+/**
+ * m11r1-c: the folder playlists as a strip of index-card tabs across the top of the tab (a folder glyph, the name, the
+ * song count); each opens its playlist page. Scrolls sideways when there are many.
+ */
+function FolderStrip({ m }: { m: ReturnType<typeof useEntries> }) {
+  if (!m.folders.length) return null;
+  return (
+    <nav className="pl-fstrip" aria-label="Folder playlists">
+      <span className="pl-fstrip-k">Folders</span>
+      <ul className="pl-fstrip-row">
+        {m.folders.map((e) => (
+          <li key={e.ref.id}>
+            <button type="button" className="pl-ftab" onClick={() => open(e)} aria-label={`Open folder playlist ${e.name}, ${songsWord(e.tracks.length)}`} data-playing={e.playing || undefined}>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" aria-hidden>
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+              </svg>
+              <span className="pl-ftab-t">{e.name}</span>
+              <span className="pl-ftab-n">{e.tracks.length}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
+}
+
+/** The Playlists tab's list. `folderPlace` (M11 WP5, round m11r1): where the folder playlists sit. */
+export function PlaylistsTab({ look = 'deck', folderPlace = 'after' }: { look?: PlaylistsLook; folderPlace?: FolderPlace }) {
   const m = useEntries();
   let body: ReactNode = null;
-  if (m.ready) body = look === 'index' ? <IndexLook m={m} /> : look === 'shelf' ? <ShelfLook m={m} /> : <DeckLook m={m} />;
+  // The strip replaces the heading: the looks below then show no Folders section.
+  const place: FolderPlace = folderPlace;
+  if (m.ready) body = look === 'index' ? <IndexLook m={m} place={place} /> : look === 'shelf' ? <ShelfLook m={m} place={place} /> : <DeckLook m={m} place={place} />;
   return (
     <div className={`pl-root pl-${look}`}>
+      {/* M12 WP4: a Listen together guest's remote playlist (the host's queue), on top while a session runs. */}
+      <RemoteSection />
+      {m.ready && place === 'strip' && <FolderStrip m={m} />}
       {body}
     </div>
   );
@@ -431,14 +567,16 @@ export function PlaylistsTab({ look = 'deck' }: { look?: PlaylistsLook }) {
 export function usePlaylistCounts() {
   const temps = useTempPlaylists();
   const { playlists } = useCollections();
+  const folders = useFolderPlaylists().length;
+  const smart = smartPlaylists(useFilterPresets().presets).length;
   const temporary = (temps.current && !temps.current.savedAs ? 1 : 0) + temps.recent.length;
-  return { saved: playlists.length, temporary, total: playlists.length + temporary };
+  return { saved: playlists.length, temporary, folders, smart, total: playlists.length + temporary + folders + smart };
 }
 
 /* ---------------- the opened playlist (deck page) ---------------- */
 
 /** The page ends where the player bar starts (same rule as the "More like this" deck page). */
-function useBarGap(on: boolean) {
+export function useBarGap(on: boolean) {
   const ref = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -460,15 +598,35 @@ function useBarGap(on: boolean) {
   return ref;
 }
 
-type PageData = { savedId?: string; name: string; kicker: string; basis: string; tracks: Track[]; temp: TempPlaylist | null; label: string; origin: 'playlist' | TempPlaylist['origin']; source: SourceKind };
+export type PageData = { /** The page's one quiet line under the artist bar (absent = nothing worth saying). */ note?: string; savedId?: string; name: string; kicker: string; basis: string; tracks: Track[]; temp: TempPlaylist | null; label: string; origin: 'playlist' | TempPlaylist['origin']; source: SourceKind; folder?: boolean; /** M11b */ smartId?: string };
 
-function usePage(ref: ListRef | null): PageData | null {
+export function usePage(ref: ListRef | null): PageData | null {
   const temps = useTempPlaylists();
   const { playlists } = useCollections();
   const byKey = useTracksByKey();
+  const folderLists = useFolderPlaylists();
+  const presets = useFilterPresets();
+  const runPreset = usePresetRunner();
   return useMemo(() => {
     if (!ref) return null;
-    const list = (keys: readonly string[]) => keys.map((k) => byKey.get(k)).filter((t): t is Track => !!t);
+    if (ref.kind === 'smart') {
+      // M11b: the songs are found again from the filters every time this page opens or the library, likes or
+      // playlists change; Play and Shuffle take the list as it is at that moment.
+      const p = presets.presets.find((x) => x.id === ref.id);
+      if (!p) return null;
+      const tracks = runPreset(p);
+      const ms = tracks.reduce((s, t) => s + t.durationMs, 0);
+      return { smartId: p.id, note: 'Found again from your filters each time', name: p.name, kicker: 'Smart playlist', basis: `${songsWord(tracks.length)} · ${formatDuration(ms)} · found again from your filters each time`, tracks, temp: null, label: p.name, origin: 'playlist', source: 'playlist' };
+    }
+    // Each song once (M11 WP5): a stored list that holds a song twice shows it once (the record itself is left as it is).
+    const list = (keys: readonly string[]) => uniqKeys(keys).map((k) => byKey.get(k)).filter((t): t is Track => !!t);
+    if (ref.kind === 'folder') {
+      const f = folderLists.find((x) => x.id === ref.id);
+      if (!f) return null;
+      const tracks = list(f.items);
+      const ms = tracks.reduce((s, t) => s + t.durationMs, 0);
+      return { note: 'In folder order · updates when the folder is scanned', name: f.name, kicker: 'Folder playlist', basis: `${songsWord(tracks.length)} · ${formatDuration(ms)} · in folder order · updates when the folder is scanned`, tracks, temp: null, label: f.name, origin: 'playlist', source: 'folder', folder: true };
+    }
     if (ref.kind === 'saved') {
       const p = playlists.find((x) => x.id === ref.id);
       if (!p) return null;
@@ -486,8 +644,34 @@ function usePage(ref: ListRef | null): PageData | null {
         : t.kind === 'radio'
           ? 'Songs join as the radio plays · moves to Recent temporary when something else plays'
           : 'Moves to Recent temporary when something else plays or the list ends';
-    return { name: t.name, kicker: `Temporary · ${KIND_WORD[t.kind]}`, basis, tracks, temp: t, label: t.label, origin: t.origin, source: SOURCE_OF[t.kind] };
-  }, [ref, temps, playlists, byKey]);
+    return { note: basis, name: t.name, kicker: `Temporary · ${KIND_WORD[t.kind]}`, basis, tracks, temp: t, label: t.label, origin: t.origin, source: SOURCE_OF[t.kind] };
+  }, [ref, temps, playlists, byKey, folderLists, presets, runPreset]);
+}
+
+/** Rename, for the playlists that can be. */
+export const renameList = (d: PageData) => (d.savedId ? (n: string) => collections().renamePlaylist(d.savedId!, n) : d.smartId ? async (n: string) => void filterPresets().rename(d.smartId!, n) : undefined);
+/** Playing a recent temporary playlist makes it the current one again. */
+export const reopenList = (d: PageData) => void (d.temp?.endedAt && tempPlaylists().reopen(d.temp.id));
+/** The playlist's own keys, beside Play and Shuffle: Save / Remove (temporary), Apply filters / Hide (smart). */
+export function ListKeys({ data }: { data: PageData }) {
+  const t = data.temp;
+  const close = () => playlistsView.close();
+  return (
+    <>
+      {t && !t.savedAs && (
+        <button type="button" className="px-pill shrink-0" onClick={() => saveTemp(t)}>
+          Save
+        </button>
+      )}
+      {data.smartId && <SmartPageKeys id={data.smartId} name={data.name} onClose={close} />}
+      {data.savedId && <DeleteKey id={data.savedId} onClose={close} />}
+      {t && t.endedAt && !t.savedAs && (
+        <button type="button" className="px-pill shrink-0" onClick={() => (tempPlaylists().remove(t.id), toast(`Removed “${data.name}” from Recent temporary`), close())}>
+          Remove
+        </button>
+      )}
+    </>
+  );
 }
 
 function PlaylistPage({ data, onClose }: { data: PageData; onClose: () => void }) {
@@ -507,7 +691,7 @@ function PlaylistPage({ data, onClose }: { data: PageData; onClose: () => void }
           <Mosaic tracks={data.tracks} label={data.name} className="snd-page-cover pl-page-cover" />
           <div className="min-w-0 flex-1">
             <p className="snd-kicker">{data.kicker}</p>
-            <EditableTitle key={data.name} name={data.name} onRename={data.savedId ? (n) => collections().renamePlaylist(data.savedId!, n) : undefined} />
+            <EditableTitle key={data.name} name={data.name} onRename={data.savedId ? (n) => collections().renamePlaylist(data.savedId!, n) : data.smartId ? async (n) => void filterPresets().rename(data.smartId!, n) : undefined} />
             <p className="snd-basis">{data.basis}</p>
             <div className="snd-actions">
               <button type="button" className="px-pill is-gold" disabled={!n} onClick={() => (before(), playInOrder(data.tracks, data.source, o))}>
@@ -521,6 +705,8 @@ function PlaylistPage({ data, onClose }: { data: PageData; onClose: () => void }
                   Save
                 </button>
               )}
+              {data.smartId && <SmartPageKeys id={data.smartId} name={data.name} onClose={onClose} />}
+              {data.savedId && <DeleteKey id={data.savedId} onClose={onClose} />}
               {t && t.endedAt && !t.savedAs && (
                 <button type="button" className="px-pill" onClick={() => (tempPlaylists().remove(t.id), toast(`Removed “${data.name}” from Recent temporary`), onClose())}>
                   Remove
@@ -552,10 +738,60 @@ function PlaylistPage({ data, onClose }: { data: PageData; onClose: () => void }
   );
 }
 
-/** Mount once per shell (next to SoundResultsHost). Escape goes back; focus returns to where it was. */
-export function PlaylistPageHost() {
+/** M11b, a smart playlist's page: apply its filters on Songs, or take it out of Playlists (the filters stay; Undo). */
+/** Delete a saved playlist (the songs stay in the library); Undo brings it back as it was. */
+function DeleteKey({ id, onClose }: { id: string; onClose: () => void }) {
+  const p = useCollections().playlists.find((x) => x.id === id);
+  if (!p) return null;
+  return (
+    <button
+      type="button"
+      className="px-pill shrink-0"
+      onClick={() => {
+        onClose();
+        void collections()
+          .deletePlaylist(id)
+          .then(() => toast(`Deleted the playlist “${p.name}”`, { label: 'Undo', run: () => void collections().restorePlaylist(p) }))
+          .catch((e: unknown) => toast(e instanceof Error ? e.message : String(e)));
+      }}
+    >
+      Delete
+    </button>
+  );
+}
+
+function SmartPageKeys({ id, name, onClose }: { id: string; name: string; onClose: () => void }) {
+  const p = useFilterPresets().presets.find((x) => x.id === id);
+  const { missing } = usePresetTools();
+  if (!p) return null;
+  return (
+    <>
+      {missing(p).map((m) => (
+        <MissingFilter key={`${m.kind}:${m.value}`} kind={m.kind} label={m.label} className="px-pill" onRemove={() => removeFromPreset(p, m.kind, m.value, m.label)} />
+      ))}
+      <button type="button" className="px-pill" onClick={() => (onClose(), applyPreset(p))}>
+        <I.sliders size={14} /> Apply filters
+      </button>
+      <button
+        type="button"
+        className="px-pill"
+        onClick={() => {
+          filterPresets().setShow(id, false);
+          onClose();
+          toast(`“${name}” left Playlists · its filters stay in Your filters`, { label: 'Undo', run: () => void filterPresets().setShow(id, true) });
+        }}
+      >
+        Hide from Playlists
+      </button>
+    </>
+  );
+}
+
+/** Mount once per shell (next to SoundResultsHost). Escape goes back; focus returns to where it was. `inShell`: the shell
+ *  draws the playlists itself (ProtoA3 LISTS_IN_SHELL); only the host's remote queue still opens here. */
+export function PlaylistPageHost({ inShell }: { inShell?: boolean }) {
   const v = usePlaylistsView();
-  const data = usePage(v.open);
+  const data = usePage(inShell ? null : v.open);
   const back = useRef<HTMLElement | null>(null);
   const isOpen = !!data;
   useEffect(() => playlistsView.host(), []);
@@ -573,6 +809,7 @@ export function PlaylistPageHost() {
   return (
     <>
       {data && <PlaylistPage key={`${v.open?.kind}:${v.open?.id}`} data={data} onClose={() => playlistsView.close()} />}
+      {v.open?.kind === 'remote' && <RemotePageHost onClose={closeRemote} />}
     </>
   );
 }

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import { PENDING_KEY } from './keys';
+import { place } from '@/lib/place';
+import { PENDING_KEY, SAVE_KEY } from './keys';
 import type { Channel, PeerRoom, StreamSend, StreamStats } from '@theclearsky/easy-peer-room';
 import { getAnalysis } from '@/analysis/cache';
 import type { Track } from '@/library/model';
@@ -9,20 +10,41 @@ import { readAudioFile, readEmbedded, readSidecar } from '@/lyrics/files';
 import { resolveLyrics } from '@/lyrics/resolve';
 import { lyricsStore } from '@/lyrics/store';
 import { analysisQueue } from '@/analysis/analysisService';
-import { coverUrl, libraryDb, libraryStore } from '@/library/store';
+import { libraryDb, libraryStore } from '@/library/store';
 import { trackId } from '@/library/search';
-import { getFx, player, playerStore, restoreMediaSession } from '@/player/player';
+import { getFx, heardSound, player, playerStore, restoreMediaSession, setOthersListen, silentStream } from '@/player/player';
 import { sound } from '@/player/sound';
 import { prefs } from '@/prefs/prefs';
 import { displaySections, sectionName } from '@/sections/sections';
 import { stageSafe } from '@/stage/variants';
 import { nowPalette } from '@/theme/nowPalette';
-import { codeKind, controlDecision, deriveView, estimateDelay, heardPosition, inviteLinkFor, median, relayHosts, resample, shareLyrics, startCode, statsDelay, type EnvFrame, type LevelSample, type Role, type TogetherView } from './model';
+import { codeKind, controlDecision, deriveView, estimateDelay, guestLink, type GuestState, heardPosition, inviteLinkFor, median, relayHosts, resample, shareLyrics, startCode, statsDelay, type EnvFrame, type LevelSample, type Role, type TogetherView } from './model';
 import { togetherLog } from './debugLog';
+import { hadSessionSw, readKnobs, sessionLibraryOn } from './bytes/flag';
+import { sessionLib } from './sessionLib';
+import { getSessionGovernor, getSessionPlayer, setSessionSince } from '@/player/sessionTrack';
+import { sessionNotes } from './sessionNotes';
+import type { Handoff, HandOffFn, TabClaim } from './tabs';
+import type { SessionBytes } from './bytes/attach';
+import type { SessionLibrary } from './library/attach';
 import { clearGuestMediaSession, createAnchor, setGuestPosition, updateGuestMediaSession, type Anchor } from './guestMedia';
 import { watchLifecycle } from './lifecycle';
+import { createKeepAwake } from './keepAwake';
+import { coverThumb } from './coverThumb';
 import { createReconnector, type Reconnector, type ReconnectResult } from './reconnect';
 import { AckSchema, CHANNELS, ControlSchema, CoverSchema, EnvSchema, HelloSchema, LyricsSchema, NowSchema, type AckMessage, type ControlAction, type ControlMessage, type CoverMessage, type EnvMessage, type LyricsMessage, type NowMessage, type SharedSection } from './protocol';
+import {
+  AnswerSchema, AskSchema, EditSchema, FindSchema, FoundSchema, M12_CHANNELS, PAGE_ROWS, PageReqSchema, QueueHeadSchema, REMOTE_MAX_CHARS, RowsSchema, RulesSchema,
+  type AnswerMessage, type AskMessage, type EditMessage, type FindMessage, type FoundMessage, type PageReqMessage, type QueueHeadMessage, type RemoteRow, type RowsMessage, type RulesMessage,
+} from './protocol';
+import { canSearch, editDecision, effectivePowers, hasException, isAnyPower, isLibPower, isPower, leastPower, POWER_INFO, POWERS, powerWords, type EditOp, type LibPower } from './powers';
+import { editWords, findRows, mergeEditAcks, movedByAdd, movedByRemove, movedByReorder, newInAdded, pageOf, partCounts, planUndo, remoteRows, rowIndexOfKey, splitEditKeys, waitingOf, type InfoOf, type MovedSong } from './remoteQueue';
+import { HOST_SESSION_KEY, hostEvents, hostRules } from './hostRules';
+import { heldPress } from './heldPress';
+import { guestNotices, remote, remoteName, setRemoteApi } from './remote';
+import { playlistsView } from '@/collections/playlistsView';
+import { searchTracks } from '@/library/search';
+import { queueRows } from '@/player/queue';
 
 /**
  * M10 Listen together: the session engine (one per page, shared by every Together surface; picker boards swap the UI,
@@ -68,7 +90,6 @@ export function parseInvite(input: string): string | null {
 }
 
 const NAMESPACE = 'clearsky-jukebox';
-const SAVE_KEY = 'clearsky-music-jukebox-together-v1'; // sessionStorage: this tab's session, for a reload
 const NAME_KEY = 'clearsky-music-jukebox-together-name'; // localStorage: the name you go by
 const ENV_STEP = 20;
 
@@ -111,6 +132,8 @@ export type TogetherState = {
   linkStatus: { state: 'waiting' | 'trying' | 'linked' | 'failed'; feasible: boolean | null; reason: string | null; nextTryAt: number | null } | null;
   /** M12 WP1: "Reconnect now" is running (`busy`), or what the last try said when it did not work. */
   reconnect: { busy: boolean; result: Exclude<ReconnectResult, 'ok'> | 'slow' | null };
+  /** M12 WP5, host: every guest in the room (admitted), online or not, for the per-guest exceptions (D4). */
+  guests: readonly GuestState[];
 };
 
 export type Delay = { ms: number | null; rttMs: number | null; estimates: number; source: 'stats' | 'envelope' | null; jitterMs: number | null; netMs: number | null };
@@ -150,6 +173,7 @@ let state: TogetherState = {
   refused: null,
   linkStatus: null,
   reconnect: { busy: false, result: null },
+  guests: [],
 };
 const listeners = new Set<() => void>();
 function set(patch: Partial<TogetherState>) {
@@ -178,15 +202,29 @@ type Live = {
     ack: Channel<AckMessage>;
     ctl: Channel<ControlMessage>;
     hello: Channel<{ want: 'all' }>;
+    // M12 WP4 + WP5
+    rules: Channel<RulesMessage>;
+    q: Channel<QueueHeadMessage>;
+    page: Channel<PageReqMessage>;
+    rows: Channel<RowsMessage>;
+    find: Channel<FindMessage>;
+    found: Channel<FoundMessage>;
+    edit: Channel<EditMessage>;
+    ask: Channel<AskMessage>;
+    answer: Channel<AnswerMessage>;
   };
   offs: (() => void)[];
   timers: ReturnType<typeof setInterval>[];
   hostId: string | null;
+  /** Back after a reload: the page it was on stays. */
+  keepPage?: boolean;
   seenHost: boolean;
   hostLeft: boolean;
   guestsSeen: Set<string>;
   // host
   dest?: MediaStreamAudioDestinationNode;
+  /** While this page plays silently after a reload (player.ts `silentStart`): what the guests get instead of `dest`. */
+  raw?: MediaStream;
   envAnalyser?: AnalyserNode;
   sendHandle?: StreamSend | null;
   sendTargets?: string;
@@ -195,6 +233,8 @@ type Live = {
   sections?: { id: string; list: SharedSection[] };
   hostSamples?: LevelSample[];
   coverCache?: Map<string, Promise<string | null>>;
+  /** The song (trackKey) `state.cover` belongs to. */
+  coverOf?: string;
   lyricsFor?: string | null;
   lyricsSent?: string;
   // guest
@@ -222,8 +262,37 @@ type Live = {
   /** M12: what the log last said about the view and the link status (log only changes). */
   logged?: string;
   loggedLink?: string;
+  /** M12 WP4 host: the remote playlist's revision and rows (rebuilt when the queue, the tags or the library change). */
+  hq?: { rev: number; rows: RemoteRow[] | null; queue: unknown; tags: unknown; tracks: unknown; timer: ReturnType<typeof setTimeout> | null; rulesSent: Map<string, string>; pending: Map<string, { edit: EditMessage; member: string; name: string; id: number }> };
+  /** M12 WP4 guest: edits waiting for their answer, page requests in flight, the remote playlist opened once. */
+  edits?: Map<number, { op: EditOp; words: string; /** M13 WP-D item 6: one edit sent as several messages */ group?: { left: number; acks: AckMessage[] } }>;
+  pagesAsked?: Map<string, number>;
+  findId?: number;
+  openedRemote?: boolean;
+  /** M13 WP-A/B (session-library flag only): the byte transport + session cache, attached lazily. */
+  bytes?: Promise<SessionBytes | null>;
+  /** M13 WP-C (flag only): the session library index (host) / list, shares, Whole search (every member). */
+  library?: Promise<SessionLibrary | null>;
+  /** M13 WP-G (flag only): this tab is the session's active one (released when it ends). */
+  tab?: TabClaim | null;
 };
 let live: Live | null = null;
+
+/** M12: the largest message sent per channel (JSON characters), for the e2e's check against the relays' 64 KiB. */
+const sizes = new Map<string, { n: number; max: number }>();
+function sized<T>(c: Channel<T>): Channel<T> {
+  return {
+    name: c.name,
+    send(d, to) {
+      const len = JSON.stringify(d).length;
+      const s = sizes.get(c.name) ?? { n: 0, max: 0 };
+      sizes.set(c.name, { n: s.n + 1, max: Math.max(s.max, len) });
+      return c.send(d, to);
+    },
+    on: (h) => c.on(h),
+    close: () => c.close(),
+  };
+}
 
 /** M12 WP2: one line in the debug log from the session (never a song title, a name or an address). */
 const slog = (event: string, data?: Record<string, unknown>) => togetherLog.add('app', event, data);
@@ -256,7 +325,18 @@ const readSaved = (): Saved | null => {
   }
 };
 
-function makeRoom(lib: Lib, name: string, role: 'host' | 'guest'): Live {
+/** This tab's way back into the room: our own note and the library's stored copy of it (it keeps that one when a member
+ *  is removed). */
+const forgetRoom = () => {
+  save(null);
+  try {
+    sessionStorage.removeItem(`${NAMESPACE}.room`);
+  } catch {
+    // no storage
+  }
+};
+
+function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string | null = null): Live {
   const room = lib.createPeerRoom({
     name: name.trim().slice(0, 40) || (role === 'host' ? 'Host' : 'Guest'),
     namespace: NAMESPACE,
@@ -272,12 +352,24 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest'): Live {
     ack: room.channel(CHANNELS.ack, AckSchema),
     ctl: room.channel(CHANNELS.ctl, ControlSchema),
     hello: room.channel(CHANNELS.hello, HelloSchema),
+    rules: sized(room.channel(M12_CHANNELS.rules, RulesSchema)),
+    q: sized(room.channel(M12_CHANNELS.q, QueueHeadSchema)),
+    page: sized(room.channel(M12_CHANNELS.page, PageReqSchema)),
+    rows: sized(room.channel(M12_CHANNELS.rows, RowsSchema)),
+    find: sized(room.channel(M12_CHANNELS.find, FindSchema)),
+    found: sized(room.channel(M12_CHANNELS.found, FoundSchema)),
+    edit: sized(room.channel(M12_CHANNELS.edit, EditSchema)),
+    ask: sized(room.channel(M12_CHANNELS.ask, AskSchema)),
+    answer: sized(room.channel(M12_CHANNELS.answer, AnswerSchema)),
   };
   const reconnector = createReconnector({
     // easy-peer-room 0.0.3 (ask #14) tells the other members over the bus that this side restarted, and they drop
     // their old connection to it: our own jb.rst ("restart too") from 0.0.2 days is gone.
     restart: () => room.restartTransport(),
     log: slog,
+    // A phone suspends a page in the background, so its link is usually dead when it comes back: try soon. A computer does
+    // not; there "not direct" is nearly always a page that lags and heals by itself.
+    holdMs: typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches ? 3000 : 10_000,
     onBusy: (busy, result) => {
       if (live !== l) return;
       if (busy || result !== 'ok') return void set({ reconnect: { busy, result: busy ? null : (result as Exclude<ReconnectResult, 'ok'>) } });
@@ -313,6 +405,10 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest'): Live {
       refresh();
     }),
   );
+  // A hidden, silent page of a session is kept awake: the other side's Play must not wait for it (keepAwake.ts).
+  const awake = createKeepAwake({ wanted: () => live === l, playing: () => playerStore.get().playing || !!state.now?.playing, log: slog });
+  l.offs.push(awake.end);
+  l.timers.push(setInterval(awake.check, 1000));
   l.offs.push(
     room.onPeer((e) => {
       // The host ended the room on purpose (`leave({ end: true })`); a dropped host may still come back.
@@ -329,6 +425,24 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest'): Live {
     }),
   );
   l.timers.push(setInterval(() => refresh(), 1000));
+  // M13 session library (switched off in Settings: nothing here runs, no byte channel, no cache, no service worker).
+  if (sessionLibraryOn()) {
+    void import('./bytes/swBridge').then((m) => m.registerSessionSw());
+    const onHostGone = () => void hostGone(l);
+    l.bytes = import('./bytes/attach').then(
+      (m) => m.attachSessionBytes(room, slog, { resumed: !!resume }),
+      (e) => (slog('bytes: attach failed', { error: e instanceof Error ? e.message : String(e) }), null),
+    );
+    l.library = l.bytes.then((b) =>
+      import('./library/attach').then(
+        (m) => m.attachSessionLibrary(room, role, b, slog, { resume, onHostGone }), // endSession's `then` ends it even if it attaches late
+        (e) => (slog('library: attach failed', { error: e instanceof Error ? e.message : String(e) }), null),
+      ),
+    );
+    // WP-H: the screens see the library from here on (the session page, the song menus, the Sound card).
+    const gone = () => live !== l;
+    void Promise.all([l.library, import('./ui/session/menu')]).then(([x, m]) => x && !gone() && sessionLib.set(x, m.sessionUi));
+  }
   return l;
 }
 
@@ -350,6 +464,7 @@ function refresh() {
   if (l.role === 'guest' && l.hostId && snap.departed.get(l.hostId) === 'ended') l.hostLeft = true;
   // Ended for good: a reload must not try to come back (the library has cleared its stored room too).
   if (l.role === 'guest' && (snap.status.kind === 'ended' || l.hostLeft) && readSaved()) save(null);
+  if (snap.status.kind === 'kicked' && sessionLibraryOn()) forgetRoom(); // M13 WP-G: removed = out, also after a reload
   const view = deriveView({
     role: l.role,
     status: snap.status as ViewInputStatus,
@@ -376,6 +491,13 @@ function refresh() {
   const patch: Partial<TogetherState> = { view, code, link: code ? inviteLinkFor(code, page()) : null };
   if (l.role === 'host') {
     updateStreamTargets(l, members.filter((m) => m.id !== me).map((m) => m.id));
+    // M12 WP5: the guests (for per-guest exceptions) and each online guest's powers (sent when they change).
+    const guests = members.filter((m) => m.id !== me).map((m): GuestState => {
+      const online = snap.online.has(m.id);
+      return { id: m.id, name: m.name, online, link: guestLink({ online, direct: direct.has(m.id), seen: l.guestsSeen.has(m.id), trying: libSync?.getLinkStatus(m.id)?.state === 'trying' }) };
+    });
+    if (JSON.stringify(guests) !== JSON.stringify(state.guests)) patch.guests = guests;
+    syncRules(l);
   } else {
     // Live with the host: ask for everything once per arrival (a reload or a reconnect included), start the clock.
     if (view.kind === 'live' && l.hostId && l.helloFor !== l.hostId) {
@@ -397,6 +519,13 @@ function refresh() {
       }
     }
     if (view.kind !== 'live') l.helloFor = null;
+    // M12 WP4 (D1): on joining, the remote playlist opens in the Playlists tab, once per session (not on reconnects, and
+    // not after a reload: that opens the page this tab was on, lib/place.ts).
+    if (view.kind === 'live' && !l.openedRemote) {
+      l.openedRemote = true;
+      remote.setHost(view.peer?.name ?? remote.get().host);
+      if (!l.keepPage) playlistsView.open(sessionLibraryOn() ? { kind: 'session', id: 'songs' } : { kind: 'remote', id: 'host' }); // (M13 WP-H: one page; the host's queue is a key on it)
+    }
     if (l.hostId) {
       const clock = l.room.clock(l.hostId);
       patch.delay = { ...state.delay, rttMs: clock.rtt };
@@ -423,10 +552,11 @@ function refresh() {
     patch.reconnect = { busy: false, result: null };
     if (state.reconnect.busy) slog('reconnect: direct again');
   }
-  const notDirect = (view.kind === 'live' && !view.direct) || view.kind === 'reconnecting';
+  // (a reconnect renews the link to every guest: by itself it does so only when it reaches none of them)
+  const notDirect = (view.kind === 'live' && !view.direct && !(patch.guests ?? state.guests).some((g) => g.link === 'direct')) || view.kind === 'reconnecting';
   // (A path that still reads direct right after the page comes back may die a few seconds later: the arm window waits.)
   void l.reconnector.check(notDirect);
-  if (patch.reconnect || 'linkStatus' in patch || view.kind !== state.view.kind || view.direct !== state.view.direct || view.requests.length !== state.view.requests.length || view.peer?.id !== state.view.peer?.id || view.peer?.name !== state.view.peer?.name || code !== state.code || patch.delay?.rttMs !== state.delay.rttMs) set(patch);
+  if (patch.guests || patch.reconnect || 'linkStatus' in patch || view.kind !== state.view.kind || view.direct !== state.view.direct || view.requests.length !== state.view.requests.length || view.peer?.id !== state.view.peer?.id || view.peer?.name !== state.view.peer?.name || code !== state.code || patch.delay?.rttMs !== state.delay.rttMs) set(patch);
 }
 type ViewInputStatus = Parameters<typeof deriveView>[0]['status'];
 
@@ -434,11 +564,13 @@ type ViewInputStatus = Parameters<typeof deriveView>[0]['status'];
 
 const hex = (c: readonly number[]) => '#' + c.map((x) => Math.round(x).toString(16).padStart(2, '0')).join('');
 const rateNow = () => {
-  const s = sound.get();
+  const s = heardSound(); // M13 WP-D: a session song's speed is its owner's (= sound.get() otherwise)
   return s.on ? s.speed : 1;
 };
 
 function attachHost(l: Live) {
+  setOthersListen(true);
+  setSessionSince(state.resumed ? 0 : Date.now());
   l.seq = Date.now(); // a reload starts above anything the guest has seen
   l.hostSamples = [];
   l.coverCache = new Map();
@@ -447,8 +579,9 @@ function attachHost(l: Live) {
     l.ch.ctl.on((msg, from) => {
       const snap = l.room.getSnapshot();
       const members = snap.room ? Object.keys(snap.room.members) : [];
-      const d = controlDecision(msg, { allowControl: prefs.get().togetherGuestControl, from: from.memberId, host: snap.me.memberId, members, hasTrack: playerStore.get().track !== null });
-      l.ch.ack.send(d.ok ? { id: msg.id, ok: true } : { id: msg.id, ok: false, reason: d.reason }, from.memberId);
+      // M12 WP5: this guest's powers (P1 play / pause / seek, P2 skip / previous) decide, not the old one switch.
+      const d = controlDecision(msg, { allowControl: false, powers: guestPowers(from.memberId), from: from.memberId, host: snap.me.memberId, members, hasTrack: playerStore.get().track !== null });
+      l.ch.ack.send(d.ok ? { id: msg.id, ok: true } : { id: msg.id, ok: false, reason: d.reason, ...(d.need ? { need: d.need } : {}) }, from.memberId);
       if (d.ok) applyControl(msg);
     }),
   );
@@ -457,12 +590,17 @@ function attachHost(l: Live) {
       sendNow(l, from.memberId);
       void sendCover(l, from.memberId);
       if (state.lyrics && state.lyrics.id === state.now?.track?.id) safeSend(() => l.ch.lyrics.send(state.lyrics!, from.memberId));
+      // M12 WP4 + WP5: its powers and the top of the remote playlist.
+      l.hq?.rulesSent.delete(from.memberId);
+      syncRules(l);
+      sendHead(l, from.memberId);
     }),
   );
+  attachHostQueue(l);
   // The host's own lyrics view resolving (a sidecar read, an online answer) can be better than the cache: send that.
   l.offs.push(lyricsStore.subscribe(() => void sendLyrics(l)));
   l.offs.push(playerStore.subscribe(() => onHostPlayer(l)));
-  l.offs.push(prefs.subscribe(() => l.lastSent && l.lastSent.allow !== prefs.get().togetherGuestControl && sendNow(l)));
+  l.offs.push(hostRules.subscribe(() => l.lastSent && l.lastSent.allow !== sessionAllowsControl() && sendNow(l)));
   l.offs.push(sound.subscribe(() => l.lastSent && Math.abs(l.lastSent.rate - rateNow()) > 1e-3 && sendNow(l)));
   l.timers.push(setInterval(() => sendNow(l), 4000));
   // Send-side loudness for the delay measurement (every 20-25 ms, sent every 2 s while someone listens).
@@ -474,17 +612,47 @@ function attachHost(l: Live) {
 
 function applyControl(m: ControlMessage) {
   const p = playerStore.get();
+  if (m.action === 'shuffle' || m.action === 'repeat') {
+    const to = m.action === 'shuffle' ? { shuffle: m.on } : { repeat: m.mode };
+    const lib = p.sessionMode ? sessionLib.get() : null;
+    if (lib) return lib.setModes(to);
+    if (to.shuffle !== undefined) player.shuffle(to.shuffle);
+    if (to.repeat) player.repeat(to.repeat);
+    return;
+  }
   if (m.action === 'next') void player.next();
   else if (m.action === 'prev') void player.prev();
   else if (m.action === 'seek' && m.sec !== undefined) player.seek(m.sec);
-  else if (m.action === 'toggle' || (m.action === 'play' && !p.playing) || (m.action === 'pause' && p.playing)) void player.toggle();
+  else if (m.action === 'play') startForGuest(); // (not toggle: a second Play while the song is still starting paused it)
+  else if (m.action === 'pause') player.pause();
+  else if (m.action === 'toggle') void (p.playing ? player.toggle() : startForGuest());
+}
+/** A guest pressed Play. Where this page may not start it alone (a folder or the browser waits for a tap), they are told. */
+let tapNeeded = 0;
+function startForGuest() {
+  const l = live;
+  void player.play().then(() => {
+    const now = playerStore.get();
+    if (live !== l || !l || now.playing || !now.error) return;
+    tapNeeded++;
+    slog('guest play needs a tap here', {});
+    sendNow(l);
+  });
 }
 
 /** Tap the sound chain once it exists (the first Play builds it): fx.output -> a MediaStream for the guests. */
 function tapAudio(l: Live) {
   if (l.dest) return;
   const fx = getFx();
-  if (!fx) return;
+  if (!fx) {
+    // A reloaded page nobody touched yet plays silently: the guests get the song straight from the file.
+    const raw = silentStream();
+    if (!raw || raw === l.raw) return;
+    l.raw = raw;
+    slog('host sends without its own sound', {});
+    return startSending(l);
+  }
+  l.raw = undefined;
   const ctx = fx.output.context as AudioContext;
   slog('host audio tapped', { ctx: ctx.state });
   const onCtx = () => slog('host AudioContext state', { state: ctx.state });
@@ -495,6 +663,9 @@ function tapAudio(l: Live) {
   l.envAnalyser = ctx.createAnalyser();
   l.envAnalyser.fftSize = 1024;
   fx.output.connect(l.envAnalyser);
+  startSending(l);
+}
+function startSending(l: Live) {
   set({ sending: true });
   l.sendTargets = undefined;
   refresh();
@@ -502,12 +673,13 @@ function tapAudio(l: Live) {
 }
 
 function updateStreamTargets(l: Live, guests: string[]) {
-  if (!l.dest) return;
+  const stream = l.dest?.stream ?? l.raw;
+  if (!stream) return;
   const key = [...guests].sort().join(',');
   if (key === l.sendTargets) return;
   l.sendTargets = key;
   l.sendHandle?.stop();
-  l.sendHandle = guests.length ? l.room.sendStream(l.dest.stream, { to: guests, metadata: { kind: 'music' } }) : null;
+  l.sendHandle = guests.length ? l.room.sendStream(stream, { to: guests, metadata: { kind: 'music' } }) : null;
   slog('stream offered', { guests: guests.length });
 }
 
@@ -524,6 +696,7 @@ function onHostPlayer(l: Live) {
     void sendCover(l);
     void sendLyrics(l);
   } else if (p.playing !== last.playing || p.queue !== last.queue || Math.abs(pos - predicted) > 1.2) sendNow(l);
+  queueChanged(l);
 }
 
 function buildNow(l: Live): NowMessage {
@@ -557,10 +730,13 @@ function buildNow(l: Live): NowMessage {
     rate: rateNow(),
     upNext,
     sections: t && l.sections?.id === t.trackKey ? l.sections.list : [],
-    allowControl: prefs.get().togetherGuestControl,
+    allowControl: sessionAllowsControl(),
     host: (l.room.getSnapshot().me.name || 'Host').slice(0, 40),
-    sending: !!l.dest,
-    ...(!l.dest && state.resumed ? { reloaded: true } : {}),
+    sending: !!(l.dest ?? l.raw),
+    ...(!l.dest && !l.raw && state.resumed ? { reloaded: true } : {}),
+    modes: (p.sessionMode ? sessionLib.get()?.modes() : null) ?? { shuffle: p.queue.shuffle, repeat: p.queue.repeat },
+    ...(t && getSessionPlayer()?.ownQuiet() ? { quiet: true } : {}),
+    ...(tapNeeded ? { tap: tapNeeded } : {}),
   };
 }
 
@@ -605,21 +781,10 @@ function loadSections(l: Live, key: string) {
 function coverData(l: Live, coverId: string): Promise<string | null> {
   let p = l.coverCache!.get(coverId);
   if (!p) {
-    p = (async () => {
-      const url = await coverUrl(coverId);
-      if (!url) return null;
-      const bmp = await createImageBitmap(await (await fetch(url)).blob(), { resizeWidth: 112, resizeHeight: 112, resizeQuality: 'medium' });
-      const cv = document.createElement('canvas');
-      cv.width = cv.height = 112;
-      cv.getContext('2d')?.drawImage(bmp, 0, 0);
-      bmp.close();
-      for (const q of [0.72, 0.55, 0.4]) {
-        const d = cv.toDataURL('image/jpeg', q);
-        if (d.length <= 24_000) return d;
-      }
-      return null;
-    })().catch(() => null);
+    p = coverThumb(coverId, 112, 24_000);
     l.coverCache!.set(coverId, p);
+    // (no picture yet, e.g. its owner is still connecting: look again next time)
+    void p.then((u) => u || l.coverCache?.delete(coverId));
   }
   return p;
 }
@@ -627,6 +792,8 @@ function coverData(l: Live, coverId: string): Promise<string | null> {
 async function sendCover(l: Live, to?: string) {
   const t = playerStore.get().track;
   if (!t) return;
+  // (the song before this one must not lend it its picture while this one's is on its way)
+  if (l.coverOf !== t.trackKey) ((l.coverOf = t.trackKey), state.cover && set({ cover: null }));
   const url = t.coverId ? await coverData(l, t.coverId) : null;
   if (live !== l || playerStore.get().track?.trackKey !== t.trackKey) return;
   set({ cover: url });
@@ -696,6 +863,11 @@ function sendEnvelope(l: Live) {
 /* ---------------- guest ---------------- */
 
 function attachGuest(l: Live) {
+  heldPress.wire({
+    away: () => live === l && state.view.kind === 'reconnecting',
+    say: (play) => guestNotices.push(play ? `${hostLabel()} is reconnecting. The song starts when they are back` : `${hostLabel()} is reconnecting. The song stops when they are back`),
+  });
+  l.offs.push(() => heldPress.wire(null));
   l.guestSamples = [];
   l.hostFrames = [];
   l.delays = [];
@@ -733,8 +905,10 @@ function attachGuest(l: Live) {
       const cover = msg.track ? (l.covers!.get(msg.track.id) ?? (state.now?.track?.id === msg.track.id ? state.cover : null)) : null;
       const lyrics = msg.track ? (l.lyricsById!.get(msg.track.id) ?? null) : null;
       rememberNames(msg);
+      if (state.now && (msg.tap ?? 0) > (state.now.tap ?? 0)) guestNotices.push(`${hostLabel()} has to press Play on their own device first`);
       set({ now: msg, cover, lyrics });
       syncGuestMedia(l);
+      if (heldPress.waiting() && state.view.kind === 'live') setTimeout(() => live === l && heldPress.back(), 400); // (the rest of the host's page comes up too)
     }),
   );
   l.offs.push(
@@ -753,7 +927,27 @@ function attachGuest(l: Live) {
     }),
   );
   l.offs.push(l.ch.env.on((msg, from) => (!l.hostId || from.memberId === l.hostId) && onEnvelope(l, msg)));
-  l.offs.push(l.ch.ack.on((msg) => !msg.ok && set({ refused: { reason: msg.reason ?? 'not-allowed', n: (state.refused?.n ?? 0) + 1 } })));
+  l.offs.push(
+    l.ch.ack.on((msg, from) => {
+      if (l.hostId && from.memberId !== l.hostId) return;
+      // M12 WP4: the answer to a queue edit says what happened (or why not, with the least power that would allow it).
+      const e = l.edits?.get(msg.id);
+      if (e) {
+        l.edits!.delete(msg.id);
+        if (e.group) {
+          // M13 WP-D item 6: a split edit answers once, when every part has its answer.
+          e.group.acks.push(msg);
+          if (--e.group.left > 0) return;
+          return onEditAck(e, { ...mergeEditAcks(e.group.acks), id: msg.id });
+        }
+        return onEditAck(e, msg);
+      }
+      if (msg.ok) return;
+      if (msg.need && isPower(msg.need)) return void guestNotices.push(`${hostLabel()} hasn’t allowed ${POWER_INFO[msg.need].name.toLowerCase()}`, { power: msg.need, what: POWER_INFO[msg.need].name.toLowerCase() });
+      set({ refused: { reason: msg.reason ?? 'not-allowed', n: (state.refused?.n ?? 0) + 1 } });
+    }),
+  );
+  attachGuestQueue(l);
   l.offs.push(
     l.room.onStream((stream, from) => {
       if (l.hostId && from.memberId !== l.hostId) return;
@@ -764,11 +958,12 @@ function attachGuest(l: Live) {
   if (playerStore.get().playing) void player.toggle();
   l.offs.push(
     playerStore.subscribe(() => {
-      const own = playerStore.get().playing;
+      const own = playerStore.get().playing || !!getSessionPlayer()?.media().ownPlaying;
       if (own !== state.ownMusic) {
         if (l.audio) l.audio.muted = own;
         set({ ownMusic: own });
         slog('own music', { playing: own });
+        remote.setHeard(!own);
         // The phone's media controls follow what is heard: the guest's own player while it plays, else the session.
         if (own) (l.anchor?.pause(), clearGuestMediaSession(), restoreMediaSession());
         else (syncGuestMedia(l), l.audio?.srcObject && void l.anchor?.play());
@@ -788,11 +983,11 @@ function attachGuest(l: Live) {
 function syncGuestMedia(l: Live) {
   if (live !== l || l.role !== 'guest' || state.ownMusic) return;
   const n = state.now;
-  const ask = (a: ControlAction) => (n?.allowControl ? () => void sendControl(a) : null);
+  const ask = (a: ControlAction) => (guestMay(a) ? () => void sendControl(a) : null);
   updateGuestMediaSession(n, state.cover, {
     // With guest control the phone's play / pause asks the host; without it they pause / play this device only.
-    play: () => (n?.allowControl ? void sendControl('play') : unblockAudio()),
-    pause: () => (n?.allowControl ? void sendControl('pause') : (l.audio?.pause(), l.anchor?.pause())),
+    play: () => (guestMay('play') ? void sendControl('play') : unblockAudio()),
+    pause: () => (guestMay('pause') ? void sendControl('pause') : (l.audio?.pause(), l.anchor?.pause())),
     next: ask('next'),
     prev: ask('prev'),
   });
@@ -924,13 +1119,19 @@ export async function startSession(opts: { long?: boolean } = {}): Promise<void>
     const lib = await loadTogetherLib();
     const wanted = startCode(!!opts.long);
     if (wanted !== undefined && !lib.isRoomCode(wanted)) throw new TypeError('Could not make a room code.');
+    place.set({ side: undefined, heard: undefined, where: null, mixQ: '' });
     const l = makeRoom(lib, state.name, 'host');
     live = l;
     set({ role: 'host', ready: true, relays: relayHosts(l.room.relaysInUse), short: !opts.long, now: null, cover: null, lyrics: null, resumed: false });
     attachHost(l);
     slog('start pressed', { long: !!opts.long });
     const code = await l.room.create(wanted);
+    // Started: everything shows the remote side (2026-12-20), the same as for a guest who joins.
+    if (live === l && sessionLibraryOn()) playlistsView.open({ kind: 'session', id: 'songs' });
     save({ role: 'host', name: state.name, code, short: codeKind(code) === 'short', hostId: null });
+    const tab = await claimSession(code); // a new room: no other tab can have it
+    if (live === l) l.tab = tab || null;
+    else if (tab) tab.release();
     refresh();
   } catch (e) {
     slog('session failed', { error: e instanceof Error ? e.message : String(e) });
@@ -953,10 +1154,15 @@ export async function joinSession(input: string): Promise<boolean> {
     return false;
   }
   set({ busy: true, error: null, pending: null });
+  let tab: TabClaim | null | false = null;
   try {
     const lib = await loadTogetherLib();
+    tab = await claimSession(code);
+    if (tab === false) return false; // this session is active in another tab (the note says so)
+    place.set({ side: undefined, heard: undefined, where: null, mixQ: '' });
     const l = makeRoom(lib, state.name, 'guest');
     live = l;
+    l.tab = tab;
     set({ role: 'guest', ready: true, relays: relayHosts(l.room.relaysInUse), short: codeKind(code) === 'short', code, now: null, cover: null, lyrics: null, delay: noDelay, stream: { live: false, blocked: false } });
     attachGuest(l);
     save({ role: 'guest', name: state.name, code, short: codeKind(code) === 'short', hostId: null });
@@ -967,6 +1173,7 @@ export async function joinSession(input: string): Promise<boolean> {
   } catch (e) {
     slog('session failed', { error: e instanceof Error ? e.message : String(e) });
     await endSession();
+    if (tab) tab.release();
     set({ error: e instanceof Error ? e.message : String(e) });
     return false;
   } finally {
@@ -974,19 +1181,102 @@ export async function joinSession(input: string): Promise<boolean> {
   }
 }
 
+/* ---------------- M13 WP-G: one active tab per session (flag only; tabs.ts) ---------------- */
+
+/** What a reload of this tab would find: handed to the tab that takes over. */
+const HANDOFF_KEYS = (k: string) => k === SAVE_KEY || k === HOST_SESSION_KEY || k === `${NAMESPACE}.room` || k.startsWith('clearsky-music-jukebox-session-library-');
+async function handOver(l: Live, code: string): ReturnType<HandOffFn> {
+  if (live !== l) return null;
+  (await Promise.race([l.library, new Promise<null>((r) => setTimeout(() => r(null), 500))]))?.saveNow();
+  const out: Handoff = {};
+  for (let i = 0; i < sessionStorage.length; i++) {
+    const k = sessionStorage.key(i);
+    if (k && HANDOFF_KEYS(k)) out[k] = sessionStorage.getItem(k) ?? '';
+  }
+  slog('tab: handed the session to another tab', { role: l.role });
+  const closed = closeSession('silent').then(() => sessionNotes.set({ otherTab: { code, busy: false, failed: false } }));
+  return { data: out, closed };
+}
+function lostTab(code: string) {
+  slog('tab: another tab took the session');
+  void closeSession('silent').then(() => sessionNotes.set({ otherTab: { code, busy: false, failed: false } }));
+}
+/** The right to run this session in this tab; `false` = another tab has it. `null`: no such rule here (flag or knob off). */
+async function claimSession(code: string): Promise<TabClaim | null | false> {
+  if (!sessionLibraryOn() || readKnobs().oneTab === false) return null;
+  const tabs = await import('./tabs').catch(() => null);
+  if (!tabs) return null;
+  const c = await tabs.claimTab(code, async () => (live ? handOver(live, code) : null), () => lostTab(code));
+  if (!c) slog('tab: this session is active in another tab');
+  sessionNotes.set({ otherTab: c ? null : { code, busy: false, failed: false } });
+  return c ?? false;
+}
+/** "Use this tab": the other tab lets go, and this one comes back as after a reload. */
+export async function useThisTab(): Promise<void> {
+  const n = sessionNotes.get().otherTab;
+  if (!n || n.busy || live || state.busy) return;
+  sessionNotes.set({ otherTab: { ...n, busy: true, failed: false } });
+  const tabs = await import('./tabs').catch(() => null);
+  const got = await tabs?.takeTab(n.code, async () => (live ? handOver(live, n.code) : null), () => lostTab(n.code));
+  if (!got) return sessionNotes.set({ otherTab: { ...n, busy: false, failed: true } });
+  try {
+    for (const [k, v] of Object.entries(got.handoff ?? {})) if (HANDOFF_KEYS(k)) sessionStorage.setItem(k, v);
+    hostRules.reread();
+  } catch {
+    // no storage: joining again below
+  }
+  sessionNotes.set({ otherTab: null });
+  const saved = readSaved();
+  slog('tab: took the session over', { handoff: !!got.handoff });
+  if (saved?.code === n.code) return void (await (resuming = resumeSaved(saved, got.claim)));
+  got.claim.release();
+  await joinSession(n.code);
+}
+/** The host has been unreachable for too long (a crash, a closed tab): the session is over for this guest (Q4). */
+async function hostGone(l: Live) {
+  if (live !== l) return;
+  const who = l.hostName ?? 'The host';
+  await endSession();
+  guestNotices.push(`${who} didn’t come back, so the session ended here`);
+}
+
+/** Host: remove a guest from the session: it is out (and cannot come back in), its songs leave the list, and its device
+ *  deletes what it got from the session. */
+export async function removeGuest(id: string): Promise<void> {
+  const l = live;
+  if (l?.role !== 'host') return;
+  const name = state.guests.find((g) => g.id === id)?.name ?? 'The guest';
+  slog('guest removed', { member: id.slice(0, 6) });
+  await (await l.room.ready()).kick(id);
+  hostEvents.push(`${name} was removed from the session`);
+}
+
 /** Leave (guest) or stop (host). The host's Stop ends the room for everyone (`leave({ end: true })`), so the guest sees
  *  "ended" at once; a guest's leave is a plain leave. */
-export async function endSession(): Promise<void> {
+export const endSession = (): Promise<void> => closeSession('leave');
+/** `silent`: another tab of this browser carries the session on: no goodbye to the room, nothing ends for the others. */
+async function closeSession(how: 'leave' | 'silent'): Promise<void> {
   const l = live;
   live = null;
   save(null);
   if (l) {
     slog('session end', { role: l.role, view: state.view.kind });
+    sessionLib.set(null);
+    if (playlistsView.get().open?.kind === 'session') playlistsView.close();
+    // M12: the remote playlist goes (guest); exceptions, requests and tags go (host; the rule stays, the last choice).
+    if (l.hq?.timer) clearTimeout(l.hq.timer);
+    if (l.role === 'guest') {
+      remote.end();
+      setRemoteApi(null);
+      const v = playlistsView.get();
+      if (v.open?.kind === 'remote') playlistsView.close();
+    } else hostRules.endSession();
     if (l.role === 'guest') (clearGuestMediaSession(), restoreMediaSession());
     for (const off of l.offs) off();
     for (const t of l.timers) clearInterval(t);
     l.sendHandle?.stop();
     try {
+      if (l.role === 'host') setOthersListen(false);
       if (l.dest) getFx()?.output.disconnect(l.dest);
       if (l.envAnalyser) getFx()?.output.disconnect(l.envAnalyser);
     } catch {
@@ -998,24 +1288,442 @@ export async function endSession(): Promise<void> {
       l.audio.srcObject = null;
     }
     l.anchor?.stop();
+    // M13: delete every received byte (memory + OPFS) when the session ends or this member leaves.
+    const wiped = [l.bytes?.then((b) => b?.end()), l.library?.then((x) => x?.end())].map((p) => p?.catch(() => {}));
     void l.ctx?.close().catch(() => {});
     if (l.hostId) l.room.clock(l.hostId).stop();
-    await l.room.leave(l.role === 'host' ? { end: true } : {}).catch(() => {});
+    if (how === 'silent') await Promise.resolve(l.room.session?.leave({ silent: true })).catch(() => {});
+    else await l.room.leave(l.role === 'host' ? { end: true } : {}).catch(() => {});
+    if (how === 'silent') await Promise.race([Promise.all(wiped), new Promise((r) => setTimeout(r, 1500))]); // (the next tab starts with an empty cache folder)
+    l.tab?.release();
   }
-  set({ role: 'none', view: idleView, code: null, link: null, now: null, cover: null, lyrics: null, resumed: false, sending: false, stream: { live: false, blocked: false }, delay: noDelay, ownMusic: false, refused: null, linkStatus: null, reconnect: { busy: false, result: null } });
+  set({ role: 'none', view: idleView, code: null, link: null, now: null, cover: null, lyrics: null, resumed: false, sending: false, stream: { live: false, blocked: false }, delay: noDelay, ownMusic: false, refused: null, linkStatus: null, reconnect: { busy: false, result: null }, guests: [] });
 }
 
 export const approveGuest = (id: string) => void live?.room.approve(id);
 export const rejectGuest = (id: string) => void live?.room.reject(id);
-export const setGuestControl = (on: boolean) => prefs.set({ togetherGuestControl: on });
+/** The old "Let guests control" switch (boards a / b): on = DJ together, off = Listen only (M12 WP5). */
+export const setGuestControl = (on: boolean) => (prefs.set({ togetherGuestControl: on }), hostRules.setPreset(on ? 'dj' : 'listen'));
+
+/** Guest: may I ask for this playback action? Its powers from the host (M12), or the old switch from an older host. */
+export function guestMay(action: ControlAction): boolean {
+  const r = remote.get().rules;
+  if (r) return r.powers.has(action === 'next' || action === 'prev' || action === 'shuffle' || action === 'repeat' ? 'P2' : 'P1');
+  return !!state.now?.allowControl;
+}
 
 /** Guest: ask the host's player to do something (the host decides; a refusal comes back as `refused`). */
-export function sendControl(action: ControlAction, sec?: number): boolean {
+export function sendControl(action: ControlAction, sec?: number, more: Pick<ControlMessage, 'on' | 'mode'> = {}): boolean {
   const l = live;
-  if (!l || l.role !== 'guest' || !l.hostId || !state.now?.allowControl) return false;
+  if (!l || l.role !== 'guest' || !l.hostId || !guestMay(action)) return false;
+  const a = action === 'toggle' ? (state.now?.playing ? 'pause' : 'play') : action;
+  if ((a === 'play' || a === 'pause') && heldPress.hold(a === 'play', () => void sendControl(a))) return true;
   l.ctlId = (l.ctlId ?? 0) + 1;
-  return l.ch.ctl.send({ id: l.ctlId, action, ...(sec === undefined ? {} : { sec: Math.max(0, sec) }) }, l.hostId);
+  return l.ch.ctl.send({ id: l.ctlId, action, ...(sec === undefined ? {} : { sec: Math.max(0, sec) }), ...more }, l.hostId);
 }
+
+/* ---------------- M12 WP4 + WP5: host side ---------------- */
+
+/** The session rule allows playback control (jb.now's `allowControl`, for guests from before M12). */
+const sessionAllowsControl = () => hostRules.get().rule.powers.includes('P1');
+/** A guest's powers: the session rule with its exception on top (D4). */
+const guestPowers = (member: string) => {
+  const r = hostRules.get();
+  return effectivePowers(r.rule, r.exceptions[member]);
+};
+
+/** trackId / trackKey lookups over the library's shown songs (one copy per song), rebuilt when the list changes. */
+let libMaps: { tracks: readonly Track[]; byId: Map<string, Track>; byKey: Map<string, Track> } | null = null;
+function maps() {
+  const tracks = libraryStore.get().tracks;
+  if (libMaps?.tracks !== tracks) {
+    const byId = new Map<string, Track>();
+    const byKey = new Map<string, Track>();
+    for (const t of tracks) {
+      byId.set(trackId(t), t);
+      if (!t.unplayable && !byKey.has(t.trackKey)) byKey.set(t.trackKey, t);
+    }
+    libMaps = { tracks, byId, byKey };
+  }
+  return libMaps;
+}
+const infoOf: InfoOf = (id) => {
+  const t = maps().byId.get(id);
+  return t ? { key: t.trackKey, title: t.title, artist: t.artist, dur: t.durationMs / 1000 } : null;
+};
+const keyOf = (id: string) => maps().byId.get(id)?.trackKey;
+const idOfKey = (key: string) => {
+  const t = maps().byKey.get(key);
+  return t ? trackId(t) : null;
+};
+
+function attachHostQueue(l: Live) {
+  l.hq = { rev: 1, rows: null, queue: null, tags: null, tracks: null, timer: null, rulesSent: new Map(), pending: new Map() };
+  l.offs.push(hostRules.subscribe(() => (queueChanged(l), syncRules(l))));
+  l.offs.push(libraryStore.subscribe(() => queueChanged(l)));
+  l.offs.push(
+    l.ch.page.on((m, from) => {
+      if (!isGuest(l, from.memberId)) return;
+      const rows = hostRows(l);
+      safeSend(() => l.ch.rows.send({ id: m.id, rev: l.hq!.rev, from: m.from, total: rows.length, rows: pageOf(rows, m.from, m.count) }, from.memberId));
+    }),
+  );
+  l.offs.push(
+    l.ch.find.on((m, from) => {
+      if (!isGuest(l, from.memberId)) return;
+      // D1b: only guests with an add power (P3-P6) search the host's library.
+      if (!canSearch(guestPowers(from.memberId))) return void safeSend(() => l.ch.found.send({ id: m.id, q: m.q.slice(0, 100), songs: [], more: false, refused: true }, from.memberId));
+      const index = libraryStore.get().index;
+      const ids = index ? searchTracks(index, m.q, 90).map((r) => String(r.id)) : [];
+      const queued = new Set(hostRows(l).map((r) => r.key));
+      const { songs, more } = findRows(ids, infoOf, queued);
+      slog('guest search', { results: songs.length, more });
+      safeSend(() => l.ch.found.send({ id: m.id, q: m.q.slice(0, 100), songs, more }, from.memberId));
+    }),
+  );
+  l.offs.push(l.ch.edit.on((m, from) => void onGuestEdit(l, m, from.memberId, from.name)));
+  l.offs.push(
+    l.ch.ask.on((m, from) => {
+      // M13 WP-H: P10 / P11 only while the session library is open here; the library holds them.
+      if (isGuest(l, from.memberId) && isLibPower(m.power)) return askLibPower(l, m.power, m.what, m.id, from);
+      if (!isGuest(l, from.memberId) || !isPower(m.power)) return; // a power this host does not know: dropped
+      const power = m.power;
+      slog('power request', { power, minimised: hostRules.get().book.denied.includes(`${from.memberId}|${power}`) });
+      // Already allowed (the rule changed on the way): answer at once and run what needed it.
+      if (guestPowers(from.memberId).has(power)) {
+        safeSend(() => l.ch.answer.send({ id: m.id, power, ok: true, applied: !!m.edit }, from.memberId));
+        if (m.edit) void onGuestEdit(l, m.edit, from.memberId, from.name);
+        return;
+      }
+      const key = `${from.memberId}|${power}`;
+      if (m.edit) l.hq!.pending.set(key, { edit: m.edit, member: from.memberId, name: from.name, id: m.id });
+      else l.hq!.pending.delete(key);
+      hostRules.request({ member: from.memberId, name: from.name, power, what: m.what, at: Date.now(), id: m.id });
+    }),
+  );
+  l.offs.push(
+    l.room.onPeer((e) => {
+      if (e.type === 'gone' && e.memberId && e.reason === 'left') hostRules.dropMember(e.memberId);
+    }),
+  );
+}
+
+/** M13 WP-H: a guest asks to add its songs (P10) or change the sound (P11): the same card, the library's exception. */
+function askLibPower(l: Live, power: LibPower, what: string, id: number, from: { memberId: string; name: string }) {
+  const lib = sessionLib.get();
+  if (!lib) return;
+  slog('power request', { power, minimised: hostRules.get().book.denied.includes(`${from.memberId}|${power}`) });
+  if (lib.guestMay(from.memberId, power)) return void safeSend(() => l.ch.answer.send({ id, power, ok: true }, from.memberId));
+  hostRules.request({ member: from.memberId, name: from.name, power, what, at: Date.now(), id });
+}
+
+const isGuest = (l: Live, member: string) => {
+  const snap = l.room.getSnapshot();
+  return member !== snap.me.memberId && !!snap.room?.members[member];
+};
+
+/** The host's own list as the guests see it: also while a session song plays in front of it and it goes on afterwards. */
+const listNow = () => (playerStore.get().sessionMode && sessionLib.get()?.comesBack() ? player.ownQueue() : playerStore.get().queue);
+
+/** The queue, the guests' tags or the library changed: a new revision, its head sent to every guest (batched). */
+function queueChanged(l: Live) {
+  const hq = l.hq;
+  if (!hq || live !== l) return;
+  const q = listNow();
+  const tags = hostRules.get().tags;
+  const tracks = libraryStore.get().tracks;
+  if (q === hq.queue && tags === hq.tags && tracks === hq.tracks) return;
+  hq.queue = q;
+  hq.tags = tags;
+  hq.tracks = tracks;
+  hq.rows = null;
+  hq.rev++;
+  if (hq.timer) return;
+  hq.timer = setTimeout(() => {
+    hq.timer = null;
+    if (live !== l) return;
+    sendHead(l);
+    syncRules(l); // a guest's waiting songs may have changed
+  }, 80);
+}
+
+function hostRows(l: Live): RemoteRow[] {
+  const hq = l.hq!;
+  if (!hq.rows) {
+    const tags = hostRules.get().tags;
+    hq.rows = remoteRows(listNow(), infoOf, (id) => tags.get(id)?.name);
+  }
+  return hq.rows;
+}
+
+function sendHead(l: Live, to?: string) {
+  if (!l.hq || l.room.getSnapshot().status.kind !== 'in-room') return;
+  const rows = hostRows(l);
+  const q = listNow();
+  const msg: QueueHeadMessage = { rev: l.hq.rev, total: rows.length, label: (q.label || 'This list').slice(0, 120), counts: partCounts(rows), head: pageOf(rows, 0, PAGE_ROWS, REMOTE_MAX_CHARS - 400, 400) };
+  safeSend(() => l.ch.q.send(msg, to));
+}
+
+/** Each online guest's powers (jb.rules), sent only when they changed for that guest. */
+function syncRules(l: Live) {
+  if (!l.hq || live !== l || l.room.getSnapshot().status.kind !== 'in-room') return;
+  const snap = l.room.getSnapshot();
+  const r = hostRules.get();
+  const q = player.ownQueue();
+  const addedBy = new Map([...r.tags].map(([id, t]) => [id, t.member]));
+  for (const id of Object.keys(snap.room?.members ?? {})) {
+    if (id === snap.me.memberId || !snap.online.has(id)) continue;
+    const powers = effectivePowers(r.rule, r.exceptions[id]);
+    const mine = r.book.open.filter((x) => x.member === id);
+    const msg: RulesMessage = {
+      v: 1,
+      powers: POWERS.filter((p) => powers.has(p)),
+      preset: r.rule.preset,
+      exception: hasException(r.exceptions[id]),
+      cap: r.rule.cap,
+      waiting: waitingOf(q, addedBy, id),
+      asked: mine.map((x) => x.power),
+      denied: POWERS.filter((p) => r.book.denied.includes(`${id}|${p}`)),
+    };
+    const json = JSON.stringify(msg);
+    if (l.hq.rulesSent.get(id) === json) continue;
+    let ok = false;
+    safeSend(() => (ok = l.ch.rules.send(msg, id)));
+    if (ok) l.hq.rulesSent.set(id, json);
+  }
+}
+
+/**
+ * A guest's queue edit (jb.edit): decided on the HOST (editDecision: the power, the cap, known songs), applied with the
+ * player's own edits (D6 C: a song already waiting moves, never a second copy), answered with jb.ack, told to the host
+ * as a toast with Undo (D5), and the songs a guest put into Added get its name tag.
+ */
+async function onGuestEdit(l: Live, m: EditMessage, member: string, name: string): Promise<void> {
+  if (live !== l || !isGuest(l, member)) return;
+  const snap = l.room.getSnapshot();
+  const q = player.ownQueue(); // the list the guest sees, also while a song of the remote mix plays
+  const ids = m.keys.map(idOfKey);
+  const known = ids.every((x) => x !== null);
+  const okIds = ids.filter((x): x is string => x !== null);
+  const r = hostRules.get();
+  const addedBy = new Map([...r.tags].map(([id, t]) => [id, t.member]));
+  const d = editDecision(
+    { op: m.op, keys: m.keys, by: m.by },
+    { from: member, host: snap.me.memberId, members: Object.keys(snap.room?.members ?? {}), powers: guestPowers(member), cap: r.rule.cap, waiting: waitingOf(q, addedBy, member), newInAdded: m.op === 'add' || m.op === 'next' || m.op === 'many' ? newInAdded(q, okIds) : 0, known },
+  );
+  slog('guest edit', { op: m.op, n: m.keys.length, ok: d.ok, ...(d.ok ? {} : { reason: d.reason }) });
+  if (!d.ok) return void safeSend(() => l.ch.ack.send({ id: m.id, ok: false, reason: d.reason, ...(d.need ? { need: d.need } : {}) }, member));
+  const before = player.ownSnapshot();
+  const songs = okIds.map((id) => maps().byId.get(id)).filter((t): t is Track => !!t);
+  let outcome = { added: [] as string[], moved: [] as string[], playing: [] as string[] };
+  let fail: 'not-found' | null = null;
+  const tagged: string[] = []; // the rows this edit tagged with the guest's name (Undo takes them off again)
+  let moves: MovedSong[] = []; // songs this edit MOVED (a reorder, or D6 C's move of a waiting song): Undo puts them back
+  let retag = () => {}; // a guest's Remove: the removed song's tag, put back by Undo
+  const tagIn = (list: readonly string[]) => list.length && (tagged.push(...list), hostRules.tag(list, { member, name: name.slice(0, 40) }));
+  switch (m.op) {
+    case 'add':
+    case 'next':
+    case 'many': {
+      const inAdded = new Set(q.upNext);
+      outcome = player.addUpNext(okIds, m.op === 'next');
+      moves = movedByAdd(q, outcome.moved);
+      tagIn(okIds.filter((id) => !inAdded.has(id) && player.ownQueue().upNext.includes(id)));
+      break;
+    }
+    case 'now': {
+      const id = okIds[0];
+      if (q.current === id && !q.ended) {
+        if (playerStore.get().sessionMode) (await getSessionPlayer()?.resumeOwn(), (outcome.added = [id]));
+        else outcome.playing = [id];
+        break;
+      }
+      const inAdded = new Set(q.upNext);
+      player.addUpNext([id], true);
+      if (!inAdded.has(id)) tagIn([id]);
+      const k = queueRows(player.ownQueue()).findIndex((x) => x.kind === 'added' && x.id === id);
+      if (k >= 0) await player.jumpTo(k);
+      outcome.added = [id];
+      break;
+    }
+    case 'remove': {
+      const k = rowIndexOfKey(q, keyOf, m.keys[0]);
+      if (k < 0) fail = 'not-found';
+      else {
+        moves = movedByRemove(q, k); // Undo puts it back even after the queue moved on (putBackRemoves)
+        const t = r.tags.get(okIds[0] ?? '');
+        if (t) retag = () => hostRules.tag(okIds.slice(0, 1), t); // its "added by" tag comes back with it
+        player.removeUpcoming(k);
+        hostRules.untag(okIds);
+      }
+      break;
+    }
+    case 'move': {
+      const k = rowIndexOfKey(q, keyOf, m.keys[0]);
+      if (k < 0) fail = 'not-found';
+      else {
+        moves = movedByReorder(q, k, m.by ?? 0);
+        player.moveUpcoming(k, m.by ?? 0);
+      }
+      break;
+    }
+    case 'replace':
+      if (!player.replaceUpcoming(okIds, { label: `From ${name}`.slice(0, 120), origin: 'other' })) await player.playAll(okIds, false, 'queue', { label: `From ${name}`.slice(0, 120), origin: 'other' });
+      break;
+    case 'clear':
+      player.clearQueue();
+      break;
+  }
+  if (fail) return void safeSend(() => l.ch.ack.send({ id: m.id, ok: false, reason: fail }, member));
+  safeSend(() => l.ch.ack.send({ id: m.id, ok: true, added: outcome.added.length, moved: outcome.moved.length, playing: outcome.playing.length }, member));
+  if (outcome.playing.length && m.op !== 'many') return; // nothing changed: no toast
+  const after = player.ownQueue();
+  const undo = () => {
+    const plan = planUndo(m.op, after, player.ownQueue(), outcome.added, moves);
+    slog('guest edit undo', { op: m.op, plan: plan.kind });
+    if (plan.kind === 'restore-play') return void (player.restore(before), hostRules.untag(tagged));
+    if (plan.kind === 'restore-queue' && player.undoClear(before.queue)) return void (hostRules.untag(tagged), retag());
+    if (plan.kind === 'up-next') return (player.restoreUpNext(plan.upNext), hostRules.untag(tagged));
+    // the queue as it is now with the change taken back (undoClear = put a whole queue in, while the same song plays)
+    if (plan.kind === 'queue' && player.undoClear(plan.queue)) return void (hostRules.untag(tagged), retag());
+    hostEvents.push('Can’t undo that: the queue has changed since');
+  };
+  const dir = m.op === 'move' ? ((m.by ?? 0) < 0 ? ' up' : ' down') : '';
+  hostEvents.push(`${name} ${editWords(m.op, songs, outcome.moved.length)}${dir}`, undo);
+}
+
+/** Host UI: "Allow for this guest" on a power request (an exception, D4); runs the edit that needed it. */
+export function allowPowerRequest(key: string) {
+  const l = live;
+  const card = hostRules.allow(key);
+  if (!l || l.role !== 'host' || !card) return;
+  const p = l.hq?.pending.get(key);
+  l.hq?.pending.delete(key);
+  slog('power allowed', { power: card.power });
+  if (isLibPower(card.power)) sessionLib.get()?.setGuest(card.member, card.power, true);
+  safeSend(() => l.ch.answer.send({ id: card.id, power: card.power, ok: true, applied: !!p }, card.member));
+  if (p) void onGuestEdit(l, p.edit, p.member, p.name);
+}
+/** Host UI: "Not now" (later identical requests from this guest arrive minimised, D3 note). */
+export function denyPowerRequest(key: string) {
+  const l = live;
+  const card = hostRules.deny(key);
+  if (!l || l.role !== 'host' || !card) return;
+  l.hq?.pending.delete(key);
+  slog('power not now', { power: card.power });
+  safeSend(() => l.ch.answer.send({ id: card.id, power: card.power, ok: false }, card.member));
+}
+
+/* ---------------- M12 WP4 + WP5: guest side ---------------- */
+
+const hostLabel = () => state.now?.host ?? remote.get().host ?? 'The host';
+
+function attachGuestQueue(l: Live) {
+  l.edits = new Map();
+  l.pagesAsked = new Map();
+  l.findId = 0;
+  remote.start(state.now?.host ?? '', state.name.trim() || 'Guest');
+  const fromHost = (memberId: string) => !l.hostId || memberId === l.hostId;
+  l.offs.push(l.ch.rules.on((m, from) => fromHost(from.memberId) && (remote.rules(m), syncGuestMedia(l))));
+  l.offs.push(l.ch.q.on((m, from) => fromHost(from.memberId) && remote.head(m)));
+  l.offs.push(l.ch.rows.on((m, from) => fromHost(from.memberId) && remote.page(m.rev, m.from, m.total, m.rows)));
+  l.offs.push(l.ch.found.on((m, from) => fromHost(from.memberId) && remote.found(m.q, m.songs, m.more, !!m.refused)));
+  l.offs.push(
+    l.ch.answer.on((m, from) => {
+      if (!fromHost(from.memberId) || !isAnyPower(m.power)) return;
+      const what = powerWords(m.power);
+      guestNotices.push(m.ok ? `${hostLabel()} allowed ${what}${m.applied ? ' · done' : ''}` : `${hostLabel()} said not now to ${what}`);
+    }),
+  );
+  l.offs.push(
+    together.subscribe(() => {
+      if (live === l && state.now?.host) remote.setHost(state.now.host);
+    }),
+  );
+  const nextId = () => (l.ctlId = (l.ctlId ?? 0) + 1);
+  setRemoteApi({
+    page(from) {
+      if (live !== l || !l.hostId) return;
+      const rev = remote.get().cache.rev;
+      const k = `${rev}:${from}`;
+      const at = l.pagesAsked!.get(k);
+      if (at && Date.now() - at < 3000) return; // in flight
+      l.pagesAsked!.set(k, Date.now());
+      if (l.pagesAsked!.size > 200) l.pagesAsked!.clear();
+      safeSend(() => l.ch.page.send({ id: nextId(), rev: Math.max(0, rev), from, count: PAGE_ROWS }, l.hostId!));
+    },
+    find(q) {
+      const text = q.trim().slice(0, 100);
+      if (live !== l || !l.hostId || !text) return void remote.clearFind();
+      remote.findBusy(text);
+      safeSend(() => l.ch.find.send({ id: (l.findId = (l.findId ?? 0) + 1), q: text, mode: 'whole' }, l.hostId!));
+    },
+    edit(op, keys, opts = {}) {
+      if (live !== l || !l.hostId) return false;
+      // M13 WP-D item 6: a `many` that does not fit one message goes as several (one answer for all of them).
+      const parts = op === 'many' ? splitEditKeys(keys.slice(0, 200)) : [keys.slice(0, 200)];
+      const group = parts.length > 1 ? { left: parts.length, acks: [] as AckMessage[] } : undefined;
+      let any = false;
+      for (const part of parts) {
+        const id = nextId();
+        l.edits!.set(id, { op, words: opts.words ?? '', ...(group ? { group } : {}) });
+        let ok = false;
+        safeSend(() => (ok = l.ch.edit.send({ id, op, keys: part, ...(opts.by ? { by: opts.by } : {}) }, l.hostId!)));
+        if (ok) any = true;
+        else (l.edits!.delete(id), group && group.left--);
+      }
+      if (parts.length > 1) slog('guest edit split', { op, parts: parts.length, sent: any });
+      return any;
+    },
+    ask(power, what, edit) {
+      if (live !== l || !l.hostId) return false;
+      let ok = false;
+      // (An edit carried by a request must fit inside it: a too-large `many` carries its first part, M13 item 6.)
+      const askKeys = edit ? splitEditKeys(edit.keys.slice(0, 200), REMOTE_MAX_CHARS - 600)[0] : [];
+      safeSend(() => (ok = l.ch.ask.send({ id: nextId(), power, what: what.slice(0, 200), ...(edit ? { edit: { id: 0, op: edit.op, keys: askKeys, ...(edit.by ? { by: edit.by } : {}) } } : {}) }, l.hostId!)));
+      if (ok) guestNotices.push(`Asked ${hostLabel()} for ${powerWords(power)}`);
+      return ok;
+    },
+    control: (a) => sendControl(a),
+  });
+}
+
+function onEditAck(e: { op: EditOp; words: string }, m: AckMessage) {
+  const host = hostLabel();
+  if (!m.ok) {
+    if (m.reason === 'not-allowed') {
+      const need = m.need && isPower(m.need) ? m.need : leastPower(e.op);
+      return guestNotices.push(`${host} hasn’t allowed ${POWER_INFO[need].name.toLowerCase()}`, { power: need, what: e.words || POWER_INFO[need].name.toLowerCase() });
+    }
+    return guestNotices.push(m.reason === 'cap' ? `${host} allows only ${remote.get().rules?.cap ?? 'a few'} of your songs waiting at once` : m.reason === 'not-found' ? 'That song is not in the queue any more' : 'That did not go through');
+  }
+  const w = e.words ? ` ${e.words}` : '';
+  if (m.playing) return guestNotices.push(`Already playing${w}`);
+  const done: Record<EditOp, string> = { add: m.moved ? 'Moved to the end of Added' : 'Added to the end', next: m.moved ? 'Moved up: plays next' : 'Plays next', now: 'Playing now', many: `Added ${(m.added ?? 0) + (m.moved ?? 0)} songs`, remove: 'Removed', move: 'Moved', replace: 'Replaced what comes next', clear: 'Cleared what comes next' };
+  guestNotices.push(`${done[e.op]}${w}`);
+}
+
+/**
+ * Picker boards only (round m12r1): show the host's popover as if a guest were listening (no room, nothing goes
+ * online; `null` puts the idle state back). The app never calls it.
+ */
+export function demoTogether(kind: 'host' | null, guest = 'Pocket') {
+  if (live) return;
+  if (!kind) return void set({ role: 'none', view: idleView, now: null, guests: [], sending: false });
+  const t = libraryStore.get().tracks[0];
+  const id = 'demo-guest';
+  set({
+    role: 'host',
+    ready: true,
+    sending: true,
+    guests: [{ id, name: guest, online: true, link: 'direct' }],
+    view: { ...idleView, kind: 'live', peer: { id, name: guest }, direct: true },
+    now: t ? { v: 1, seq: 1, track: { id: t.trackKey.slice(0, 200), title: t.title, artist: t.artist, durationSec: t.durationMs / 1000 }, playing: false, position: 0, at: Date.now(), rate: 1, upNext: [], sections: [], allowControl: true, host: state.name || 'Host' } : null,
+  });
+}
+
+/** The remote playlist's name for this session (D1). */
+export const remotePlaylistName = () => remoteName(hostLabel());
 
 export function setSessionVolume(v: number) {
   const vol = Math.max(0, Math.min(1, v));
@@ -1086,8 +1794,25 @@ export function unblockAudio() {
  */
 export function hostResumeAudio() {
   if (live?.role !== 'host') return;
+  // M13 WP-G: a session song: the room plays on by its own timeline; only this device's sound waits for the tap
+  // (a toggle would pause everyone).
+  if (wakeSessionSound()) return;
   if (!playerStore.get().playing) void player.toggle();
   else tapAudio(live);
+}
+
+/** M13 WP-G: start this device's session song inside a tap (false = no session song here). */
+export function wakeSessionSound(): boolean {
+  const p = getSessionPlayer();
+  if (!getSessionGovernor() || !p?.inSession() || !p.current()) return false;
+  void p.syncPlay();
+  if (live?.role === 'host') {
+    getSessionGovernor()?.request('play'); // (nothing when it plays already)
+    tapAudio(live);
+  }
+  if (state.stream.blocked) unblockAudio();
+  if (sessionNotes.get().sound) sessionNotes.set({ sound: false });
+  return true;
 }
 
 /** Guest: stop my own music and listen to the session again. */
@@ -1127,8 +1852,11 @@ export function bootTogether(): void {
   booted = true;
   const saved = readSaved();
   if (saved) resuming = resumeSaved(saved);
+  // M13 session library: its service worker is registered when a session starts or is joined (makeRoom), so a browser
+  // that never listens together never touches the service-worker API; switched off, the next load removes the worker.
+  if (!sessionLibraryOn() && hadSessionSw()) void import('./bytes/swBridge').then((m) => m.unregisterSessionSw());
   // Tests and the e2e script read the session through this (state only; no controls).
-  (window as unknown as Record<string, unknown>).__jukeboxTogether = { state: () => together.get(), level: receivedLevel, position: sharedPosition, roomStatus: () => live?.room.getSnapshot().status.kind ?? null, debugLog: debugLogText };
+  (window as unknown as Record<string, unknown>).__jukeboxTogether = { state: () => together.get(), level: receivedLevel, position: sharedPosition, roomStatus: () => live?.room.getSnapshot().status.kind ?? null, debugLog: debugLogText, remote: () => remote.get(), hostRules: () => hostRules.get(), sizes: () => Object.fromEntries(sizes) };
 }
 
 function pickUpInvite() {
@@ -1145,14 +1873,18 @@ function pickUpInvite() {
 }
 
 let resuming: Promise<void> = Promise.resolve();
-async function resumeSaved(saved: Saved) {
+async function resumeSaved(saved: Saved, claim?: TabClaim) {
   set({ busy: true });
   try {
     const lib = await loadTogetherLib();
+    const tab = claim ?? (await claimSession(saved.code));
+    if (tab === false) return void (playlistsView.get().open?.kind === 'session' && playlistsView.close()); // a second tab (a duplicated one): the note offers "Use this tab"; what it saved stays
     if (state.name !== saved.name) set({ name: saved.name });
-    const l = makeRoom(lib, saved.name, saved.role);
+    const l = makeRoom(lib, saved.name, saved.role, saved.code);
     live = l;
+    l.tab = tab;
     l.hostId = saved.hostId;
+    l.keepPage = !claim && saved.hostId !== null;
     set({ role: saved.role, ready: true, relays: relayHosts(l.room.relaysInUse), short: saved.short, code: saved.code, resumed: saved.role === 'host' });
     if (saved.role === 'host') attachHost(l);
     else attachGuest(l);

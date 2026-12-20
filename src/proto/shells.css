@@ -293,7 +293,7 @@
 .ax-card { margin: 20px 28px 0 !important; padding: 16px 190px 14px 26px !important; flex-shrink: 0; view-transition-name: sa-card; }
 .ax-card:has(.ax-back) { padding-left: 58px !important; }
 .ax-back { position: absolute !important; left: 10px; top: 50%; translate: 0 -50%; color: #0b0a08 !important; }
-.ax-title { font-size: clamp(32px, 4.4vw, 52px) !important; overflow: hidden; text-overflow: ellipsis; max-width: 130%; }
+.ax-title { font-size: clamp(32px, 4.4vw, 52px) !important; overflow: hidden; text-overflow: ellipsis; max-width: 130%; padding-bottom: .16em !important; margin-bottom: -.16em !important; /* room for the tails of g, p, y */ }
 .ax-search { margin: 10px 0 0 !important; width: min(440px, 100%) !important; }
 .ax-rank { right: 40px !important; }
 /* M14 (2026-12-19): a 4-5 digit numeral steps down on narrow PC cards (never above the usual 8vw; 54 px up to 954 px) so it

@@ -30,12 +30,15 @@ describe('analysis queue', () => {
       save: async (a) => void saved.push(a.trackKey),
       idle: async () => {},
     });
+    const none: string[] = [];
+    q.onGiveUp((k) => void none.push(k));
     q.enqueue(['a', 'cached', 'locked', 'broken', 'b']);
     q.enqueue(['a', 'c']); // 'a' is already waiting or running: not added twice
     await q.drained();
     expect(maxRunning).toBe(1);
     expect(log).toEqual(['a', 'locked', 'broken', 'b', 'c']);
     expect(saved).toEqual(['a', 'b', 'c']);
+    expect(none).toEqual(['locked', 'broken']); // told: no result is coming for these
     expect(q.state()).toMatchObject({ done: 3, skipped: 1, failed: 1, pending: 0, running: false });
   });
 

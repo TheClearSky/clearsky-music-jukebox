@@ -1,3 +1,4 @@
+import { saveLocal } from '@/lib/keepStorage';
 import { useSyncExternalStore } from 'react';
 import { z } from 'zod';
 
@@ -94,7 +95,7 @@ export const sound = {
   /** A manual change marks the preset as "custom" unless `preset` is given. */
   set(patch: Partial<Sound>) {
     state = SoundSchema.parse({ ...state, preset: 'custom', ...patch });
-    localStorage.setItem(KEY, JSON.stringify(state));
+    saveLocal(KEY, JSON.stringify(state));
     for (const l of listeners) l();
   },
   preset(id: string) {

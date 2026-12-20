@@ -1,6 +1,7 @@
 import { pickCover, sha256Hex } from './covers';
 import { METADATA_VERSION, isAudioFile, type Cover, type Track } from './model';
 import { MAX_TAG_READ_BYTES, readTags, type ReadResult } from './readTags';
+import { normKey } from './identity';
 import { tagsToTrack } from './tagsToTrack';
 
 /** The slice of the File System Access API the scanner needs; an in-memory fake implements it in tests. */
@@ -15,28 +16,35 @@ export type ScanProgress = { phase: 'listing' | 'reading' | 'saving' | 'done'; f
 
 export type ScanSink = {
   /** Existing tracks for this folder, by fileKey (for the incremental decision). */
-  existing: ReadonlyMap<string, Pick<Track, 'lastModified' | 'sizeBytes' | 'metadataVersion' | 'scannedAt' | 'trackKey'>>;
+  existing: ReadonlyMap<string, Pick<Track, 'lastModified' | 'sizeBytes' | 'metadataVersion' | 'scannedAt' | 'trackKey'> & Partial<Pick<Track, 'title' | 'artist' | 'durationMs'>>>;
   saveBatch(tracks: Track[], covers: Cover[]): Promise<void>;
   removeMissing(keep: ReadonlySet<string>): Promise<number>;
   progress(p: ScanProgress): void;
+  /** Keys songs had before their folder was removed (fresh key -> the one their likes hang on). */
+  keptKeys?: ReadonlyMap<string, string>;
   /** Return true to stop early (user cancelled). */
   cancelled?(): boolean;
 };
+
+const same = (a: string, b: string) => normKey(a) === normKey(b);
+const replaced = (prev: Partial<Pick<Track, 'title' | 'artist' | 'durationMs'>>, now: { title: string; artist: string }, ms: number) =>
+  ms > 0 && !!prev.durationMs && Math.abs(prev.durationMs - ms) >= 3000 && (!same(prev.title ?? '', now.title) || !same(prev.artist ?? '', now.artist));
 
 type Found = { fileKey: string; handle: FileLike; siblings: string[]; dir: DirLike };
 
 /** Hidden/system entries never scanned. */
 const SKIP = /^(\.|\$recycle\.bin$|system volume information$|@eadir$|node_modules$)/i;
 
-async function list(root: DirLike, onFound: (n: number) => void): Promise<{ files: Found[]; unreadable: number }> {
+async function list(root: DirLike, onFound: (n: number) => void): Promise<{ files: Found[]; unreadable: string[] }> {
   const files: Found[] = [];
-  let unreadable = 0;
+  /** Paths that could not be listed ('' = the folder itself). */
+  const unreadable: string[] = [];
   const walk = async (dir: DirLike, prefix: string) => {
     const entries: [string, DirLike | FileLike][] = [];
     try {
       for await (const e of dir.entries()) entries.push(e);
     } catch {
-      unreadable++;
+      unreadable.push(prefix);
       return;
     }
     const names = entries.map(([n]) => n);
@@ -122,7 +130,8 @@ export async function scanFolder(root: DirLike, folderId: string, sink: ScanSink
           ...fields,
           // A re-read of a file we already know keeps its identity: likes, playlists and stats are keyed on trackKey,
           // and a better artist split (METADATA_VERSION 5: "Lussö x Kaye" -> Lussö + [Kaye]) must not orphan them.
-          trackKey: prev?.trackKey ?? fields.trackKey,
+          // (Another song saved over the same file name is not that song: another title or artist AND another length.)
+          trackKey: prev && !replaced(prev, fields, read?.tags.durationMs ?? 0) ? prev.trackKey : (sink.keptKeys?.get(fields.trackKey) ?? fields.trackKey),
           fileKey: f.fileKey,
           folderId,
           durationMs: read?.tags.durationMs ?? 0,
@@ -156,8 +165,13 @@ export async function scanFolder(root: DirLike, folderId: string, sink: ScanSink
   // Safety: a listing that finds NO audio files while the library holds songs from this folder means the folder was
   // unreachable (permission lost, drive unplugged, a lost "this visit" folder), not that every song was deleted. Keep them.
   const emptyListing = files.length === 0 && sink.existing.size > 0;
-  if (!sink.cancelled?.() && !emptyListing) p.removed = await sink.removeMissing(new Set(files.map((f) => f.fileKey)));
+  if (!sink.cancelled?.() && !emptyListing) {
+    // What could not be listed is not gone: its songs stay.
+    const keep = new Set(files.map((f) => f.fileKey));
+    if (unreadable.length) for (const key of sink.existing.keys()) if (unreadable.some((dir) => key.startsWith(dir))) keep.add(key);
+    p.removed = await sink.removeMissing(keep);
+  }
   p.phase = 'done';
   sink.progress({ ...p });
-  return { ...p, unreadable };
+  return { ...p, unreadable: unreadable.length };
 }

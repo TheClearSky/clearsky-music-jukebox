@@ -53,7 +53,9 @@ export const ToolArgs = {
   similarTo: z.object({ song: text().optional() }),
   openPlaylist: z.object({ playlist: text() }),
   makePlaylist: z.object({ name: text(60).optional(), ...TargetFields }).refine(hasTarget, { message: 'say which songs go in the playlist' }),
-  savePlaylist: z.object({ name: text(60).optional() }),
+  /** M11 WP1: `from` = save the queue instead of the last temporary playlist: 'queue' (the rest of it: the playing song
+   * and everything after it) or 'session' (everything played this listening session, then the rest of the queue). */
+  savePlaylist: z.object({ name: text(60).optional(), from: z.enum(['queue', 'session']).optional() }),
   playNow: target({}),
   queueNext: target({ at: z.enum(['next', 'end']).default('next') }),
   replaceQueue: target({}),
@@ -71,6 +73,8 @@ export const ToolArgs = {
     .refine((a) => a.preset !== undefined || a.on !== undefined, { message: 'say which preset, or on: true/false' }),
   /** Mute (muted: true) or unmute the playback volume; the volume setting is kept. */
   mute: z.object({ muted: bool().default(true) }),
+  /** M11 WP3: apply the user's saved filters (a filter preset) on the Songs screen; no `preset` = list them. */
+  applyFilters: z.object({ preset: text(80).optional() }),
 } as const;
 
 export type ToolName = keyof typeof ToolArgs;
@@ -83,7 +87,7 @@ export const TOOL_KIND: Record<ToolName, ToolKind> = {
   nowPlaying: 'read', searchLibrary: 'read', listPlaylists: 'read', similarTo: 'read', openPlaylist: 'read',
   makePlaylist: 'data', savePlaylist: 'data',
   playNow: 'playback', queueNext: 'playback', replaceQueue: 'playback', seek: 'playback', startRadio: 'playback', control: 'playback',
-  panel: 'ui', setEffect: 'sound', mute: 'sound',
+  panel: 'ui', setEffect: 'sound', mute: 'sound', applyFilters: 'ui',
 };
 /** Does this call change the song or the live queue (and so need approval while set to "ask")? */
 export function changesPlayback(c: { name: string; args?: unknown }): boolean {
@@ -137,7 +141,10 @@ export const MODEL_TOOLS = [
   fn('similarTo', 'Show songs that sound like a song. Changes nothing.', { song: s('The song; leave out for the playing song') }),
   fn('openPlaylist', 'Open a playlist on screen (does not play it).', { playlist: s('Playlist name') }, ['playlist']),
   fn('makePlaylist', 'Make a temporary playlist (not played, not saved yet).', { name: s('A short name'), ...TARGET_PROPS }),
-  fn('savePlaylist', 'Save the last temporary playlist as a real playlist.', { name: s('Name to save it under') }),
+  fn('savePlaylist', 'Save the last temporary playlist as a real playlist, or (from) save the queue as a playlist.', {
+    name: s('Name to save it under'),
+    from: { type: 'string', enum: ['queue', 'session'], description: '"queue" = the playing song and everything after it; "session" = everything played this listening session plus the rest of the queue. Leave out for the temporary playlist' },
+  }),
   fn('playNow', 'Play something now, replacing the current song.', TARGET_PROPS),
   fn('queueNext', 'Queue songs after the current song without stopping it. at "end" = add to the end of the queue.', {
     ...TARGET_PROPS,
@@ -167,4 +174,7 @@ export const MODEL_TOOLS = [
   fn('mute', 'Mute or unmute the music (the volume setting is kept). Applies at once (the user can undo).', {
     muted: { type: 'boolean', description: 'true = mute ("mute", "sound off"), false = unmute ("unmute", "sound on")' },
   }, ['muted']),
+  fn('applyFilters', 'Apply the user’s saved filters (a filter preset they named) on the Songs screen. Changes nothing in the music. Leave out preset to list them.', {
+    preset: s('The saved filters’ name, e.g. "gym" for “apply my gym filters”'),
+  }),
 ];

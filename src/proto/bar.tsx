@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react';
+import { lazy, Suspense, useMemo, type ReactNode } from 'react';
 import { player, useQueue, useTrack } from '@/player/player';
 import { isNeutral, useSound } from '@/player/sound';
 import { paletteVars, useNowPalette } from '@/theme/nowPalette';
@@ -6,7 +6,12 @@ import { Cover, I, NpCoverSrc, QueuePanel, Seek, Transport, Volume, useData, typ
 import { PlayingFromButton } from '@/collections/PlaylistsTab';
 import { usePlayingPlaylist } from '@/collections/tempPlayerLink';
 import { playlistsView } from '@/collections/playlistsView';
+import { QueueSaveHeader, QueueSaveSlip, QueueSaveStrip, type QueueSaveLook } from '@/collections/QueueSave';
+import { decks, DeckScope, useDeck, useDecks } from './deck';
+import '@/together/ui/session/mix.css';
 import './bar.css';
+
+const RemoteQueue = lazy(() => import('@/together/ui/session/RemoteQueue'));
 
 /**
  * R3b player bar (2026-12-10: "the bottom bar is a bit too plain ... i want the cover of the song playing to
@@ -30,23 +35,38 @@ export type BarAddon = { className?: string; top?: ReactNode; seek?: ReactNode; 
 
 /** `phone` (picker round m14r1): a board's own row for phone widths (shown under 768 px, the usual row hidden there;
  * phone/phone.css). Absent = the bar exactly as before. */
-export function PlayerBar({ look, onOpen, onQueue, queueOpen, onSound, soundOpen, addon, phone }: { look: BarLook; onOpen: () => void; onQueue: () => void; queueOpen: boolean; onSound: () => void; soundOpen: boolean; addon?: BarAddon; phone?: () => ReactNode }) {
+/** The bar shows the side chosen in the Queue card (or what is heard): proto/deck.tsx. */
+export function PlayerBar(p: Parameters<typeof Bar>[0]) {
+  return (
+    <DeckScope>
+      <Bar {...p} />
+    </DeckScope>
+  );
+}
+function Bar({ look, onOpen, onQueue, queueOpen, onSound, soundOpen, addon: addonIn, phone }: { look: BarLook; onOpen: () => void; onQueue: () => void; queueOpen: boolean; onSound: () => void; soundOpen: boolean; addon?: BarAddon; phone?: () => ReactNode }) {
   const fxOn = useSound();
   const shaped = fxOn.on && !isNeutral(fxOn);
-  const t = useTrack();
+  const own = useTrack();
+  const deck = useDeck();
   const pal = useNowPalette();
-  const vars = useMemo(() => paletteVars(pal), [pal]);
+  const vars = useMemo(() => {
+    const v = paletteVars(pal) as Record<string, string>;
+    return deck?.tint ? { ...v, ...(deck.tint.accent ? { '--cv-accent': deck.tint.accent, '--cv-accent2': deck.tint.accent } : {}), ...(deck.tint.deep ? { '--cv-deep': deck.tint.deep } : {}) } : v;
+  }, [pal, deck?.tint]);
+  const t = deck ?? own;
+  // (the extra pieces, sections and the like, belong to the own player's song)
+  const addon = deck ? (addonIn && { className: addonIn.className, aside: addonIn.aside }) : addonIn;
   if (!t) return null;
   const now = (
     <button type="button" onClick={onOpen} className="pb-now" aria-label="Open now playing">
       <NpCoverSrc>
         <span className="pb-cover">
-          <Cover coverId={t.coverId} size={48} label={t.title} />
+          <Cover coverId={t.coverId} src={deck?.cover} size={48} label={t.title} />
         </span>
       </NpCoverSrc>
       <span className="min-w-0">
         <span className="pb-title">{t.title}</span>
-        <span className="pb-artist">{t.artist}</span>
+        <span className="pb-artist">{deck?.kind === 'remote' ? `With ${deck.from} · ` : ''}{t.artist}</span>
         {addon?.under}
       </span>
     </button>
@@ -55,7 +75,7 @@ export function PlayerBar({ look, onOpen, onQueue, queueOpen, onSound, soundOpen
     <div className={`pb pb-${look} px-bar ${addon?.className ?? ''}`} role="region" aria-label="Player" style={vars}>
       {look === 'frost' && (
         <div className="pb-frostbg" aria-hidden>
-          <Cover coverId={t.coverId} size={64} label="" fill />
+          <Cover coverId={t.coverId} src={deck?.cover} size={64} label="" fill />
         </div>
       )}
       <Seek times={false} className="pb-seek" />
@@ -89,9 +109,12 @@ export function PlayerBar({ look, onOpen, onQueue, queueOpen, onSound, soundOpen
 export function QueueFan({ onClick, open }: { onClick: () => void; open: boolean }) {
   const { byId } = useData();
   const q = useQueue();
-  const next = useMemo(() => player.upcoming(3).map((id) => byId.get(id)).filter((x): x is Track => Boolean(x)), [q, byId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const d = useDecks();
+  const own = useMemo(() => player.upcoming(3).map((id) => byId.get(id)).filter((x): x is Track => Boolean(x)), [q, byId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // (listening together, Remote side: what everyone hears next, not this device's own list)
+  const next = d.connected && d.side === 'remote' && d.next ? d.next : own.map((t) => ({ id: t.fileKey, coverId: t.coverId, title: t.title }));
   return (
-    <button type="button" onClick={onClick} aria-expanded={open} className="pb-fan-btn" aria-label={`Queue${next.length ? `, next: ${next[0].title}` : ', empty'}`}>
+    <button type="button" onClick={onClick} aria-expanded={open} className={`pb-fan-btn ${next.length ? '' : 'is-none'}`} aria-label={`Queue${next.length ? `, next: ${next[0].title}` : ', empty'}`}>
       <span className="pb-fan">
         {next.length === 0 ? (
           <I.queue size={20} />
@@ -100,7 +123,7 @@ export function QueueFan({ onClick, open }: { onClick: () => void; open: boolean
             .slice()
             .reverse()
             .map((s, i, arr) => (
-              <span key={s.fileKey} className="pb-fan-card" style={{ ['--k' as string]: arr.length - 1 - i }}>
+              <span key={s.id} className="pb-fan-card" style={{ ['--k' as string]: arr.length - 1 - i }}>
                 <Cover coverId={s.coverId} size={30} label={s.title} />
               </span>
             ))
@@ -112,25 +135,51 @@ export function QueueFan({ onClick, open }: { onClick: () => void; open: boolean
 }
 
 /** The queue as a card that rises out of the fan (PC: above the bar's right end; phone: a sheet over the list).
- * `footer` (M5 m5r2): pinned under the list; absent = the card as before. */
-export function QueueCard({ onClose, onArtist, footer }: { onClose: () => void; onArtist: (name: string) => void; footer?: ReactNode }) {
+ * `footer` (M5 m5r2): pinned under the list; absent = the card as before. `saveLook` (M11 WP1 + M11a, round m11r2):
+ * where Save queue as playlist / Clear queue / Start new session sit; absent = the card as before. */
+export function QueueCard({ onClose, onArtist, footer, saveLook }: { onClose: () => void; onArtist: (name: string) => void; footer?: ReactNode; saveLook?: QueueSaveLook }) {
   // M5: while a temporary or saved playlist plays, "Playing from ‹name›" opens it (Playlists tab).
   const playing = usePlayingPlaylist();
   const canOpen = playlistsView.canOpen();
+  const d = useDecks();
+  const far = d.connected && d.side === 'remote';
   return (
     <>
       <div className="pb-scrim" onClick={onClose} aria-hidden />
       <section className="pb-qcard" role="dialog" aria-label="Queue">
         <header className="flex items-center justify-between px-4 pt-3">
           <h2 className="pb-qtitle">Queue</h2>
+          {saveLook === 'menu' && !far && <QueueSaveHeader onClose={onClose} />}
           <button type="button" aria-label="Close queue" onClick={onClose} className="px-ibtn">
             <I.close size={20} />
           </button>
         </header>
+        {d.connected && (
+          // 2026-12-20: "Queue panel should have a toggle at the top when im listening remote"; it also picks what the
+          // bottom bar shows (proto/deck.tsx).
+          <div className="px-4 pt-2">
+            <div className="mx-sw is-wide" role="group" aria-label="Which queue to show">
+              <button type="button" aria-pressed={!far} onClick={() => decks.setSide('local')}>
+                Local
+              </button>
+              <button type="button" aria-pressed={far} onClick={() => decks.setSide('remote')}>
+                Remote
+              </button>
+            </div>
+          </div>
+        )}
+        {far ? (
+          <Suspense fallback={<p className="px-4 py-3 text-sm text-lilac">Loading…</p>}>
+            <RemoteQueue onArtist={onArtist} />
+          </Suspense>
+        ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
+          {saveLook === 'slip' && <QueueSaveSlip onClose={onClose} />}
           <QueuePanel onArtist={onArtist} compact from={playing && canOpen ? <PlayingFromButton p={playing} onOpen={onClose} /> : undefined} />
         </div>
-        {footer}
+        )}
+        {saveLook === 'strip' && !far && <QueueSaveStrip onClose={onClose} />}
+        {!far && footer}
       </section>
     </>
   );

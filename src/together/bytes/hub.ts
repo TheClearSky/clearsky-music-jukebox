@@ -1,0 +1,138 @@
+import { SessionCache } from './cache';
+import type { ChannelLike } from './channel';
+import { ByteFetcher, type FetcherOptions } from './fetcher';
+import { decodeFrame } from './frame';
+import { encodeByteMessage, parseByteMessage, type ByteMessage } from './protocol';
+import { ByteServer, type ServerOptions } from './server';
+
+/**
+ * M13 WP-A: one device's byte transport. Every direct pair gets its own byte channel (`addPeer`); messages on it go to
+ * the server (requests for files this device owns) or the fetcher (answers and bytes for files it receives). Both
+ * roles run on every device: any member can own a song.
+ */
+type PeerIn = { key: string; member: string; chan: ChannelLike; off: () => void };
+
+export type HubOptions = ServerOptions & FetcherOptions & {
+  cache: SessionCache;
+  /** Preferred channel order for a member (the room's `routeTo`); the first open one is used. */
+  order?: (member: string) => string[];
+};
+
+export class ByteHub {
+  readonly server: ByteServer;
+  readonly fetcher: ByteFetcher;
+  readonly cache: SessionCache;
+  private readonly peers = new Map<string, PeerIn>();
+  /** Messages dropped by the schemas / frame checks (malformed or foreign). */
+  dropped = 0;
+
+  constructor(private readonly opts: HubOptions) {
+    this.cache = opts.cache;
+    this.server = new ByteServer(opts);
+    this.fetcher = new ByteFetcher(
+      opts.cache,
+      {
+        send: (member, m) => {
+          const p = this.channelOf(member);
+          return p && this.sendOn(p.key, m) ? p.key : null;
+        },
+        sendOn: (key, m) => this.sendOn(key, m),
+        isOpen: (member) => !!this.channelOf(member),
+      },
+      opts,
+    );
+  }
+
+  private sendOn(key: string, m: ByteMessage): boolean {
+    const p = this.peers.get(key);
+    const s = encodeByteMessage(m);
+    if (!p || !s || p.chan.readyState !== 'open') return false;
+    try {
+      p.chan.send(s);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The open channel to use for `member`. */
+  channelOf(member: string): PeerIn | null {
+    const open = [...this.peers.values()].filter((p) => p.member === member && p.chan.readyState === 'open');
+    if (!open.length) return null;
+    const order = this.opts.order?.(member) ?? [];
+    for (const k of order) {
+      const hit = open.find((p) => p.key === k);
+      if (hit) return hit;
+    }
+    return open[open.length - 1];
+  }
+
+  hasPeer(key: string) {
+    return this.peers.has(key);
+  }
+
+  /** M13 WP-E (tests / e2e): cap what this device SENDS to one member (bytes/s; null = no cap; undefined = shared). */
+  private readonly memberBps = new Map<string, number | null>();
+  setMemberLimit(member: string, bps: number | null | undefined) {
+    if (bps === undefined) this.memberBps.delete(member);
+    else this.memberBps.set(member, bps);
+    for (const p of this.peers.values()) if (p.member === member) this.server.setPeerLimit(p.key, bps);
+  }
+
+  /** A byte channel to `member` (key = the room's peer id). Safe to call again for the same key. */
+  addPeer(key: string, member: string, chan: ChannelLike) {
+    const old = this.peers.get(key);
+    if (old?.chan === chan) return;
+    if (old) this.removePeer(key);
+    chan.binaryType = 'arraybuffer';
+    const onMessage = (e: Event) => {
+      const data = (e as MessageEvent).data as unknown;
+      if (typeof data === 'string') {
+        const m = parseByteMessage(data);
+        if (!m) return void this.dropped++;
+        if (m.t === 'meta' || m.t === 'get' || m.t === 'cancel') this.server.handle(key, m);
+        else this.fetcher.onMessage(member, m, key);
+        return;
+      }
+      const f = data instanceof ArrayBuffer ? decodeFrame(data) : null;
+      if (!f) return void this.dropped++;
+      this.fetcher.onFrame(f, key);
+    };
+    const onOpen = () => {
+      if (this.memberBps.has(member)) this.server.setPeerLimit(key, this.memberBps.get(member));
+      this.server.attach(key, chan);
+      this.fetcher.onLinkUp(member);
+    };
+    const onClose = () => this.removePeer(key);
+    chan.addEventListener('message', onMessage);
+    chan.addEventListener('open', onOpen);
+    chan.addEventListener('close', onClose);
+    const off = () => {
+      chan.removeEventListener('message', onMessage);
+      chan.removeEventListener('open', onOpen);
+      chan.removeEventListener('close', onClose);
+    };
+    this.peers.set(key, { key, member, chan, off });
+    if (chan.readyState === 'open') onOpen();
+  }
+
+  removePeer(key: string) {
+    const p = this.peers.get(key);
+    if (!p) return;
+    p.off();
+    this.peers.delete(key);
+    this.server.detach(key);
+    this.fetcher.onLinkDown(key);
+  }
+
+  peerList() {
+    return [...this.peers.values()].map((p) => ({ key: p.key, member: p.member, state: p.chan.readyState, buffered: p.chan.bufferedAmount }));
+  }
+
+  /** Session over: stop everything and delete every received byte. */
+  async end() {
+    for (const k of [...this.peers.keys()]) this.removePeer(k);
+    this.fetcher.end();
+    await this.cache.wipe();
+  }
+}

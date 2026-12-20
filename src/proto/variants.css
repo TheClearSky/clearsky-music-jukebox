@@ -26,7 +26,9 @@
 @property --fill { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
 @keyframes va-fill { from { --fill: 0%; } to { --fill: var(--fill-to, 100%); } }
 .va-tabs { display: flex; gap: 26px; margin: 22px 28px 0; border-bottom: 1px solid #2a2340; }
-.va-tab { padding: 10px 0; font: 600 13px/1 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; color: #9c8fbf; position: relative; }
+/* M14 leftovers: the resting tab colour #9c8fbf measured 6.83:1 on the phone tab bar (#05041a); 10 % lighter, as the
+   artist chip counts were (#a69ac5), reads >= 7:1 */
+.va-tab { padding: 10px 0; font: 600 13px/1 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; color: #a69ac5; position: relative; }
 .va-tab[aria-current='true'] { color: #f4f1e8; }
 .va-tab[aria-current='true']::after { content: ''; position: absolute; left: -4px; right: -4px; bottom: -1px; height: 3px; background: #c8102e; transform: skewX(-18deg); }
 .va-deck { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 26px 22px; padding: 26px 28px 40px; }

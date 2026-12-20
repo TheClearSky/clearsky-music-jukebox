@@ -20,7 +20,7 @@
     "@fontsource/shippori-mincho-b1": "^5.3.1",
     "@huggingface/transformers": "^4.3.2",
     "@theclearsky/easy-folder-management-ui": "^0.0.4",
-    "@theclearsky/easy-peer-room": "^0.0.3",
+    "@theclearsky/easy-peer-room": "^0.0.4",
     "idb": "^8.0.4",
     "minisearch": "^7.2.0",
     "music-metadata": "^13.2.2",

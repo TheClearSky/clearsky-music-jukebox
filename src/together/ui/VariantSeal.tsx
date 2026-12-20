@@ -1,10 +1,18 @@
+import { useDecks } from '@/proto/deck';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { reducedMotion } from '@/prefs/prefs';
+import { usePlayerSel } from '@/player/player';
 import { I, useEscape } from '@/proto/kit';
 import { POPOVER_EVENT } from '@/proto/menuSkin';
 import { clockText } from '../model';
-import { hostResumeAudio, reconnectNow, sendControl, sharedPosition, unblockAudio, useTogether, type TogetherState } from '../session';
-import { Avatar, canReconnect, EndButton, GuestBody, HostBody, JoinForm, PrivacyInfo, RefusedToast, StartForm, TogetherIcon, useSharedLyric, useTick, usePrepared } from './parts';
+import { guestMay, hostResumeAudio, reconnectNow, sendControl, sharedPosition, unblockAudio, useThisTab, useTogether, type TogetherState } from '../session';
+import { HoverTip } from '@/proto/HoverTip';
+import { useSessionNotes } from '../sessionNotes';
+import { useHostRules } from '../hostRules';
+import { fullCards, POWER_INFO, powerInfo } from '../powers';
+import { guestNotices, useRemote } from '../remote';
+import { useSessionLib } from '../sessionLib';
+import { Avatar, canReconnect, EndButton, GuestBody, HostBody, GuestRows, JoinForm, LibraryStrip, manyGuests, OtherTabNote, PrivacyInfo, RefusedToast, StartForm, TogetherIcon, useSharedLyric, useTick, usePrepared } from './parts';
 
 /**
  * m10r1-c · "Seal on the title card" (my idea): the session lives IN the title card, where the eye already is.
@@ -36,6 +44,7 @@ export function TogetherSeal() {
   const o = useOpen();
   const v = s.view;
   const me = myName(s);
+  const many = manyGuests(s);
   let people: React.ReactNode;
   let word: string;
   if (s.role === 'none') {
@@ -53,10 +62,14 @@ export function TogetherSeal() {
     people = (
       <>
         <Avatar id={`me:${me}`} name={me} size={22} />
-        <Avatar id={v.peer?.id ?? 'peer'} name={v.peer?.name ?? '?'} size={22} className={v.kind === 'reconnecting' ? 'is-away' : ''} />
+        {many ? (
+          many.guests.slice(0, 3).map((g) => <Avatar key={g.id} id={g.id} name={g.name} size={22} className={g.link === 'away' ? 'is-away' : ''} />)
+        ) : (
+          <Avatar id={v.peer?.id ?? 'peer'} name={v.peer?.name ?? '?'} size={22} className={v.kind === 'reconnecting' ? 'is-away' : ''} />
+        )}
       </>
     );
-    word = v.kind === 'reconnecting' ? 'Reconnecting' : v.direct ? 'Together' : 'Together · no audio';
+    word = many ? `${many.guests.length} guests${many.trouble ? ` · ${many.trouble}` : ''}` : v.kind === 'reconnecting' ? 'Reconnecting' : v.direct ? 'Together' : 'Together · no audio';
   } else if (v.kind === 'host-left' || v.kind === 'ended') {
     people = <Avatar id={`me:${me}`} name={me} size={22} />;
     word = 'Session over';
@@ -88,22 +101,51 @@ function StripReconnect({ s }: { s: TogetherState }) {
 }
 
 /** The strip under the search while a session runs. */
+const STRIP_SONG = false;
 export function SharedStrip() {
+  const deck = useDecks().connected;
+  const playsSilently = usePlayerSel((p) => p.silent > 0 && p.playing);
   const s = useTogether();
   const n = s.now;
   useTick(!!n?.playing && s.role === 'guest', 500);
   const lyric = useSharedLyric(s);
-  if (s.role === 'none') return null;
+  useRemote(); // re-render when the guest's powers change (guestMay reads the remote store)
+  // M12 WP5 (D3): a guest's power request waits for the host: the strip says so (the popover has the card).
+  const ask = fullCards(useHostRules().book)[0] ?? null;
+  // M13 WP-G (session library only: these notes are empty without it).
+  const note = useSessionNotes();
+  if (s.role === 'none')
+    return note.otherTab ? (
+      <div className="tg-strip-ink is-tap" role="status">
+        <span className="tg-strip-k">This session is open in another tab</span>
+        <button type="button" className="tg-strip-btn is-main" disabled={note.otherTab.busy} onClick={() => void useThisTab()}>
+          {note.otherTab.busy ? 'Moving it here…' : 'Use this tab'}
+        </button>
+      </div>
+    ) : null;
   const v = s.view;
+  if ((note.sound || note.keep) && v.kind !== 'host-left' && v.kind !== 'ended' && !v.requests.length)
+    return (
+      <LibraryStrip />
+    );
   if (s.role === 'host') {
     // After a reload the music waits for one tap: the strip carries that tap (the popover has the same button).
-    const tap = !s.sending && s.resumed && !!n?.track && !v.requests.length;
+    const silent = s.sending && playsSilently && !v.requests.length; // (the guests hear it already, this device not yet)
+    const tap = silent || (!s.sending && s.resumed && !!n?.track && !v.requests.length);
+    const many = manyGuests(s);
     return (
       <div className={`tg-strip-ink${tap ? ' is-tap' : ''}`} role="status">
+        {many && !tap ? (
+          <HoverTip className="tg-strip-k is-more" label={`${many.guests.length} guests${many.trouble ? `, ${many.trouble}` : ', all connected directly'}. See each guest`} trigger={`${many.guests.length} guests · ${many.trouble || 'all direct'}`}>
+            <GuestRows m={many} />
+          </HoverTip>
+        ) : (
         <span className="tg-strip-k">
-          {tap
+          {silent
+            ? `Page reloaded · ${many ? 'your guests hear' : `${v.kind === 'live' ? v.peer?.name : 'your guest'} hears`} the song, you don’t yet`
+            : tap
             ? v.kind === 'live' || v.kind === 'reconnecting'
-              ? `Page reloaded · ${v.peer?.name} waits for your music`
+              ? `Page reloaded · ${many ? `${many.guests.length} guests wait` : `${v.peer?.name} waits`} for your music`
               : 'Page reloaded · your music is not being sent'
             : v.kind === 'live'
               ? `${v.peer?.name} is listening · ${v.direct ? 'direct' : 'no audio path'}`
@@ -111,15 +153,16 @@ export function SharedStrip() {
                 ? `${v.peer?.name} dropped · reconnecting`
                 : 'Session open · waiting for a guest'}
         </span>
+        )}
         {tap ? (
           <button type="button" className="tg-strip-btn is-main" onClick={hostResumeAudio}>
-            Tap to resume
+            {silent ? 'Tap to hear it' : 'Tap to resume'}
           </button>
         ) : !v.requests.length && (canReconnect(s) || s.reconnect.busy) ? (
           <StripReconnect s={s} />
         ) : (
           <button type="button" className="tg-strip-btn" onClick={() => store.set(true)}>
-            {v.requests.length ? `Let ${v.requests[0].name} in?` : 'Session'}
+            {v.requests.length ? `Let ${v.requests[0].name} in?` : ask ? `${ask.name} asks: ${powerInfo(ask.power).name}` : 'Session'}
           </button>
         )}
       </div>
@@ -131,6 +174,17 @@ export function SharedStrip() {
       Tap to listen
     </button>
   ) : null;
+  // 2026-12-20: the player bar now shows the session's song with its controls, so the strip is one line like the host's
+  // (STRIP_SONG: true = the song in the strip as well, as before). Anything that needs a word keeps the long strip.
+  if (!STRIP_SONG && deck && v.kind === 'live' && n?.track && v.direct && n.sending !== false && !s.stream.blocked && !s.reconnect.busy)
+    return (
+      <div className="tg-strip-ink" role="status">
+        <span className="tg-strip-k">With {n.host} · {s.stream.live ? 'live' : 'audio arriving…'}</span>
+        <button type="button" className="tg-strip-btn" onClick={() => store.set(true)}>
+          Session
+        </button>
+      </div>
+    );
   if (v.kind !== 'live' || !n?.track)
     return (
       <div className="tg-strip-ink" role="status">
@@ -144,7 +198,10 @@ export function SharedStrip() {
     );
   const pos = sharedPosition();
   const dur = n.track.durationSec || 1;
-  const can = n.allowControl;
+  // M12 WP5 (D3): a missing power is DIMMED; a tap offers to ask the host for it (the toast's "Ask").
+  const canPlay = guestMay('play');
+  const canSkip = guestMay('next');
+  const offer = (p: 'P1' | 'P2') => guestNotices.push(`${n.host} hasn’t allowed ${POWER_INFO[p].name.toLowerCase()}`, { power: p, what: POWER_INFO[p].name.toLowerCase() });
   // M12: phones hide the strip's status words, so a lost audio path gets the second row (beside the Reconnect button).
   const alert = !v.direct ? (s.reconnect.busy ? 'Reconnecting the audio…' : 'No audio path right now') : n.sending === false ? (n.reloaded ? `${n.host} reloaded · waiting` : `Waiting for ${n.host}’s Play`) : null;
   return (
@@ -167,10 +224,10 @@ export function SharedStrip() {
         </span>
       </span>
       <span className="tg-strip-time">{clockText(pos)}</span>
-      <button type="button" className="tg-strip-c" disabled={!can} aria-label={n.playing ? `Pause (asks ${n.host})` : `Play (asks ${n.host})`} onClick={() => sendControl(n.playing ? 'pause' : 'play')}>
+      <button type="button" className={`tg-strip-c${canPlay ? '' : ' is-dim'}`} aria-label={canPlay ? (n.playing ? `Pause (asks ${n.host})` : `Play (asks ${n.host})`) : `${n.playing ? 'Pause' : 'Play'}: ${n.host} hasn’t allowed it. Ask for it`} onClick={() => (canPlay ? sendControl(n.playing ? 'pause' : 'play') : offer('P1'))}>
         {n.playing ? <I.pause size={16} /> : <I.play size={16} />}
       </button>
-      <button type="button" className="tg-strip-c" disabled={!can} aria-label={`Next (asks ${n.host})`} onClick={() => sendControl('next')}>
+      <button type="button" className={`tg-strip-c${canSkip ? '' : ' is-dim'}`} aria-label={canSkip ? `Next (asks ${n.host})` : `Next: ${n.host} hasn’t allowed it. Ask for it`} onClick={() => (canSkip ? sendControl('next') : offer('P2'))}>
         <I.next size={16} />
       </button>
       {tapToListen ?? (!v.direct || s.reconnect.busy ? <StripReconnect s={s} /> : (
@@ -217,6 +274,18 @@ export function TogetherSealPopover() {
     return () => window.removeEventListener(POPOVER_EVENT, other);
   }, []);
   // A knock opens it for the host (the person is waiting at the door).
+  // A guest's power request (a full card, not a minimised repeat) opens it too (M12 D3).
+  const book = useHostRules().book;
+  const askKey = s.role === 'host' ? (fullCards(book).at(-1)?.key ?? null) : null;
+  useEffect(() => {
+    if (askKey) store.set(true);
+  }, [askKey]);
+  // M13 WP-H: so does a member asking about this device's library (a Whole search, or one song of it).
+  const lib = useSessionLib();
+  const libAsk = lib ? [...lib.wholeRequests().map((x) => x.from), ...lib.addAsks().map((x) => `${x.from}:${x.key}`)].at(-1) ?? null : null;
+  useEffect(() => {
+    if (libAsk) store.set(true);
+  }, [libAsk]);
   const knocks = s.view.requests.length;
   useEffect(() => {
     if (knocks) store.set(true);
@@ -257,6 +326,7 @@ function PopoverCard({ s, tab, setTab, leaving }: { s: TogetherState; tab: 'star
         <div className="tg-pop-b">
           {s.role === 'none' ? (
             <>
+              <OtherTabNote />
               <div className="tg-seg-row">
                 <div className="tg-seg" role="tablist" aria-label="Start or join">
                   <button type="button" role="tab" aria-selected={tab === 'start'} onClick={() => setTab('start')}>
@@ -277,7 +347,7 @@ function PopoverCard({ s, tab, setTab, leaving }: { s: TogetherState; tab: 'star
             </>
           ) : (
             <>
-              <GuestBody s={s} upNext={3} />
+              <GuestBody s={s} />
               <EndButton s={s} className="tg-wide" />
             </>
           )}

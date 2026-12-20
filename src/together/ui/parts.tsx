@@ -1,13 +1,22 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { playerStore } from '@/player/player';
 import { usePrefs } from '@/prefs/prefs';
+import { HoverTip } from '@/proto/HoverTip';
 import { I, toast } from '@/proto/kit';
-import { avatarInk, clockText, initialOf, lyricAt, type TogetherView } from '../model';
+import { avatarInk, clockText, guestsSummary, initialOf, lyricAt, type GuestsSummary, type GuestLink, type TogetherView } from '../model';
 import {
-  approveGuest, backToSession, bootTogether, clearError, debugLogText, endSession, hostResumeAudio, reconnectNow, joinSession, parseInvite, prepareTogether, rejectGuest, sendControl, setGuestControl, setSessionVolume, setTogetherName, sharedPosition, startSession,
-  unblockAudio, useTogether, type TogetherState,
+  approveGuest, backToSession, bootTogether, clearError, debugLogText, endSession, guestMay, hostResumeAudio, reconnectNow, joinSession, parseInvite, prepareTogether, rejectGuest, sendControl, setGuestControl, setSessionVolume, setTogetherName, sharedPosition, startSession,
+  removeGuest, unblockAudio, useThisTab, useTogether, wakeSessionSound, type TogetherState,
 } from '../session';
+import { keepSharing, useSessionNotes } from '../sessionNotes';
+import { sessionLibraryOn } from '../bytes/flag';
 import '../together.css';
+import { PowerRequests, PowersPanel, RemoteOpenButton } from './PowersPanel';
+import { guestNotices, useRemote } from '../remote';
+import { ByTag } from './GuestTag';
+import { byParts, type ByPart } from '../library/sessionRows';
+import { sessionLib, useSessionLibOpen } from '../sessionLib';
+import { POWER_INFO } from '../powers';
 
 /**
  * M10 Listen together: the pieces every m10r1 look is built from (the session underneath is one engine, session.ts).
@@ -76,97 +85,24 @@ export function PrivacyText() {
   );
 }
 
-/**
- * The ⓘ (feedback on m10r1-c: "add the public network connection as a tooltip with an i"). Opens on hover (mouse), on
- * keyboard focus, and on click / tap (pinned until clicked again, a tap outside, or Esc). Esc closes the tip first and
- * leaves the popover open (the popover's own Esc skips a key already handled). The tip is drawn at the shell's root
- * (a portal), so the popover's scrolling body never clips it; it drops below the ⓘ, or rises above it near the bottom.
- */
+/** The ⓘ (feedback on m10r1-c: "add the public network connection as a tooltip with an i"), on the app's hover popover. */
 export function InfoTip({ label = 'How Listen together connects', children }: { label?: string; children: ReactNode }) {
-  const [open, setOpen] = useState<null | 'hover' | 'focus' | 'pinned'>(null);
-  const [at, setAt] = useState<{ root: HTMLElement; top: number; right: number; up: boolean } | null>(null);
-  const id = useId();
-  const btn = useRef<HTMLButtonElement>(null);
-  const tip = useRef<HTMLSpanElement>(null);
-  const leaveT = useRef<number | undefined>(undefined);
-  const inside = (n: Node | null) => !!n && (!!btn.current?.contains(n) || !!tip.current?.contains(n));
-  useEffect(() => {
-    if (!open) return;
-    const down = (e: PointerEvent) => !inside(e.target as Node) && setOpen(null);
-    const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
-      e.preventDefault();
-      setOpen(null);
-      if (inside(document.activeElement)) btn.current?.focus();
-    };
-    document.addEventListener('pointerdown', down, true);
-    window.addEventListener('keydown', key, true); // capture: before the popover's own Esc
-    return () => (document.removeEventListener('pointerdown', down, true), window.removeEventListener('keydown', key, true));
-  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Place it in the shell's own pixels (the picker shows boards scaled), below the ⓘ or above when there is no room.
-  useLayoutEffect(() => {
-    if (!open) return void setAt(null);
-    const place = () => {
-      const b = btn.current;
-      const root = b?.closest<HTMLElement>('.px-root');
-      if (!b || !root) return;
-      const r = root.getBoundingClientRect();
-      const k = root.offsetWidth ? r.width / root.offsetWidth : 1;
-      const br = b.getBoundingClientRect();
-      const h = tip.current?.offsetHeight ?? 0;
-      const below = (br.bottom - r.top) / k + 8;
-      const up = h > 0 && below + h > root.offsetHeight - 8 && (br.top - r.top) / k - 8 - h >= 8;
-      setAt({ root, top: up ? (br.top - r.top) / k - 8 - h : below, right: (r.right - br.right) / k - 4, up });
-    };
-    place();
-    const raf = requestAnimationFrame(place); // again once the tip has its height
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
-    return () => (cancelAnimationFrame(raf), window.removeEventListener('resize', place), window.removeEventListener('scroll', place, true));
-  }, [open]);
-  useEffect(() => () => window.clearTimeout(leaveT.current), []);
-  const hover = (on: boolean) => {
-    window.clearTimeout(leaveT.current);
-    if (on) setOpen((o) => o ?? 'hover');
-    else leaveT.current = window.setTimeout(() => setOpen((o) => (o === 'hover' ? null : o)), 160);
-  };
-  const mouse = (on: boolean) => (e: React.PointerEvent) => e.pointerType === 'mouse' && hover(on);
   return (
     <span className="tg-info">
-      <button
-        ref={btn}
-        type="button"
+      <HoverTip
+        label={label}
+        align="end"
         className="tg-info-btn"
-        aria-label={label}
-        aria-expanded={!!open}
-        aria-describedby={open ? id : undefined}
-        onPointerEnter={mouse(true)}
-        onPointerLeave={mouse(false)}
-        onClick={() => setOpen((o) => (o === 'pinned' ? null : 'pinned'))}
-        onFocus={(e) => e.currentTarget.matches(':focus-visible') && setOpen((o) => o ?? 'focus')}
-        onBlur={() => setOpen((o) => (o === 'focus' ? null : o))}
+        trigger={
+          <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden fill="none">
+            <circle cx="10" cy="10" r="8.25" stroke="currentColor" strokeWidth="1.5" />
+            <circle cx="10" cy="6.2" r="1.15" fill="currentColor" />
+            <path d="M10 9v5.6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+          </svg>
+        }
       >
-        <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden fill="none">
-          <circle cx="10" cy="10" r="8.25" stroke="currentColor" strokeWidth="1.5" />
-          <circle cx="10" cy="6.2" r="1.15" fill="currentColor" />
-          <path d="M10 9v5.6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-        </svg>
-      </button>
-      {open &&
-        createPortal(
-          <span
-            ref={tip}
-            id={id}
-            role="tooltip"
-            className={`tg-tip${at?.up ? ' is-up' : ''}`}
-            style={at ? { top: at.top, right: at.right } : { visibility: 'hidden' }}
-            onPointerEnter={mouse(true)}
-            onPointerLeave={mouse(false)}
-          >
-            {children}
-          </span>,
-          at?.root ?? btn.current?.closest('.px-root') ?? document.body,
-        )}
+        {children}
+      </HoverTip>
     </span>
   );
 }
@@ -344,9 +280,47 @@ export function Knocks({ view }: { view: TogetherView }) {
 }
 
 export type StateCopy = { glyph: 'wait' | 'live' | 'half' | 'drop' | 'end'; title: string; line: string };
+/** The host's line with two or more guests; null with one or none. */
+export const manyGuests = (s: TogetherState): GuestsSummary | null => (s.role === 'host' && (s.view.kind === 'live' || s.view.kind === 'reconnecting') ? guestsSummary(s.guests) : null);
+function manyCopy(s: TogetherState, m: GuestsSummary): StateCopy {
+  const n = m.guests.length;
+  if (m.trouble) return { glyph: m.glyph, title: m.direct ? `${m.direct} of ${n} guests connected` : `${n} guests, none connected`, line: `${cap(m.trouble)}. It keeps trying by itself.` };
+  if (s.sending) return { glyph: 'live', title: `${n} guests are listening`, line: 'All connected directly. They hear your music with your sound settings.' };
+  return s.resumed
+    ? { glyph: 'wait', title: `${n} guests are waiting for your music`, line: 'The page reloaded, and the browser needs one tap before it can send sound again.' }
+    : { glyph: 'live', title: `${n} guests are listening`, line: 'All connected directly. Press Play to send your music.' };
+}
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+const LINK_COPY: Record<GuestLink, { glyph: StateCopy['glyph']; text: string }> = {
+  direct: { glyph: 'live', text: 'Connected directly' },
+  trying: { glyph: 'half', text: 'Looking for a path for the audio' },
+  none: { glyph: 'half', text: 'Audio can’t reach them. Controls still work' },
+  away: { glyph: 'drop', text: 'Offline. Comes back by itself' },
+  off: { glyph: 'drop', text: 'Not here' },
+};
+/** One row per guest: the hover popover of the host's status (2026-12-20). */
+export function GuestRows({ m }: { m: GuestsSummary }) {
+  return (
+    <span className="tg-guests" role="list">
+      {m.guests.map((g) => (
+        <span key={g.id} className="tg-guest" role="listitem">
+          <Avatar id={g.id} name={g.name} size={28} className={g.link === 'away' ? 'is-away' : ''} />
+          <span className="tg-guest-t">
+            <b>{g.name}</b>
+            <small>{LINK_COPY[g.link].text}</small>
+          </span>
+          <StateGlyph glyph={LINK_COPY[g.link].glyph} />
+        </span>
+      ))}
+    </span>
+  );
+}
+
 /** What each state says, in words (never a colour alone). */
 export function stateCopy(s: TogetherState): StateCopy {
   const v = s.view;
+  const many = manyGuests(s);
+  if (many) return manyCopy(s, many);
   const name = v.peer?.name ?? '';
   const host = s.role === 'host';
   switch (v.kind) {
@@ -416,12 +390,19 @@ export function StateGlyph({ glyph }: { glyph: StateCopy['glyph'] }) {
 
 export function StateLine({ s, className = '' }: { s: TogetherState; className?: string }) {
   const c = stateCopy(s);
+  const many = manyGuests(s);
   return (
     <div className={`tg-state is-${c.glyph} ${className}`}>
       <StateGlyph glyph={c.glyph} />
       <div className="tg-state-main">
         <div role="status" aria-live="polite">
-          <p className="tg-state-t">{c.title}</p>
+          {many ? (
+            <HoverTip className="tg-state-more" label={`${c.title}. See each guest`} trigger={<span className="tg-state-t">{c.title}</span>}>
+              <GuestRows m={many} />
+            </HoverTip>
+          ) : (
+            <p className="tg-state-t">{c.title}</p>
+          )}
           {c.line && <p className="tg-state-l">{c.line}</p>}
         </div>
         <ConnectionActions s={s} />
@@ -461,9 +442,7 @@ export function ConnectionActions({ s }: { s: TogetherState }) {
         <div className="tg-row">
           <CopyLogButton />
         </div>
-      ) : (
-        <CopyLogButton small />
-      )}
+      ) : null /* (all well: the log sits under Session settings) */}
       {inS !== null && !s.reconnect.result && (
         <p className="tg-note">{inS <= 0 ? 'It is trying again now…' : inS < 90 ? `It tries again by itself in ${inS} s.` : `It tries again by itself in about ${Math.round(inS / 60)} min.`}</p>
       )}
@@ -550,28 +529,48 @@ export function DelayNote({ s }: { s: TogetherState }) {
   );
 }
 
+/** Where the song everyone hears comes from: the remote mix (and by whom), or the host's own playlist. */
+function whose(n: NonNullable<TogetherState['now']>, guest: boolean): { words: string; parts?: ByPart[] } {
+  const lib = sessionLib.get();
+  const song = playerStore.get().session;
+  const inMix = !!lib && !!song;
+  // (a host whose page waits for a tap says "not playing"; a song of the mix plays here all the same)
+  const paused = n.playing || (inMix && playerStore.get().playing) ? '' : 'Paused · ';
+  if (lib && song && song.trackKey.slice(0, 200) === n.track?.id) return { words: `${paused}Remote mix`, parts: byParts(song.owner, song.by ?? song.owner, { me: lib.me(), nameOf: lib.nameOf, host: lib.people().find((p) => p.host)?.id }) };
+  return { words: guest ? `${paused}${n.playing ? `${n.host} is playing` : `${n.host}’s playlist`}` : `${paused}${n.playing ? 'You are playing' : 'Your playlist'}` };
+}
+
 /**
  * The shared song (guest; the host sees the same card for what it sends): cover, title, artist, progress with the
  * sections, controls that ask the host, up next. `size`: 'card' (popover / sheet) or 'stage' (the Together page).
  */
-export function SharedSong({ s, size = 'card', upNext = 3 }: { s: TogetherState; size?: 'card' | 'stage' | 'line'; upNext?: number }) {
+export function SharedSong({ s, size = 'card', upNext = 3, keys = true }: { /** false: cover, words and progress only (the player bar has the controls). */ keys?: boolean; s: TogetherState; size?: 'card' | 'stage' | 'line'; upNext?: number }) {
   const n = s.now;
   useTick(!!n?.playing);
-  if (!n || !n.track) return <p className="tg-note tg-song-none">{s.role === 'host' ? 'Nothing is playing yet. Play a song: your guest hears it.' : `${n?.host ?? 'The host'} has nothing playing right now.`}</p>;
+  useRemote(); // M12: the guest's powers (guestMay) live in the remote store
+  if (!n || !n.track || n.quiet) return <p className="tg-note tg-song-none">{s.role === 'host' ? 'Nothing is playing for everyone yet. Play a song, or pick one from the remote mix.' : `${n?.host ?? 'The host'} has nothing playing right now.`}</p>;
   const t = n.track;
   const pos = sharedPosition();
   const dur = t.durationSec;
-  const canAsk = s.role === 'guest' ? n.allowControl && s.view.kind === 'live' : true;
-  const ask = (a: Parameters<typeof sendControl>[0], sec?: number) => (s.role === 'guest' ? sendControl(a, sec) : false);
+  // M12 WP5 (D3): a power the guest lacks is DIMMED, not disabled: a tap offers to ask the host for it.
+  const live = s.role !== 'guest' || s.view.kind === 'live';
+  const canAsk = s.role === 'guest' ? guestMay('play') && live : true;
+  const canSkip = s.role === 'guest' ? guestMay('next') && live : true;
+  const offer = (a: Parameters<typeof sendControl>[0]) => {
+    const p = a === 'next' || a === 'prev' ? 'P2' : 'P1';
+    guestNotices.push(`${n.host} hasn’t allowed ${POWER_INFO[p].name.toLowerCase()}`, { power: p, what: POWER_INFO[p].name.toLowerCase() });
+  };
+  const ask = (a: Parameters<typeof sendControl>[0], sec?: number) => (s.role !== 'guest' || !live ? false : guestMay(a) ? sendControl(a, sec) : (offer(a), false));
   const section = n.sections.find((x) => pos >= x.start && pos < x.end) ?? null;
   const guest = s.role === 'guest';
+  const from = whose(n, guest);
   return (
     <div className={`tg-song is-${size}`} style={{ ['--tg-tint' as string]: t.tint?.deep ?? '#1a1450' }}>
       <div className="tg-cover">
         {s.cover ? <img src={s.cover} alt="" width={112} height={112} /> : <span className="tg-cover-blank" aria-hidden><I.songs size={size === 'stage' ? 44 : 26} /></span>}
       </div>
       <div className="tg-song-main">
-        <p className="tg-kicker">{guest ? `${n.host} is playing` : 'You are playing'}{section ? ` · ${section.name}` : ''}</p>
+        <p className="tg-kicker">{from.words}{from.parts && <> <ByTag parts={from.parts} /></>}{section ? ` · ${section.name}` : ''}</p>
         <p className="tg-title" title={t.title}>
           {t.title}
         </p>
@@ -586,15 +585,15 @@ export function SharedSong({ s, size = 'card', upNext = 3 }: { s: TogetherState;
           </span>
           <span className="tg-time">{clockText(dur)}</span>
         </div>
-        {guest && (
+        {guest && keys && (
           <div className="tg-controls">
-            <button type="button" className="tg-cbtn" aria-label={`Previous (asks ${n.host})`} disabled={!canAsk} onClick={() => ask('prev')}>
+            <button type="button" className={`tg-cbtn${canSkip ? '' : ' is-dim'}`} aria-label={canSkip ? `Previous (asks ${n.host})` : `Previous: ${n.host} hasn’t allowed it. Ask for it`} disabled={!live} onClick={() => ask('prev')}>
               <I.prev size={18} />
             </button>
-            <button type="button" className="tg-cbtn is-play" aria-label={n.playing ? `Pause (asks ${n.host})` : `Play (asks ${n.host})`} disabled={!canAsk} onClick={() => ask(n.playing ? 'pause' : 'play')}>
+            <button type="button" className={`tg-cbtn is-play${canAsk ? '' : ' is-dim'}`} aria-label={canAsk ? (n.playing ? `Pause (asks ${n.host})` : `Play (asks ${n.host})`) : `${n.playing ? 'Pause' : 'Play'}: ${n.host} hasn’t allowed it. Ask for it`} disabled={!live} onClick={() => ask(n.playing ? 'pause' : 'play')}>
               {n.playing ? <I.pause size={18} /> : <I.play size={18} />}
             </button>
-            <button type="button" className="tg-cbtn" aria-label={`Next (asks ${n.host})`} disabled={!canAsk} onClick={() => ask('next')}>
+            <button type="button" className={`tg-cbtn${canSkip ? '' : ' is-dim'}`} aria-label={canSkip ? `Next (asks ${n.host})` : `Next: ${n.host} hasn’t allowed it. Ask for it`} disabled={!live} onClick={() => ask('next')}>
               <I.next size={18} />
             </button>
             <label className="tg-vol">
@@ -603,7 +602,7 @@ export function SharedSong({ s, size = 'card', upNext = 3 }: { s: TogetherState;
             </label>
           </div>
         )}
-        {guest && !n.allowControl && <p className="tg-note">{n.host} turned off guest controls.</p>}
+        {guest && keys && !canAsk && !canSkip && <p className="tg-note">{n.host} keeps play and skip to themselves. The dimmed keys ask for them.</p>}
       </div>
       {upNext > 0 && n.upNext.length > 0 && (
         <div className="tg-next">
@@ -651,15 +650,17 @@ function SharedSeek({ pos, dur, enabled, label, onSeek }: { pos: number; dur: nu
 
 /** Guest-only notes that need an action: sound blocked by the browser, own music playing over the session. */
 export function GuestNotes({ s }: { s: TogetherState }) {
+  const own = useSessionNotes().sound; // M13 WP-G: the session library's own "Tap to listen" does both
   if (s.role !== 'guest') return null;
   const out: ReactNode[] = [];
-  if (s.stream.blocked)
+  if (s.stream.blocked && !own)
     out.push(
       <button key="b" type="button" className="tg-btn is-main tg-wide" onClick={unblockAudio}>
         Tap to listen (the browser waits for a tap)
       </button>,
     );
-  if (s.ownMusic)
+  // (M13: a session song plays on this device's own player: that is the session, not "your own music".)
+  if (s.ownMusic && !playerStore.get().sessionMode)
     out.push(
       <p key="o" className="tg-note">
         Your own music is playing, so the session is muted.{' '}
@@ -669,6 +670,89 @@ export function GuestNotes({ s }: { s: TogetherState }) {
       </p>,
     );
   return out.length ? <div className="tg-notes">{out}</div> : null;
+}
+
+/* ---------------- M13 WP-G: the session library's own notes (nothing with the flag off: the store stays empty) ---------------- */
+
+/** What waits for one tap on this device: its sound after a reload, then the folder permission its shared songs need. */
+export function LibraryNotes() {
+  const n = useSessionNotes();
+  if (!n.sound && !n.keep) return null;
+  return (
+    <div className="tg-notes">
+      {n.sound && (
+        <button type="button" className="tg-btn is-main tg-wide" onClick={wakeSessionSound}>
+          Tap to listen (the browser waits for a tap)
+        </button>
+      )}
+      {n.keep && (
+        <>
+          <button type="button" className={`tg-btn tg-wide ${n.sound ? '' : 'is-main'}`} disabled={n.keep.busy} onClick={keepSharing}>
+            {n.keep.busy ? 'Waiting for the browser…' : 'Tap to keep sharing'}
+          </button>
+          <p className="tg-note">
+            {n.keep.songs === 1 ? 'One song you shared waits' : `${n.keep.songs} songs you shared wait`}: after a reload the browser asks again before this page may read your folder.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** The same in one line: the strip under the search, and the remote playlist's card (which covers that strip). */
+export function LibraryStrip() {
+  const { sound, keep } = useSessionNotes();
+  if (!sound && !keep) return null;
+  return (
+    <div className="tg-strip-ink is-tap" role="status">
+      <span className="tg-strip-k">{sound ? 'Page reloaded · the session plays on' : `Page reloaded · ${keep!.songs === 1 ? 'a song' : `${keep!.songs} songs`} you shared can’t be read yet`}</span>
+      <button type="button" className="tg-strip-btn is-main" disabled={!sound && keep!.busy} onClick={sound ? wakeSessionSound : keepSharing}>
+        {sound ? 'Tap to listen' : keep!.busy ? 'Waiting…' : 'Tap to keep sharing'}
+      </button>
+    </div>
+  );
+}
+
+/** M12: the session runs in another tab of this browser. */
+export function OtherTabNote() {
+  const o = useSessionNotes().otherTab;
+  if (!o) return null;
+  return (
+    <div className="tg-notes" role="status">
+      <p className="tg-note">This session is open in another tab, and it plays there. Only one tab at a time takes part.</p>
+      <button type="button" className="tg-btn is-main tg-wide" disabled={o.busy} onClick={() => void useThisTab()}>
+        {o.busy ? 'Moving it here…' : 'Use this tab'}
+      </button>
+      {o.failed && <p className="tg-note is-err">That did not work. Close the other tab and try again.</p>}
+    </div>
+  );
+}
+
+/** Host: remove a guest (asked twice: the second tap does it). Only with the session library. */
+export function RemoveGuest({ id, name }: { id: string; name: string }) {
+  const [sure, setSure] = useState(false);
+  if (!sessionLibraryOn()) return null;
+  if (!sure)
+    return (
+      <button type="button" className="tg-link-btn" onClick={() => setSure(true)}>
+        Remove {name} from the session…
+      </button>
+    );
+  return (
+    <div className="tg-notes" role="group" aria-label={`Remove ${name}?`}>
+      <p className="tg-note">
+        {name} is out at once and can’t come back into this session. The songs {name} shared leave the list, and {name}’s device deletes what it received.
+      </p>
+      <div className="tg-row">
+        <button type="button" className="tg-btn is-main" onClick={() => void removeGuest(id)}>
+          Remove {name}
+        </button>
+        <button type="button" className="tg-btn" onClick={() => setSure(false)}>
+          Keep
+        </button>
+      </div>
+    </div>
+  );
 }
 
 /** A refused request shows once as a toast. */
@@ -688,13 +772,24 @@ export function RefusedToast() {
  */
 export function HostResume({ s, className = '' }: { s: TogetherState; className?: string }) {
   if (s.role !== 'host' || s.sending || !s.now?.track || s.view.kind === 'starting' || s.view.kind === 'ended') return null;
-  const who = s.view.kind === 'live' || s.view.kind === 'reconnecting' ? (s.view.peer?.name ?? 'everyone') : 'everyone';
+  const who = manyGuests(s) ? 'everyone' : s.view.kind === 'live' || s.view.kind === 'reconnecting' ? (s.view.peer?.name ?? 'everyone') : 'everyone';
   return (
     <button type="button" className={`tg-btn is-main tg-wide tg-resume ${className}`} onClick={hostResumeAudio}>
       <I.play size={16} />
       {s.resumed ? `Tap to keep ${who} listening` : 'Play and start sending'}
     </button>
   );
+}
+
+/** M13 WP-H: the session library's part of the popover, loaded only while one is open. */
+const SessionSection = lazy(() => import('./session/SessionSection'));
+const SessionFoot = lazy(() => import('./session/SessionSection').then((m) => ({ default: m.SessionFoot })));
+function SessionPart({ foot = false }: { foot?: boolean }) {
+  return useSessionLibOpen() ? (
+    <Suspense fallback={null}>
+      {foot ? <SessionFoot /> : <SessionSection />}
+    </Suspense>
+  ) : null;
 }
 
 /** The whole live session body for the host (popover / sheet): state, knocks, invite while waiting, the switch. */
@@ -704,16 +799,25 @@ export function HostBody({ s, qrSize = 132 }: { s: TogetherState; qrSize?: numbe
     <>
       <StateLine s={s} />
       <HostResume s={s} />
+      <LibraryNotes />
       <Knocks view={s.view} />
+      <PowerRequests />
+      {!waiting && s.view.kind !== 'ended' && <SharedSong s={s} upNext={0} keys={false} />}
+      {s.view.kind !== 'ended' && <SessionPart />}
       {waiting && <Invite qrSize={qrSize} />}
-      {!waiting && s.view.kind !== 'ended' && <SharedSong s={s} upNext={0} />}
-      <GuestControlSwitch />
-      {!waiting && (
-        <details className="tg-more">
-          <summary>Invite link</summary>
-          <Invite qr={false} qrSize={qrSize} />
-        </details>
-      )}
+      {/* 2026-12-20: "There shouldnt be a lot of controls etc complex things in session modal": the rest is one fold. */}
+      <details className="tg-more tg-all">
+        <summary>Session settings</summary>
+        <PowersPanel s={s} />
+        {!waiting && (
+          <details className="tg-more">
+            <summary>Invite link</summary>
+            <Invite qr={false} qrSize={qrSize} />
+          </details>
+        )}
+        {s.view.kind !== 'ended' && <SessionPart foot />}
+        <CopyLogButton small />
+      </details>
     </>
   );
 }
@@ -757,15 +861,24 @@ export function SharedLyrics({ s }: { s: TogetherState }) {
   );
 }
 
-export function GuestBody({ s, upNext = 3 }: { s: TogetherState; upNext?: number }) {
+export function GuestBody({ s, upNext = 0 }: { s: TogetherState; upNext?: number }) {
   const over = s.view.kind === 'host-left' || s.view.kind === 'ended';
+  const lib = useSessionLibOpen();
   return (
     <>
       <StateLine s={s} />
       <GuestNotes s={s} />
-      {!over && (s.view.kind === 'live' || s.now) && <SharedSong s={s} upNext={upNext} />}
-      {!over && s.view.kind === 'live' && <SharedLyrics s={s} />}
-      <DelayNote s={s} />
+      {!over && <LibraryNotes />}
+      {!over && (s.view.kind === 'live' || s.now) && <SharedSong s={s} upNext={upNext} keys={false} />}
+      {!over && <SessionPart />}
+      {!over && !lib && <RemoteOpenButton className="tg-btn tg-wide" />}
+      <details className="tg-more tg-all">
+        <summary>Session settings</summary>
+        {!over && s.view.kind === 'live' && <SharedLyrics s={s} />}
+        {!over && <SessionPart foot />}
+        <DelayNote s={s} />
+        <CopyLogButton small />
+      </details>
     </>
   );
 }

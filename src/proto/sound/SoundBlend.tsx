@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { EQ_FREQS, EQ_MAX_DB, HIGHCUT, LOWCUT, PRESETS, fmtHz, isNeutral, sound, useSound, type Sound } from '@/player/sound';
-import { CTL, TOUCH_PAN_Y, bandKey, dbText, rmsDb, setBand, setPos, shortHz, sliderAria, sliderKey, useDrag, useSpectrumLoop, xOfHz, type Ctl, type CtlKey } from './shared';
+import { EQ_FREQS, EQ_MAX_DB, HIGHCUT, LOWCUT, PRESETS, fmtHz, isNeutral, type Sound } from '@/player/sound';
+import { CTL, TOUCH_PAN_Y, bandKey, dbText, rmsDb, setBand, setPos, shortHz, lockAria, sliderAria, sliderKey, useDrag, useSoundTarget, useSpectrumLoop, useTargetSound, xOfHz, type Ctl, type CtlKey } from './shared';
 import { drawVu } from './SoundConsole';
 import { AUR_N, Comet, Curtain, OC, ORBITS, PitchMoon, SKY_SPAN, XS, drawSky, O0, O1, oAng, oArc, oPt, ringR, yOfDb } from './SoundSky';
 import './sound-designs.css';
@@ -62,7 +62,8 @@ const SHORT: Record<string, string> = {
 };
 
 export function SoundBlend({ star, lock, effects, presets = 'tiles', v2 = false }: BlendOpts) {
-  const s = useSound();
+  const sound = useSoundTarget();
+  const s = useTargetSound();
   const flat = isNeutral(s);
   const root = useRef<HTMLDivElement>(null);
   const skyCv = useRef<HTMLCanvasElement>(null);
@@ -78,32 +79,32 @@ export function SoundBlend({ star, lock, effects, presets = 'tiles', v2 = false 
   return (
     <div className={`xs xb xb-star-${star} xb-lock-${lock} xb-fx-${effects} xb-pre-${presets} ${v2 ? 'xb-v2' : ''}`} ref={root}>
       <div className="xc-head xb-head">
-        <button type="button" role="switch" aria-checked={s.on} onClick={() => sound.set({ on: !s.on, preset: s.preset })} className="xc-power">
+        <button type="button" {...lockAria(sound)} role="switch" aria-checked={s.on} onClick={() => sound.set({ on: !s.on, preset: s.preset })} className="xc-power">
           <span className="xc-rocker" aria-hidden>
             <span />
           </span>
           <span className="xc-power-text">
             <b>{s.on ? 'Effects on' : 'Effects off'}</b>
-            <small>{s.on ? 'tap for the original sound' : 'original sound'}</small>
+            <small>{!s.on ? 'original sound' : sound.locked ? 'as its owner set it' : 'tap for the original sound'}</small>
           </span>
         </button>
         <div className="xc-vu" title="Output level">
           <canvas ref={vuRef} aria-hidden />
           <span>Level</span>
         </div>
-        <button type="button" onClick={() => sound.preset('flat')} disabled={flat} className="xb-reset">
+        <button type="button" {...lockAria(sound)} onClick={() => sound.preset('flat')} disabled={flat} className="xb-reset">
           Reset
         </button>
       </div>
 
       <h3 className="xs-h">
-        Presets <span>one tap sets everything</span>
+        Presets {!sound.locked && <span>one tap sets everything</span>}
       </h3>
       <Presets s={s} look={presets} />
 
       <div className={s.on ? 'xs-body' : 'xs-body xs-off'} inert={!s.on}>
         <h3 className="xs-h">
-          Equalizer <span>hover a star to turn it into a knob: drag up or down, or scroll</span>
+          Equalizer {!sound.locked && <span>hover a star to turn it into a knob: drag up or down, or scroll</span>}
         </h3>
         <BlendSky s={s} canvasRef={skyCv} look={star} />
         <div className="xs-legend" aria-hidden>
@@ -115,7 +116,7 @@ export function SoundBlend({ star, lock, effects, presets = 'tiles', v2 = false 
         {effects === 'tracks' && !v2 && (
           <>
             <h3 className="xs-h">
-              Filters <span>or drag the curtains in the sky</span>
+              Filters {!sound.locked && <span>or drag the curtains in the sky</span>}
             </h3>
             <div className="xb-tracks">
               {[CTL.lowcut, CTL.highcut].map((c) => (
@@ -126,7 +127,7 @@ export function SoundBlend({ star, lock, effects, presets = 'tiles', v2 = false 
         )}
 
         <h3 className="xs-h">
-          Effects <span>{effects === 'orbits' ? 'drag a moon round its ring, or drag a row: left or down = less, up or right = more' : v2 ? 'drag along a line; ↺ puts one back' : 'drag along a line, or anywhere on its row'}</span>
+          Effects {!sound.locked && <span>{effects === 'orbits' ? 'drag a moon round its ring, or drag a row: left or down = less, up or right = more' : v2 ? 'drag along a line; ↺ puts one back' : 'drag along a line, or anywhere on its row'}</span>}
         </h3>
         {effects === 'orbits' ? (
           <BlendOrbits s={s} hot={hot} setHot={setHot} />
@@ -153,6 +154,7 @@ export function SoundBlend({ star, lock, effects, presets = 'tiles', v2 = false 
 
 /* ---------- presets ---------- */
 function Presets({ s, look }: { s: Sound; look: PresetLook }) {
+  const sound = useSoundTarget();
   const custom = s.preset === 'custom';
   const active = PRESETS.find((p) => p.id === s.preset);
   const items = [...PRESETS.map((p) => ({ id: p.id, name: p.name, eq: p.set.eq })), { id: 'custom', name: custom ? 'Custom (yours)' : 'Custom', eq: s.eq }];
@@ -186,7 +188,7 @@ function Presets({ s, look }: { s: Sound; look: PresetLook }) {
               {inner}
             </div>
           ) : (
-            <button key={p.id} type="button" role="radio" aria-checked={on} aria-label={p.name} onClick={() => sound.preset(p.id)} className="xb-tile" title={`${p.name}: ${DESC[p.id]}`}>
+            <button key={p.id} type="button" {...lockAria(sound)} role="radio" aria-checked={on} aria-label={p.name} onClick={() => sound.preset(p.id)} className="xb-tile" title={`${p.name}: ${DESC[p.id]}`}>
               {inner}
             </button>
           );
@@ -194,7 +196,7 @@ function Presets({ s, look }: { s: Sound; look: PresetLook }) {
       </div>
       {(look === 'caption' || look === 'squaresCap' || look === 'final') && (
         <p className="xb-pre-cap" aria-live="polite">
-          <b>{active?.name ?? (custom ? 'Custom' : 'Flat')}</b> {DESC[active?.id ?? (custom ? 'custom' : 'flat')]}
+          <b>{active?.name ?? (custom ? 'Custom' : 'Flat')}</b> {!active && custom && sound.locked !== undefined ? 'Their own settings' : DESC[active?.id ?? (custom ? 'custom' : 'flat')]}
         </p>
       )}
     </>
@@ -253,6 +255,7 @@ const R_ARC = 34;
  * Drag up/down (Shift = fine), wheel, arrows; double-click = 0 dB.
  */
 function KnobStar({ i, s, hidden, look }: { i: number; s: Sound; hidden: boolean; look: StarLook }) {
+  const sound = useSoundTarget();
   const g = s.eq[i];
   const ref = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -266,17 +269,18 @@ function KnobStar({ i, s, hidden, look }: { i: number; s: Sound; hidden: boolean
       const dy = from.y - e.clientY;
       if (dy === 0) return;
       const perPx = (2 * EQ_MAX_DB) / ((from.data.rect.height * SKY_SPAN) / 100);
-      setBand(i, from.data.g0 + dy * perPx * (e.shiftKey ? 0.2 : 1), sound.get(), EQ_MAX_DB);
+      setBand(i, from.data.g0 + dy * perPx * (e.shiftKey ? 0.2 : 1), sound.get(), EQ_MAX_DB, sound);
     },
     () => setDragging(false),
   );
-  useWheelStep(ref, (dir) => setBand(i, sound.get().eq[i] + dir * 0.5, sound.get(), EQ_MAX_DB));
+  useWheelStep(ref, (dir) => setBand(i, sound.get().eq[i] + dir * 0.5, sound.get(), EQ_MAX_DB, sound));
   const a = (g / EQ_MAX_DB) * KA;
   const sz = (16 + Math.abs(g) * 1.2) / 20; // star scale, as in Night Sky
   const len = Math.abs(a);
   return (
     <div
       ref={ref}
+      {...lockAria(sound)}
       role="slider"
       tabIndex={0}
       aria-label={`${fmtHz(EQ_FREQS[i])} star`}
@@ -288,8 +292,8 @@ function KnobStar({ i, s, hidden, look }: { i: number; s: Sound; hidden: boolean
       data-drag={dragging || undefined}
       className={`xb-star ${g > 0 ? 'is-up' : g < 0 ? 'is-down' : ''} ${hidden ? 'is-hidden' : ''}`}
       style={{ left: `${XS[i] * 100}%`, top: `${yOfDb(g)}%`, ['--a' as string]: `${a}deg`, ['--sz' as string]: sz }}
-      onKeyDown={(e) => bandKey(e, i, sound.get(), EQ_MAX_DB)}
-      onDoubleClick={() => setBand(i, 0, sound.get(), EQ_MAX_DB)}
+      onKeyDown={(e) => bandKey(e, i, sound.get(), EQ_MAX_DB, sound)}
+      onDoubleClick={() => setBand(i, 0, sound.get(), EQ_MAX_DB, sound)}
       {...drag}
     >
       {/* viewBox 0..100 with everything centred on (50, 50): CSS transforms turn about 50px 50px (view-box). */}
@@ -327,25 +331,27 @@ function KnobStar({ i, s, hidden, look }: { i: number; s: Sound; hidden: boolean
 
 /** Wheel turns a control one step (a native non-passive listener, so the card does not scroll with it). */
 function useWheelStep(ref: RefObject<HTMLElement | null>, step: (dir: 1 | -1) => void) {
+  const sound = useSoundTarget();
   const fn = useRef(step);
   fn.current = step;
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const on = (e: WheelEvent) => {
-      if (!sound.get().on) return;
+      if (!sound.get().on || sound.locked) return; // (off or locked: the card scrolls)
       e.preventDefault();
       fn.current(e.deltaY < 0 ? 1 : -1);
     };
     el.addEventListener('wheel', on, { passive: false });
     return () => el.removeEventListener('wheel', on);
-  }, [ref]);
+  }, [ref, sound]);
 }
 
 /* ---------- effects as orbits, with rows that are drag surfaces too ---------- */
 const ROW_PX = 220; // px of (right + up) drag for the full range
 
 function BlendOrbits({ s, hot, setHot }: { s: Sound; hot: CtlKey | null; setHot: (k: CtlKey | null) => void }) {
+  const sound = useSoundTarget();
   const holding = useRef(false);
   const ringAt = (e: { clientX: number; clientY: number }, r: DOMRect) => {
     const k = ((e.clientX - r.left) / r.width) * 300 - OC, l = ((e.clientY - r.top) / r.height) * 300 - OC;
@@ -367,7 +373,7 @@ function BlendOrbits({ s, hot, setHot }: { s: Sound; hot: CtlKey | null; setHot:
       const a = (Math.atan2(dx, -dy) * 180) / Math.PI;
       const c = ORBITS[ring];
       const prev = c.pos(sound.get());
-      setPos(c, Math.abs(a) > O1 ? (prev > 0.5 ? 1 : 0) : (a - O0) / (O1 - O0));
+      setPos(c, Math.abs(a) > O1 ? (prev > 0.5 ? 1 : 0) : (a - O0) / (O1 - O0), sound);
     },
     () => {
       holding.current = false;
@@ -416,10 +422,10 @@ function BlendOrbits({ s, hot, setHot }: { s: Sound; hot: CtlKey | null; setHot:
           return (
             <div
               key={c.key}
-              {...sliderAria(c, s)}
+              {...lockAria(sound)} {...sliderAria(c, s)}
               className={`xs-moon ${Math.abs(c.pos(s) - c.home) > 0.003 ? 'is-set' : ''} ${hot === c.key ? 'is-hot' : ''}`}
               style={{ left: `${(x / 300) * 100}%`, top: `${(y / 300) * 100}%` }}
-              onKeyDown={(e) => sliderKey(e, c, sound.get())}
+              onKeyDown={(e) => sliderKey(e, c, sound.get(), sound)}
               onFocus={() => setHot(c.key)}
               onBlur={() => setHot(null)}
               onDoubleClick={() => sound.set(c.reset)}
@@ -439,6 +445,7 @@ function BlendOrbits({ s, hot, setHot }: { s: Sound; hot: CtlKey | null; setHot:
 
 /** A row that is also a slider surface: drag right or up = more, left or down = less; it fills like a slider. */
 function EffectRow({ c, n, s, hot, setHot }: { c: Ctl; n: number; s: Sound; hot: boolean; setHot: (k: CtlKey | null) => void }) {
+  const sound = useSoundTarget();
   const [dragging, setDragging] = useState(false);
   const drag = useDrag(
     () => {
@@ -448,7 +455,7 @@ function EffectRow({ c, n, s, hot, setHot }: { c: Ctl; n: number; s: Sound; hot:
     },
     (e, from) => {
       const d = (e.clientX - from.x - (e.clientY - from.y)) / (e.shiftKey ? ROW_PX * 5 : ROW_PX);
-      if (d !== 0) setPos(c, from.data + d);
+      if (d !== 0) setPos(c, from.data + d, sound);
     },
     () => {
       setDragging(false);
@@ -488,6 +495,7 @@ function EffectRow({ c, n, s, hot, setHot }: { c: Ctl; n: number; s: Sound; hot:
 
 /* ---------- straight star-track sliders (variant c) ---------- */
 function Track({ c, s, hot, setHot, reset }: { c: Ctl; s: Sound; hot: CtlKey | null; setHot: (k: CtlKey | null) => void; reset?: boolean }) {
+  const sound = useSoundTarget();
   const lineRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   const toPos = (x: number) => {
@@ -500,7 +508,7 @@ function Track({ c, s, hot, setHot, reset }: { c: Ctl; s: Sound; hot: CtlKey | n
       setHot(c.key);
       return true;
     },
-    (e) => setPos(c, toPos(e.clientX)),
+    (e) => setPos(c, toPos(e.clientX), sound),
     () => {
       setDragging(false);
       setHot(null);
@@ -521,12 +529,13 @@ function Track({ c, s, hot, setHot, reset }: { c: Ctl; s: Sound; hot: CtlKey | n
         {Array.from({ length: 11 }, (_, k) => (
           <span key={k} className="xb-track-dot" style={{ left: `${k * 10}%` }} aria-hidden />
         ))}
-        <div {...sliderAria(c, s)} className={`xs-moon xb-track-moon ${Math.abs(p - c.home) > 0.003 ? 'is-set' : ''}`} onKeyDown={(e) => sliderKey(e, c, sound.get())} onFocus={() => setHot(c.key)} onBlur={() => setHot(null)} />
+        <div {...lockAria(sound)} {...sliderAria(c, s)} className={`xs-moon xb-track-moon ${Math.abs(p - c.home) > 0.003 ? 'is-set' : ''}`} onKeyDown={(e) => sliderKey(e, c, sound.get(), sound)} onFocus={() => setHot(c.key)} onBlur={() => setHot(null)} />
       </div>
       <span className="xs-ol-v">{c.text(s)}</span>
       {reset && (
         <button
           type="button"
+          {...lockAria(sound)}
           className="xb-undo"
           aria-label={`Put ${c.label.toLowerCase()} back`}
           title={`Put back (${c.text({ ...s, ...c.reset } as Sound)})`}
@@ -545,6 +554,7 @@ function Track({ c, s, hot, setHot, reset }: { c: Ctl; s: Sound; hot: CtlKey | n
 /* ---------- keep pitch: a lock between the pitch moon and the speed comet ---------- */
 const semisOf = (speed: number) => 12 * Math.log2(speed);
 function KeepLock({ s, look, v2 }: { s: Sound; look: LockLook; v2?: boolean }) {
+  const sound = useSoundTarget();
   const on = s.keepPitch;
   const st = semisOf(s.speed);
   const moved = Math.abs(st) >= 0.05;
@@ -556,7 +566,7 @@ function KeepLock({ s, look, v2 }: { s: Sound; look: LockLook; v2?: boolean }) {
       {/* v2: the chains are flex siblings of the button, so they sit on its centre line and run to the boxes' edges */}
       <div className="xb-lock-row">
         {v2 && <span className="xb-link" aria-hidden />}
-        <button type="button" role="switch" aria-checked={on} aria-label="Keep pitch when changing speed" onClick={() => sound.set({ keepPitch: !on })} className="xb-lock-btn">
+        <button type="button" {...lockAria(sound)} role="switch" aria-checked={on} aria-label="Keep pitch when changing speed" onClick={() => sound.set({ keepPitch: !on })} className="xb-lock-btn">
           {look === 'padlock' && <Padlock />}
           {look === 'tidal' && <Tidal />}
           {look === 'bolt' && <Bolt />}

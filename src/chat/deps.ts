@@ -17,6 +17,8 @@ export type ChatDeps = {
   tracks(): readonly Track[];
   search(q: string, limit: number): Track[];
   playlists(): { id: string; name: string; items: string[] }[];
+  /** M11 WP5: each linked folder's generated playlist (songs in folder order). Optional: absent = no folder playlists. */
+  folders?(): { id: string; name: string; items: string[] }[];
   likes(): ReadonlySet<string>;
   vibesOf(t: Track): readonly string[];
   /** Songs that sound like a song (M5); empty while nothing is measured. */
@@ -47,6 +49,14 @@ export type ChatDeps = {
   /* data, navigation, the log */
   openPlaylist(id: string, name: string): void;
   savePlaylist(name: string, keys: string[]): Promise<{ id: string; name: string }>;
+  /** M11 WP1: save the queue as a playlist ('rest' = the playing song and after; 'session' = this listening session's
+   * songs, then the rest), under `name` or the default "Queue, 19 Dec". Null = nothing to save. Optional: absent = the
+   * chat says it can't. */
+  saveQueue?(scope: 'rest' | 'session', name?: string): Promise<{ id: string; name: string; count: number } | null>;
+  /** M11 WP3: the user's saved filters (filter presets), and applying one on the Songs screen (filters + search words).
+   * Optional: absent = the chat says it can't. */
+  filterPresets?(): { id: string; name: string }[];
+  applyPreset?(id: string): void;
 
   /* the screen (no approval: nothing in the music changes) */
   /** Is it showing? (sections: are song sections on the seek bar) */

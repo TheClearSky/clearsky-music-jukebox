@@ -373,7 +373,7 @@ describe('together M12: reconnect guard', () => {
     let t = 0;
     const events: string[] = [];
     const busy: (string | null)[] = [];
-    const r = createReconnector({ restart, log: (e) => events.push(e), onBusy: (b, res) => busy.push(b ? 'busy' : res), now: () => t, minGapMs: 20_000, armMs: 15_000 });
+    const r = createReconnector({ restart, log: (e) => events.push(e), onBusy: (b, res) => busy.push(b ? 'busy' : res), now: () => t, minGapMs: 20_000, armMs: 15_000, holdMs: 0 });
     return { r, events, busy, at: (ms: number) => (t = ms) };
   };
   it('the button: one restart at a time, the same promise for a double press; ok / nothing / failed', async () => {
@@ -419,8 +419,28 @@ describe('together M12: reconnect guard', () => {
     at(90_500);
     expect(r.check(true)).toBeNull(); // the window (armed at 70 s) ended at 85 s
     r.arm();
+    r.check(false);
     at(91_000);
     await r.check(true);
     expect(calls).toBe(2);
+  });
+  it('automatic: a path that heals by itself in a few seconds is never torn down (2026-12-19: "the disconnect was real")', async () => {
+    let calls = 0, t = 0;
+    const waits: { at: number; cb: () => void }[] = [];
+    const r = createReconnector({ restart: () => (calls++, Promise.resolve(true)), log: () => {}, now: () => t, later: (cb, ms) => void waits.push({ at: t + ms, cb }) });
+    const at = (ms: number) => ((t = ms), waits.filter((w) => w.at <= ms).forEach((w) => (waits.splice(waits.indexOf(w), 1), w.cb())));
+    at(100_000);
+    r.arm();
+    r.check(true); // a frozen page wakes: "not direct" until the next heartbeat
+    at(102_000);
+    r.check(false); // healed
+    at(110_000);
+    expect(calls).toBe(0);
+    r.check(true); // now it really is gone
+    at(112_000);
+    expect(calls).toBe(0);
+    at(113_100);
+    await Promise.resolve();
+    expect(calls).toBe(1);
   });
 });

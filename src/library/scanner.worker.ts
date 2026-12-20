@@ -32,6 +32,7 @@ self.onmessage = async (event: MessageEvent<ScanRequest>) => {
     let last = 0;
     const result = await scanFolder(root, req.folderId, {
       existing: new Map(existing.map((t) => [t.fileKey, t])),
+      keptKeys: new Map(Object.entries(((await db.get('meta', 'keptKeys')) ?? {}) as Record<string, string>)),
       saveBatch: async (tracks, covers) => {
         await putBatch(db, tracks, covers);
         if (tracks.length) post({ type: 'batch', tracks });
@@ -51,7 +52,7 @@ self.onmessage = async (event: MessageEvent<ScanRequest>) => {
     await db.put('meta', serialiseIndex(buildIndex(all)), 'searchIndex');
     const folder = await db.get('folders', req.folderId);
     const trackCount = all.filter((t) => t.folderId === req.folderId).length;
-    if (folder) await db.put('folders', { ...folder, lastScanAt: Date.now(), trackCount });
+    if (folder) await db.put('folders', cancelled ? { ...folder, trackCount } : { ...folder, lastScanAt: Date.now(), trackCount, stopped: undefined });
     post({ type: 'done', progress: result, trackCount });
   } catch (error) {
     post({ type: 'error', message: error instanceof Error ? error.message : String(error) });

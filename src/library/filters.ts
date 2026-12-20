@@ -1,5 +1,6 @@
 import type { Playlist } from './db';
 import type { Track } from './model';
+import { folderValuesOfFile, type FolderCtx } from './copies';
 import { FILLER, PENDING, SMART_KINDS, SMART_KIND_LABEL, SMART_VALUES, smartValues, type SmartKind, type SmartTags } from '@/understand/smart';
 
 /**
@@ -13,15 +14,18 @@ import { FILLER, PENDING, SMART_KINDS, SMART_KIND_LABEL, SMART_VALUES, smartValu
  *  - vibe is GUESSED from words in the title, album and genre until M5's sound analysis can measure it (honest label);
  *  - M9 WP6 smart kinds (tempo, energy, intro, moment, shape: src/understand/smart.ts) exist only when the caller
  *    passes `ctx.smart`; then Chill / Party also take the measured calm / intense songs, and a song not measured yet
- *    has the value PENDING in each smart kind (counted and pickable, never silently dropped).
+ *    has the value PENDING in each smart kind (counted and pickable, never silently dropped);
+ *  - M11 WP5 folder (2026-12-13: "a filter on which folder a song was from, a song can be in multiple folders"): a song
+ *    matches a folder if ANY of its copies is in it or under it; sub-folders are values too ("f1/Sub"). `ctx.folders`
+ *    knows every copy (copies.ts); without it the shown file's own folder path is used.
  */
-export type FacetKind = 'artist' | 'duration' | 'vibe' | 'genre' | 'playlist' | SmartKind;
-export const FACET_KINDS: FacetKind[] = ['artist', 'duration', 'vibe', 'genre', 'playlist', ...SMART_KINDS];
-export const FACET_LABEL: Record<FacetKind, string> = { artist: 'Artist', duration: 'Length', vibe: 'Vibe', genre: 'Genre', playlist: 'Playlist', ...SMART_KIND_LABEL };
+export type FacetKind = 'artist' | 'duration' | 'vibe' | 'genre' | 'playlist' | 'folder' | SmartKind;
+export const FACET_KINDS: FacetKind[] = ['artist', 'duration', 'vibe', 'genre', 'playlist', 'folder', ...SMART_KINDS];
+export const FACET_LABEL: Record<FacetKind, string> = { artist: 'Artist', duration: 'Length', vibe: 'Vibe', genre: 'Genre', playlist: 'Playlist', folder: 'Folder', ...SMART_KIND_LABEL };
 export const isSmartKind = (k: FacetKind): k is SmartKind => (SMART_KINDS as readonly string[]).includes(k);
 
 export type Filters = Record<FacetKind, string[]>;
-export const NO_FILTERS: Filters = { artist: [], duration: [], vibe: [], genre: [], playlist: [], tempo: [], energy: [], intro: [], moment: [], shape: [] };
+export const NO_FILTERS: Filters = { artist: [], duration: [], vibe: [], genre: [], playlist: [], folder: [], tempo: [], energy: [], intro: [], moment: [], shape: [] };
 export const activeCount = (f: Filters) => FACET_KINDS.reduce((n, k) => n + f[k].length, 0);
 export function toggle(f: Filters, kind: FacetKind, value: string): Filters {
   const has = f[kind].includes(value);
@@ -30,7 +34,7 @@ export function toggle(f: Filters, kind: FacetKind, value: string): Filters {
 
 /** `smart`: each song's measured tags by trackKey (M9 WP6); absent = no smart kinds, vibe from titles only. */
 export type SmartFilterCtx = { tags: ReadonlyMap<string, SmartTags> };
-export type Ctx = { likes: ReadonlySet<string>; playlists: readonly Playlist[]; smart?: SmartFilterCtx | null };
+export type Ctx = { likes: ReadonlySet<string>; playlists: readonly Playlist[]; smart?: SmartFilterCtx | null; folders?: FolderCtx | null };
 export const LIKED = 'liked';
 
 export const DURATIONS = [
@@ -88,6 +92,8 @@ function valuesOf(t: Track, kind: FacetKind, ctx: Ctx): string[] {
       return t.genres.map((g) => g.toLowerCase());
     case 'playlist':
       return playlistsOf(t, ctx);
+    case 'folder':
+      return ctx.folders ? (ctx.folders.of(t) as string[]) : folderValuesOfFile(t.folderId, t.fileKey);
     default:
       return ctx.smart ? smartValues(ctx.smart.tags.get(t.trackKey), kind) : [];
   }
@@ -98,6 +104,53 @@ const passes = (t: Track, f: Filters, ctx: Ctx, skip?: FacetKind) =>
 
 export function applyFilters<T extends Track>(tracks: readonly T[], f: Filters, ctx: Ctx): T[] {
   return activeCount(f) === 0 ? [...tracks] : tracks.filter((t) => passes(t, f, ctx));
+}
+
+/* ---------------- filters whose artist, playlist, folder ... is gone ---------------- */
+
+/** "kind:value", one chosen value. */
+export type StoredValue = `${string}:${string}`;
+type Words = { artist: Set<string>; genre: Set<string> };
+const wordsCache = new WeakMap<readonly Track[], Words>();
+function wordsOf(tracks: readonly Track[]): Words {
+  let w = wordsCache.get(tracks);
+  if (!w) {
+    w = { artist: new Set(tracks.flatMap(artistKeys)), genre: new Set(tracks.flatMap((t) => t.genres.map((g) => g.toLowerCase()))) };
+    wordsCache.set(tracks, w);
+  }
+  return w;
+}
+/**
+ * Is this value something the app still has? Artists, genres, playlists and folders can go away; a length, a vibe or a
+ * measured word always exists (no songs for it = no songs shown). `lists`: the library, and the open list when its
+ * songs are not from it (a Listen together list).
+ */
+export function knownValue(kind: FacetKind, value: string, ctx: Ctx, lists: readonly (readonly Track[])[]): boolean {
+  switch (kind) {
+    case 'artist':
+    case 'genre':
+      return lists.some((l) => wordsOf(l)[kind].has(value));
+    case 'playlist':
+      return value === LIKED || ctx.playlists.some((p) => p.id === value);
+    case 'folder':
+      return !ctx.folders || ctx.folders.options.some((o) => o.value === value) || lists.some((l, i) => i > 0 && l.some((t) => valuesOf(t, 'folder', ctx).includes(value)));
+    case 'duration':
+      return DURATIONS.some((d) => d.id === value);
+    case 'vibe':
+      return VIBES.some((v) => v.id === value);
+    default:
+      return value === PENDING || SMART_VALUES[kind].some((v) => v.id === value);
+  }
+}
+/**
+ * The filters that count (`live`) and the ones to show red (`missing`), which are left out (2026-12-20: "red filters are
+ * ignored"). Nothing missing: `live` is `f` itself.
+ */
+export function splitMissing(f: Filters, ctx: Ctx, lists: readonly (readonly Track[])[]): { live: Filters; missing: { kind: FacetKind; value: string }[] } {
+  const missing = FACET_KINDS.flatMap((kind) => f[kind].filter((value) => !knownValue(kind, value, ctx, lists)).map((value) => ({ kind, value })));
+  if (!missing.length) return { live: f, missing };
+  const gone = new Set(missing.map((m) => `${m.kind}:${m.value}`));
+  return { live: Object.fromEntries(FACET_KINDS.map((k) => [k, f[k].filter((v) => !gone.has(`${k}:${v}`))])) as Filters, missing };
 }
 
 /**
@@ -145,6 +198,9 @@ export function allOptions(tracks: readonly Track[], ctx: Ctx, artistNames: Read
   for (const t of tracks) for (const g of t.genres) if (!genreNames.has(g.toLowerCase())) genreNames.set(g.toLowerCase(), g);
   for (const [k, n] of all.genre) opts.push({ kind: 'genre', value: k, label: genreNames.get(k) ?? k, total: n });
   for (const [k, n] of all.artist) opts.push({ kind: 'artist', value: k, label: artistNames.get(k) ?? k, total: n });
+  // Folders in tree order (each linked folder, then its sub-folders); without the folder names, the counted values.
+  if (ctx.folders) for (const f of ctx.folders.options) opts.push({ kind: 'folder', value: f.value, label: f.label, total: all.folder.get(f.value) ?? 0 });
+  else for (const [k, n] of all.folder) opts.push({ kind: 'folder', value: k, label: k, total: n });
   if (ctx.smart)
     for (const k of SMART_KINDS) {
       for (const v of SMART_VALUES[k]) opts.push({ kind: k, value: v.id, label: v.label, total: all[k].get(v.id) ?? 0 });
@@ -159,6 +215,7 @@ export const labelOf = (opts: readonly Option[], kind: FacetKind, value: string)
 const fold = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().trim();
 const SCOPES: Record<string, FacetKind> = {
   artist: 'artist', by: 'artist', vibe: 'vibe', mood: 'vibe', genre: 'genre', playlist: 'playlist', in: 'playlist', length: 'duration', duration: 'duration',
+  folder: 'folder', dir: 'folder', from: 'folder',
   tempo: 'tempo', bpm: 'tempo', speed: 'tempo', energy: 'energy', intro: 'intro', start: 'intro', has: 'moment', shape: 'shape',
 };
 const WORDS: Partial<Record<FacetKind, Record<string, readonly string[]>>> = {

@@ -24,6 +24,7 @@ export const COMMAND_HELP: [string, string][] = [
   ['/show · /hide lyrics, queue, sound, now playing, playlists, sections · /close', 'the screen, changes nothing'],
   ['/effect bass boost · /effect off · /effect on · /effect reset', 'sound effects (Undo for 10 s)'],
   ['/mute · /unmute', 'the sound (Undo for 10 s)'],
+  ['/filters [name]', 'your saved filters: list them, or apply one on Songs'],
 ];
 
 const call = (name: string, args: Record<string, unknown> = {}): ToolCall | null => {
@@ -130,6 +131,9 @@ export function parseCommand(text: string): QuickResult | null {
       return calls(call('mute', { muted: !/^(off|no)$/i.test(rest) }));
     case 'unmute':
       return calls(call('mute', { muted: false }));
+    case 'filters':
+    case 'preset':
+      return calls(call('applyFilters', rest ? { preset: rest } : {}));
     case 'effect':
     case 'fx':
     case 'sound':
@@ -264,6 +268,11 @@ export function uiQuick(text: string): QuickResult | null {
 /** UI actions (the screen, sound effects) from plain words, or null. Runs before the music rules. */
 function uiParse(t0: string): QuickResult | null {
   const t = t0.replace(/[?!.]+/g, ' ').replace(/\s+/g, ' ').trim();
+  // M11 WP3 saved filters: "apply my gym filters", "use the focus filters", "gym filters lagao", "show my saved filters".
+  // Plural "filters" (or "filter preset") only: "apply the lo-fi filter" stays a sound effect.
+  const pf = /^(?:please |can you |could you )?(?:apply|use|load|switch to|put on|set|turn on)\s+(?:my\s+|the\s+)?(?:saved\s+)?(.+?)\s+(?:filters|filter preset|preset filters)$/.exec(t) ?? /^(?:my\s+)?(.+?)\s+filters\s+(?:lagao|laga do|chalao|chala do|apply karo|apply kar do)$/.exec(t);
+  if (pf && !/^(?:sound|audio|effects?|fx|eq|all|these|those|the)$/.test(pf[1])) return calls(call('applyFilters', { preset: pf[1] }));
+  if (/^(?:show |list |what are )?(?:my |the )?(?:saved filters|filter presets)$/.test(t)) return calls(call('applyFilters', {}));
   // "close", "close everything", "sab hatao".
   if (/^(?:close|hide|dismiss)(?: it| that| this| everything| all| all of (?:it|them)| (?:all )?(?:the )?(?:panels?|popups?|popovers?))?(?: please)?$|^(?:sab|sabhi|sab kuch) (?:close|hatao|hata do)(?: karo| kar do)?$|^close karo$/.test(t))
     return calls(call('panel', { panel: 'all', action: 'close' }));
@@ -322,6 +331,13 @@ export function quickParse(text: string): QuickResult | null {
   if (open) return calls(call('openPlaylist', { playlist: clean(open[1]) }));
   const find = /^(?:find|search(?: for)?|do i have|look for|dhundo|dhoondo)\s+(?:songs?\s+by\s+)?(.+?)\??$/.exec(t);
   if (find) return calls(call('searchLibrary', { query: find[1] }));
+  // M11 WP1: "save this queue as Late Night", "save the queue", "save everything this session as a playlist".
+  if (/^(?:please |can you |could you )?save\b/.test(t) && has(t, /\b(queue|session)\b/)) {
+    const from = has(t, /\b(session|everything)\b/) ? 'session' : 'queue';
+    const nm = /\bas\s+(?:an?\s+)?(?:playlist\s*)?(?:(?:called|named)\s+)?(.*)$/i.exec(text.trim());
+    const name = nm?.[1]?.replace(/[.!?]+$/, '').trim();
+    return calls(call('savePlaylist', name && !/^(?:an?\s+)?playlist$/i.test(name) ? { name, from } : { from }));
+  }
   if (has(t, /\b(save)\b.*\bplaylist\b|\bsave (it|that|this)\b/)) {
     const name = /\bas\s+(.+)$/.exec(text.trim());
     return calls(call('savePlaylist', name ? { name: name[1].trim() } : {}));

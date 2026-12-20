@@ -1,0 +1,352 @@
+import { blockCount, blockOf, blockSizeFor, blockSpan, manifestFor, MAX_BLOCK, MAX_BLOCKS, MIN_BLOCK, verifyBlock, type Manifest } from './blocks';
+import { HIGH_WATER, LOW_WATER, type ChannelLike } from './channel';
+import { CHUNK_BYTES, encodeFrame } from './frame';
+import { encodeByteMessage, type ByteMessage, type GetMessage } from './protocol';
+
+/**
+ * M13 WP-A, the OWNER side: serves byte ranges of the files this device offers to every receiver that asks.
+ *
+ *  - One scheduler for all receivers: round robin, one 64 KiB frame per receiver per turn (fair sharing of the
+ *    owner's uplink when several members fetch at once, EDGE-CASES M7); inside one receiver the lowest `prio` wins,
+ *    then the newest request (a seek, prio 0, overtakes a prefetch or an older run at the next frame).
+ *  - Backpressure per channel on `bufferedAmount` (high 4 MiB / low 1 MiB). With `adaptiveWater` the high mark
+ *    follows ~1 s of the measured drain rate (min 256 KiB), so a seek on a slow link waits behind at most ~1 s of
+ *    queued bytes instead of 4 MiB (MEASUREMENTS §1.3).
+ *  - Optional rate limits: per receiver and in total (token buckets).
+ *  - Reads the file one block at a time (Blob.slice: a File from a folder is never copied whole).
+ *  - M13 WP-G: `verifyOwn` checks each block it reads against the manifest, so a file that changed on this device is never
+ *    sent (`onBad`); `hold()` ... `release()` parks requests for songs it does not have yet (a reloaded owner reading its
+ *    files again) instead of answering `unknown`.
+ */
+export type ServerOptions = {
+  perPeerBps?: number | null;
+  totalBps?: number | null;
+  adaptiveWater?: boolean;
+  verifyOwn?: boolean;
+  /** A receiver asks for this song (the owner may check that the file is still the same). */
+  onServe?: (sid: string) => void;
+  /** A block could not be read, or is not what was shared (F7). */
+  onBad?: (sid: string, why: 'read' | 'changed') => void;
+  log?: (event: string, data?: Record<string, unknown>) => void;
+};
+
+type Offer = { blob: Blob; manifest: Manifest };
+type Job = { req: number; sid: string; next: number; end: number; prio: number; seq: number; buf: { start: number; bytes: Uint8Array } | null; at: number; sentFirst: boolean };
+type Bucket = { rate: number; tokens: number; last: number; cap: number };
+type PeerOut = {
+  key: string;
+  chan: ChannelLike;
+  jobs: Job[];
+  sent: number;
+  bucket: Bucket | null;
+  high: number;
+  low: number;
+  drain: { t: number; acked: number; buffered: number; bps: number | null };
+  onLow: () => void;
+};
+
+const now = () => performance.now();
+const START_HIGH = 256 * 1024;
+function bucket(rate: number | null | undefined): Bucket | null {
+  if (!rate || rate <= 0) return null;
+  const cap = Math.max(CHUNK_BYTES, rate / 4);
+  return { rate, tokens: cap, last: now(), cap };
+}
+function refill(b: Bucket) {
+  const t = now();
+  b.tokens = Math.min(b.cap, b.tokens + ((t - b.last) / 1000) * b.rate);
+  b.last = t;
+}
+/** ms until `n` bytes may go (0 = now). */
+function waitFor(b: Bucket | null, n: number): number {
+  if (!b) return 0;
+  refill(b);
+  return b.tokens >= n ? 0 : ((n - b.tokens) / b.rate) * 1000;
+}
+
+export class ByteServer {
+  private readonly offers = new Map<string, Offer>();
+  private readonly peers = new Map<string, PeerOut>();
+  private total: Bucket | null;
+  private perPeerBps: number | null;
+  private readonly adaptive: boolean;
+  private running = false;
+  private wakeUp: (() => void) | null = null;
+  /** A wake that came while the loop was busy (reading a block): the loop looks again instead of sleeping. */
+  private kicked = false;
+  private seq = 0;
+  private rr = 0;
+  /** Bytes sent per receiver key (stats). */
+  readonly sentBy = new Map<string, number>();
+
+  private readonly log: ServerOptions['log'];
+  private holding = false;
+  private parked: { key: string; m: ByteMessage }[] = [];
+  constructor(private readonly opts: ServerOptions = {}) {
+    this.log = opts.log;
+    this.total = bucket(opts.totalBps);
+    this.perPeerBps = opts.perPeerBps ?? null;
+    this.adaptive = opts.adaptiveWater ?? true;
+  }
+
+  /** Offer a file under `sid`; hashes every block (the manifest). */
+  async offer(sid: string, blob: Blob, mime: string, block?: number): Promise<Manifest> {
+    // A requested block size must be a power of two in [64 KiB, 64 MiB] and keep the hash list within MAX_BLOCKS.
+    const ok = block && block >= MIN_BLOCK && block <= MAX_BLOCK && (block & (block - 1)) === 0 && blockCount(blob.size, block) <= MAX_BLOCKS;
+    const manifest = await manifestFor(sid, blob, mime, ok ? block : blockSizeFor(blob.size));
+    this.offers.set(sid, { blob, manifest });
+    return manifest;
+  }
+  /** Offer with a manifest made elsewhere (tests: a lying manifest; later WP-C may hash once at share time). */
+  offerWith(blob: Blob, manifest: Manifest) {
+    this.offers.set(manifest.sid, { blob, manifest });
+  }
+  manifest(sid: string): Manifest | null {
+    return this.offers.get(sid)?.manifest ?? null;
+  }
+  withdraw(sid: string) {
+    this.offers.delete(sid);
+    for (const p of this.peers.values()) {
+      for (const j of p.jobs.filter((x) => x.sid === sid)) this.send(p, { t: 'err', v: 1, req: j.req, sid, why: 'withdrawn' });
+      p.jobs = p.jobs.filter((x) => x.sid !== sid);
+    }
+  }
+  /** M13 WP-G: songs are coming back (a reload): requests for unknown ones wait until `release`. */
+  hold() {
+    this.holding = true;
+  }
+  release() {
+    this.holding = false;
+    for (const { key, m } of this.parked.splice(0)) this.handle(key, m);
+  }
+  setLimits(limits: { perPeerBps?: number | null; totalBps?: number | null }) {
+    if ('totalBps' in limits) this.total = bucket(limits.totalBps);
+    if ('perPeerBps' in limits) {
+      this.perPeerBps = limits.perPeerBps ?? null;
+      for (const p of this.peers.values()) if (!this.keyBps.has(p.key)) p.bucket = bucket(this.perPeerBps);
+    }
+    this.wake();
+  }
+  /** M13 WP-E (tests / the e2e's "slow device"): one receiver's own cap (bytes/s; null = none; undefined = back to the
+   *  shared per-receiver cap). Kept for that key if it reconnects. */
+  private readonly keyBps = new Map<string, number | null>();
+  setPeerLimit(key: string, bps: number | null | undefined) {
+    if (bps === undefined) this.keyBps.delete(key);
+    else this.keyBps.set(key, bps);
+    const p = this.peers.get(key);
+    if (p) p.bucket = bucket(bps === undefined ? this.perPeerBps : bps);
+    this.wake();
+  }
+
+  attach(key: string, chan: ChannelLike) {
+    this.detach(key);
+    const p: PeerOut = {
+      key,
+      chan,
+      jobs: [],
+      sent: 0,
+      bucket: bucket(this.keyBps.has(key) ? this.keyBps.get(key) : this.perPeerBps),
+      // Adaptive: start small (a cold channel drains slowly; a seek must not wait behind a queued megabyte), then
+      // grow to ~1 s of the measured drain rate.
+      high: this.adaptive ? START_HIGH : HIGH_WATER,
+      low: this.adaptive ? START_HIGH / 4 : LOW_WATER,
+      drain: { t: now(), acked: 0, buffered: 0, bps: null },
+      onLow: () => this.wake(),
+    };
+    chan.bufferedAmountLowThreshold = p.low;
+    chan.addEventListener('bufferedamountlow', p.onLow);
+    chan.addEventListener('close', p.onLow);
+    this.peers.set(key, p);
+  }
+  detach(key: string) {
+    const p = this.peers.get(key);
+    if (!p) return;
+    p.chan.removeEventListener('bufferedamountlow', p.onLow);
+    p.chan.removeEventListener('close', p.onLow);
+    p.jobs = [];
+    this.peers.delete(key);
+  }
+
+  /** A message from receiver `key` (already parsed by the schema). */
+  handle(key: string, m: ByteMessage) {
+    const p = this.peers.get(key);
+    if (!p) return;
+    if (this.holding && (m.t === 'meta' || m.t === 'get') && !this.offers.has(m.sid)) {
+      this.parked = this.parked.filter((x) => !(x.key === key && x.m.t === m.t && (x.m as { sid?: string }).sid === m.sid)).slice(-500);
+      return void this.parked.push({ key, m });
+    }
+    if ((m.t === 'meta' || m.t === 'get') && this.offers.has(m.sid)) this.opts.onServe?.(m.sid);
+    if (m.t === 'meta') {
+      const o = this.offers.get(m.sid);
+      if (!o) return void this.send(p, { t: 'err', v: 1, sid: m.sid, why: 'unknown' });
+      return void this.send(p, { t: 'manifest', v: 1, ...o.manifest });
+    }
+    if (m.t === 'cancel') {
+      p.jobs = p.jobs.filter((j) => j.req !== m.req);
+      return;
+    }
+    if (m.t === 'get') return this.onGet(p, m);
+  }
+
+  private onGet(p: PeerOut, m: GetMessage) {
+    const o = this.offers.get(m.sid);
+    if (!o) return void this.send(p, { t: 'err', v: 1, req: m.req, sid: m.sid, why: 'unknown' });
+    const { size, block } = o.manifest;
+    // Whole blocks only: a range must start on a block boundary and end on one (or at the end of the file).
+    if (m.start % block !== 0 || m.end > size || (m.end % block !== 0 && m.end !== size)) {
+      return void this.send(p, { t: 'err', v: 1, req: m.req, sid: m.sid, why: 'bad-request' });
+    }
+    p.jobs = p.jobs.filter((j) => j.req !== m.req);
+    p.jobs.push({ req: m.req, sid: m.sid, next: m.start, end: m.end, prio: m.prio, seq: ++this.seq, buf: null, at: now(), sentFirst: false });
+    this.log?.('bytes: serve get', { req: m.req, prio: m.prio, buffered: p.chan.bufferedAmount, high: Math.round(p.high), running: this.running });
+    this.wake();
+    void this.loop();
+  }
+
+  private send(p: PeerOut, m: ByteMessage): boolean {
+    const s = encodeByteMessage(m);
+    if (!s || p.chan.readyState !== 'open') return false;
+    try {
+      p.chan.send(s);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private wake() {
+    const w = this.wakeUp;
+    this.wakeUp = null;
+    if (w) w();
+    else this.kicked = true;
+  }
+
+  /** ~1 s of the measured drain rate (only while the queue is non-empty, so it measures the link, not us). */
+  private adapt(p: PeerOut) {
+    if (!this.adaptive) return;
+    const t = now();
+    const d = p.drain;
+    if (t - d.t < 250) return;
+    const acked = p.sent - p.chan.bufferedAmount;
+    if (d.buffered > 0 && p.chan.bufferedAmount > 0) {
+      const bps = ((acked - d.acked) * 1000) / (t - d.t);
+      d.bps = d.bps === null ? bps : d.bps * 0.7 + bps * 0.3;
+      const high = Math.max(START_HIGH, Math.min(HIGH_WATER, d.bps));
+      if (Math.abs(high - p.high) > 64 * 1024) {
+        p.high = high;
+        p.low = Math.max(64 * 1024, high / 4);
+        p.chan.bufferedAmountLowThreshold = p.low;
+      }
+    }
+    d.t = t;
+    d.acked = acked;
+    d.buffered = p.chan.bufferedAmount;
+  }
+
+  private pick(p: PeerOut): Job {
+    let best = p.jobs[0];
+    // Lowest prio first; within a prio the NEWEST request (a seek or the song that just started beats an older run).
+    for (const j of p.jobs) if (j.prio < best.prio || (j.prio === best.prio && j.seq > best.seq)) best = j;
+    return best;
+  }
+
+  private async loadBlock(job: Job): Promise<boolean> {
+    const o = this.offers.get(job.sid);
+    if (!o) return false;
+    const [a, b] = blockSpan(blockOf(job.next, o.manifest.block), o.manifest.size, o.manifest.block);
+    try {
+      job.buf = { start: a, bytes: new Uint8Array(await o.blob.slice(a, b).arrayBuffer()) };
+      if (job.buf.bytes.byteLength !== b - a) return (this.opts.onBad?.(job.sid, 'read'), false);
+      if (this.opts.verifyOwn && !(await verifyBlock(o.manifest, blockOf(job.next, o.manifest.block), job.buf.bytes))) {
+        this.opts.onBad?.(job.sid, 'changed');
+        return false;
+      }
+      return true;
+    } catch {
+      this.opts.onBad?.(job.sid, 'read');
+      return false;
+    }
+  }
+
+  private async loop() {
+    if (this.running) return;
+    this.running = true;
+    try {
+      for (;;) {
+        const active = [...this.peers.values()].filter((p) => p.jobs.length);
+        if (!active.length) return;
+        let sent = false;
+        let minWait = Infinity;
+        for (let k = 0; k < active.length; k++) {
+          const p = active[(this.rr + k) % active.length];
+          if (!this.peers.has(p.key) || !p.jobs.length) continue;
+          if (p.chan.readyState !== 'open') {
+            p.jobs = []; // the receiver resumes from its verified blocks on a new channel
+            continue;
+          }
+          this.adapt(p);
+          if (p.chan.bufferedAmount > p.high) continue; // bufferedamountlow wakes us
+          const job = this.pick(p);
+          if (!job.buf || job.next >= job.buf.start + job.buf.bytes.byteLength || job.next < job.buf.start) {
+            if (!(await this.loadBlock(job))) {
+              p.jobs = p.jobs.filter((j) => j !== job);
+              this.send(p, { t: 'err', v: 1, req: job.req, sid: job.sid, why: this.offers.has(job.sid) ? 'read-failed' : 'withdrawn' });
+              continue;
+            }
+            if (!p.jobs.includes(job)) continue; // cancelled while reading
+          }
+          const buf = job.buf!;
+          const n = Math.min(CHUNK_BYTES, job.end - job.next, buf.start + buf.bytes.byteLength - job.next);
+          const wait = Math.max(waitFor(p.bucket, n), waitFor(this.total, n));
+          if (wait > 0) {
+            minWait = Math.min(minWait, wait);
+            continue;
+          }
+          const from = job.next - buf.start;
+          try {
+            p.chan.send(encodeFrame(job.req, job.next, buf.bytes.subarray(from, from + n)));
+          } catch {
+            p.jobs = [];
+            continue;
+          }
+          if (p.bucket) p.bucket.tokens -= n;
+          if (this.total) this.total.tokens -= n;
+          if (!job.sentFirst) {
+            job.sentFirst = true;
+            this.log?.('bytes: serve first', { req: job.req, ms: Math.round(now() - job.at), buffered: p.chan.bufferedAmount });
+          }
+          p.sent += n;
+          this.sentBy.set(p.key, (this.sentBy.get(p.key) ?? 0) + n);
+          job.next += n;
+          sent = true;
+          if (job.next >= job.end) {
+            p.jobs = p.jobs.filter((j) => j !== job);
+            this.send(p, { t: 'done', v: 1, req: job.req });
+          }
+        }
+        this.rr++;
+        if (!sent && this.kicked) {
+          // Something changed while we were busy (a new request, a drained queue): look again before sleeping.
+          this.kicked = false;
+          continue;
+        }
+        this.kicked = false;
+        if (!sent) {
+          await new Promise<void>((res) => {
+            const t = Number.isFinite(minWait) ? setTimeout(() => this.wake(), Math.max(1, Math.ceil(minWait))) : setTimeout(() => this.wake(), 500);
+            this.wakeUp = () => (clearTimeout(t), res());
+          });
+        }
+      }
+    } finally {
+      this.running = false;
+    }
+  }
+
+  stats() {
+    return {
+      offers: this.offers.size,
+      peers: [...this.peers.values()].map((p) => ({ key: p.key, jobs: p.jobs.length, sent: p.sent, high: Math.round(p.high), drainBps: p.drain.bps === null ? null : Math.round(p.drain.bps) })),
+    };
+  }
+}

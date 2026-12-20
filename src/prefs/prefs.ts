@@ -1,3 +1,5 @@
+import { saveLocal } from '@/lib/keepStorage';
+import { onOtherTabWrite } from '@/lib/tab';
 import { useSyncExternalStore } from 'react';
 import { z } from 'zod';
 
@@ -46,10 +48,15 @@ export const prefs = {
   },
   set(patch: Partial<Prefs>) {
     state = { ...state, ...patch };
-    localStorage.setItem(KEY, JSON.stringify(state));
+    saveLocal(KEY, JSON.stringify(state));
     for (const l of listeners) l();
   },
 };
+// Another tab changed a setting: it holds here too (and the next change here does not undo it).
+onOtherTabWrite(KEY, () => {
+  state = read();
+  for (const l of listeners) l();
+});
 export const usePrefs = () => useSyncExternalStore(prefs.subscribe, prefs.get);
 
 /** True when animations should jump to their end state. */

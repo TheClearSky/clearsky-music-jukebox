@@ -283,7 +283,8 @@ export function playAgain(q: QueueState, seed = q.seed + 1): QueueState {
   if (!q.ended) return q;
   if (q.upNext.length || q.forward.length) return next(q, false);
   const set = roundSongs(q);
-  if (!set.length) return q;
+  // M11a: after "Clear queue" the List is empty and Now ended: Play plays Now again (a new object, so it reloads).
+  if (!set.length) return !q.source.length && q.current ? { ...q, ended: false } : q;
   // Shuffled: a new order under the same spacing guard as a wrap, so the song that just ended never opens it.
   const order = q.shuffle ? nextRound({ ...q, seed }) : set;
   return {
@@ -294,8 +295,40 @@ export function playAgain(q: QueueState, seed = q.seed + 1): QueueState {
 
 /* ---------------- toggles ---------------- */
 
-export function addUpNext(q: QueueState, ids: string[], playNext: boolean): QueueState {
-  return { ...q, upNext: playNext ? [...ids, ...q.upNext] : [...q.upNext, ...ids] };
+/**
+ * One copy in the queue (M11 WP5 + ANSWERS-2026-12-19 D6 C, 2026-12-19: one copy for everyone, the user's own adds
+ * included; it overrides the earlier default "the queue is not covered" and J3's deliberate double add).
+ * `oneCopy: false` = the queue as it was before (a second add is a second copy; a List song also in Added by you shows
+ * dimmed). One switch.
+ */
+export const queueRules = { oneCopy: true };
+
+/**
+ * Play next (`playNext`: top of Added by you) / Add to queue (end of Added by you).
+ * One copy (default): a song already waiting MOVES instead of gaining a copy (D6 dry run: "find the key -> remove it
+ * there -> insert at Added by you"). It leaves where it was (Added by you, Left, or the replays after Previous) and
+ * goes to the top or the end of Added by you. Leaving Left this way is G4's promote: out of Left for this round only
+ * (not Removed). The playing song (Now) is already in the queue: adding it changes nothing, unless the list has ended.
+ */
+export function addUpNext(q: QueueState, ids: string[], playNext: boolean, oneCopy = queueRules.oneCopy): QueueState {
+  if (!oneCopy) return { ...q, upNext: playNext ? [...ids, ...q.upNext] : [...q.upNext, ...ids] };
+  const add = uniq(ids).filter((x) => q.ended || x !== q.current);
+  if (!add.length) return q;
+  const drop = new Set(add);
+  const upNext = without(q.upNext, drop);
+  return { ...q, upNext: playNext ? [...add, ...upNext] : [...upNext, ...add], remaining: without(q.remaining, drop), forward: without(q.forward, drop) };
+}
+
+/** What an add would do, for the toast: songs that moved (already waiting), the playing one (nothing to do), the new. */
+export function addOutcome(q: QueueState, ids: readonly string[], oneCopy = queueRules.oneCopy): { added: string[]; moved: string[]; playing: string[] } {
+  const out = { added: [] as string[], moved: [] as string[], playing: [] as string[] };
+  const waiting = new Set([...q.upNext, ...q.remaining, ...q.forward]);
+  for (const id of uniq(ids)) {
+    if (oneCopy && !q.ended && id === q.current) out.playing.push(id);
+    else if (oneCopy && waiting.has(id)) out.moved.push(id);
+    else out.added.push(id);
+  }
+  return out;
 }
 
 /** C1-C6: On = a new random order of Left (different from the one shown when 3+); Off = Left in list order. Never
@@ -370,14 +403,19 @@ export type RowKind = 'forward' | 'added' | 'left';
 /** One upcoming row. `dup`: a Left song that is also waiting in Added by you (shown dimmed; it won't play twice). */
 export type QueueRow = { kind: RowKind; id: string; i: number; dup: boolean };
 
-/** Every upcoming row, in card order: songs to replay (after Previous), Added by you, Left. Edits index this list. */
-export function queueRows(q: QueueState): QueueRow[] {
+/**
+ * Every upcoming row, in card order: songs to replay (after Previous), Added by you, Left. Edits index this list.
+ * One copy (queueRules): a Left song that is also in Added by you (a new List started while it waited there) is left
+ * out, so the card shows each song once; it plays once from Added by you. With the switch off it shows dimmed (`dup`).
+ */
+export function queueRows(q: QueueState, oneCopy = queueRules.oneCopy): QueueRow[] {
   const added = new Set(q.upNext);
-  return [
+  const rows: QueueRow[] = [
     ...q.forward.map((id, i) => ({ kind: 'forward' as const, id, i, dup: false })),
     ...q.upNext.map((id, i) => ({ kind: 'added' as const, id, i, dup: false })),
     ...q.remaining.map((id, i) => ({ kind: 'left' as const, id, i, dup: added.has(id) })),
   ];
+  return oneCopy ? rows.filter((r) => !r.dup) : rows;
 }
 
 /** What plays after Now, in order (dimmed duplicates left out), without changing the queue. */
@@ -496,6 +534,22 @@ export function promoteUpcoming(q: QueueState, k: number): QueueState {
 }
 
 /**
+ * M12 WP4 (P8 reorder, a guest's "move up / down"): move the k-th row `by` places inside its own part (replays, Added
+ * by you, or Left), clamped at the part's ends. Nothing else changes (no song joins or leaves any part).
+ */
+export function moveUpcoming(q: QueueState, k: number, by: number): QueueState {
+  const r = queueRows(q)[k];
+  if (!r || !by) return q;
+  const field = r.kind === 'forward' ? 'forward' : r.kind === 'added' ? 'upNext' : 'remaining';
+  const list = [...q[field]];
+  const to = Math.max(0, Math.min(list.length - 1, r.i + by));
+  if (to === r.i) return q;
+  list.splice(r.i, 1);
+  list.splice(to, 0, r.id);
+  return { ...q, [field]: list };
+}
+
+/**
  * Jump to the k-th row (G5, G6). An Added row plays now and every other Added row stays. A Left row plays now and the
  * Left rows above it go to Skipped (out of this round; `unskip` undoes it); Added rows are kept and play next.
  */
@@ -520,6 +574,23 @@ export function unskip(q: QueueState, ids: readonly string[]): QueueState {
 }
 
 export const clearUpNext = (q: QueueState): QueueState => ({ ...q, upNext: [] });
+
+/**
+ * M11a "Clear queue" (2026-12-19: "give a start new session option or a clear queue that does the same thing"): the
+ * playing song keeps playing (Now and Played stay); everything after it goes: Added by you, the replays after Previous,
+ * and the List (so the next round, Removed and Skipped go too). When Now ends the queue ends; Play then plays Now again.
+ * The List's name is kept ("Playing from" still says where the song came from); a radio stops topping up (origin
+ * 'other'). Nothing to clear: unchanged. Undo = put the state before back (the player does that).
+ */
+export function clearQueue(q: QueueState): QueueState {
+  if (!q.source.length && !q.upNext.length && !q.forward.length && !q.remaining.length) return q;
+  return { ...q, source: [], origin: 'other', remaining: [], upNext: [], forward: [], roundPlayed: [], removed: [], skipped: [], round: 1 };
+}
+
+/** M11 WP1 "Rest of the queue": Now, then every upcoming row in card order (replays, Added by you, Left), each once. */
+export function restOfQueue(q: QueueState): string[] {
+  return uniq([...(q.current ? [q.current] : []), ...queueRows(q).filter((r) => !r.dup).map((r) => r.id)]);
+}
 
 /**
  * M5 song radio: add songs to the END of the List and of Left. Nothing else changes: Now, Added by you, Played, the

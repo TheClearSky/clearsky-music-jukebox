@@ -1,0 +1,43 @@
+/* M11 WP1 + M11a: Save queue as playlist, Clear queue, Start new session (QueueSave.tsx). The paper of the Queue card:
+   ink #0b0a08 on paper #f4f1e8 (17.5:1), second ink #3d362d (>= 10:1 on the paper's darkest #ece3cf). Keys carry their
+   own paper so they read on any card. No green; cyan only as the focus ring on buttons; no animation of their own. */
+.qs-keys { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; margin-right: 6px; }
+.qs-key { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 12px; border: 1.5px solid #0b0a08; border-radius: 2px;
+  background: #f4f1e8; color: #0b0a08; font: 600 13px/1 var(--font-ui, system-ui); white-space: nowrap; }
+.qs-key.is-icon { width: 36px; padding: 0; justify-content: center; }
+.qs-key.is-ink { background: #0b0a08; color: #f4f1e8; }
+.qs-key[aria-expanded='true'] { background: #0b0a08; color: #f4f1e8; }
+.qs-key:disabled { border-color: #6b6255; color: #4a4238; cursor: not-allowed; }
+@media (hover: hover) { .qs-key:not(:disabled):not(.is-ink):hover { background: #0b0a08; color: #f4f1e8; } }
+.qs-key:focus-visible, .qs-link:focus-visible, .qs-seg:focus-visible, .qs-go:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+
+/* the choice popover (a PopMenu): two radio rows + the Save key */
+.qs-pop { width: min(330px, calc(100cqw - 16px)); }
+.qs-mi { gap: 10px; }
+.qs-radio { width: 18px; height: 18px; flex-shrink: 0; border: 1.75px solid #0b0a08; border-radius: 50%; display: inline-grid; place-items: center; }
+.qs-radio.is-on::after { content: ''; width: 9px; height: 9px; border-radius: 50%; background: #0b0a08; }
+.qs-n { flex-shrink: 0; min-width: 22px; text-align: right; font: 700 13px/1 var(--font-ui, system-ui); font-variant-numeric: tabular-nums; color: #0b0a08; }
+.qs-go { margin: 8px 6px 2px; min-height: 44px; padding: 0 12px; border-radius: 2px; background: #0b0a08; color: #f4f1e8; font: 700 14px/1.2 var(--font-ui, system-ui); text-align: center;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qs-go:disabled { background: #4a4238; cursor: not-allowed; }
+
+/* b · strip under the list */
+.qs-strip { flex-shrink: 0; margin: 0 14px 12px; padding: 10px 0 0; border-top: 3px double #0b0a08; color: #0b0a08; background: transparent; }
+.qs-strip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.qs-segs { display: inline-flex; border: 1.5px solid #0b0a08; border-radius: 2px; background: #f4f1e8; }
+.qs-seg { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 10px; color: #0b0a08; font: 600 13px/1 var(--font-ui, system-ui); white-space: nowrap; }
+.qs-seg + .qs-seg { border-left: 1.5px solid #0b0a08; }
+.qs-seg.is-on { background: #0b0a08; color: #f4f1e8; }
+.qs-seg.is-on .qs-n { color: #f4f1e8; }
+.qs-strip .qs-key.is-ink { margin-left: auto; }
+.qs-strip-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 8px; font-size: 12px; color: #3d362d; }
+.qs-strip-foot > span { margin-right: auto; }
+.qs-link { min-height: 32px; color: #0b0a08; font-weight: 700; font-size: 12.5px; text-decoration: underline; text-underline-offset: 3px; }
+
+/* c · slip at the top of the list */
+.qs-slip { margin: 8px 14px 4px; padding: 10px 12px; border: 1.5px solid #0b0a08; border-radius: 2px; background: #f4f1e8; color: #0b0a08; }
+.qs-slip-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 13px; }
+.qs-slip-h b { font: 800 16px/1.1 'Shippori Mincho B1', Georgia, serif; }
+.qs-slip-h span { color: #3d362d; }
+.qs-slip-keys { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.qs-slip-foot { display: flex; gap: 14px; margin-top: 4px; }

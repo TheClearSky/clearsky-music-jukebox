@@ -1,6 +1,6 @@
 import { useRef, type KeyboardEvent, type RefObject } from 'react';
-import { EQ_FREQS, EQ_MAX_DB, HIGHCUT, LOWCUT, PITCH_MAX, PRESETS, fmtHz, isNeutral, sound, toFreq, fromFreq, useSound, type Sound } from '@/player/sound';
-import { CTL, TOUCH_PAN_Y, bandKey, dbText, fitCanvas, levelAt, setBand, setPos, shortHz, sliderAria, sliderKey, speedHint, useDrag, useSpectrumLoop, xOfHz, hzOfX, type Ctl, type Frame } from './shared';
+import { EQ_FREQS, EQ_MAX_DB, HIGHCUT, LOWCUT, PITCH_MAX, PRESETS, fmtHz, isNeutral, toFreq, fromFreq, type Sound } from '@/player/sound';
+import { CTL, TOUCH_PAN_Y, bandKey, dbText, fitCanvas, levelAt, setBand, setPos, lockAria, shortHz, sliderAria, sliderKey, speedHint, useDrag, useSoundTarget, useSpectrumLoop, useTargetSound, xOfHz, hzOfX, type Ctl, type Frame } from './shared';
 import './sound-designs.css';
 
 /**
@@ -25,7 +25,8 @@ const FIELD = (() => {
 })();
 
 export function SoundSky() {
-  const s = useSound();
+  const sound = useSoundTarget();
+  const s = useTargetSound();
   const flat = isNeutral(s);
   const root = useRef<HTMLDivElement>(null);
   const skyCv = useRef<HTMLCanvasElement>(null);
@@ -34,21 +35,21 @@ export function SoundSky() {
   return (
     <div className="xs" ref={root}>
       <div className="xs-top">
-        <button type="button" role="switch" aria-checked={s.on} onClick={() => sound.set({ on: !s.on, preset: s.preset })} className="xs-power">
+        <button type="button" {...lockAria(sound)} role="switch" aria-checked={s.on} onClick={() => sound.set({ on: !s.on, preset: s.preset })} className="xs-power">
           <span className="xs-power-orb" aria-hidden />
           <span>
             <b>{s.on ? 'Effects on' : 'Effects off'}</b>
             <small>{s.on ? 'turn off to hear the original' : 'the original sound'}</small>
           </span>
         </button>
-        <button type="button" onClick={() => sound.preset('flat')} disabled={flat} className="xs-reset">
+        <button type="button" {...lockAria(sound)} onClick={() => sound.preset('flat')} disabled={flat} className="xs-reset">
           Reset the sky
         </button>
       </div>
 
       <div className="xs-presets" role="radiogroup" aria-label="Presets">
         {PRESETS.map((p) => (
-          <button key={p.id} type="button" role="radio" aria-checked={s.preset === p.id} onClick={() => sound.preset(p.id)} className="xs-chip">
+          <button key={p.id} type="button" {...lockAria(sound)} role="radio" aria-checked={s.preset === p.id} onClick={() => sound.preset(p.id)} className="xs-chip">
             <MiniSky eq={p.set.eq} />
             {p.name}
           </button>
@@ -63,7 +64,7 @@ export function SoundSky() {
 
       <div className={s.on ? 'xs-body' : 'xs-body xs-off'} inert={!s.on}>
         <h3 className="xs-h">
-          The constellation <span>each star is a band: drag it up to boost, down to cut</span>
+          The constellation {!sound.locked && <span>each star is a band: drag it up to boost, down to cut</span>}
         </h3>
         <Sky s={s} canvasRef={skyCv} />
         <div className="xs-legend" aria-hidden>
@@ -73,7 +74,7 @@ export function SoundSky() {
         </div>
 
         <h3 className="xs-h">
-          The orbits <span>drag a moon around its ring</span>
+          The orbits {!sound.locked && <span>drag a moon around its ring</span>}
         </h3>
         <Orbits s={s} />
 
@@ -132,14 +133,16 @@ function Sky({ s, canvasRef }: { s: Sound; canvasRef: RefObject<HTMLCanvasElemen
 }
 
 function Star({ i, s, hidden }: { i: number; s: Sound; hidden: boolean }) {
+  const sound = useSoundTarget();
   const g = s.eq[i];
   const drag = useDrag(
     (e) => ((e.currentTarget as HTMLElement).parentElement as HTMLElement).getBoundingClientRect(),
-    (e, from) => setBand(i, dbOfY(((e.clientY - from.data.top) / from.data.height) * 100), sound.get(), EQ_MAX_DB),
+    (e, from) => setBand(i, dbOfY(((e.clientY - from.data.top) / from.data.height) * 100), sound.get(), EQ_MAX_DB, sound),
   );
   const size = 16 + Math.abs(g) * 1.2;
   return (
     <div
+      {...lockAria(sound)}
       role="slider"
       tabIndex={0}
       aria-label={`${fmtHz(EQ_FREQS[i])} star`}
@@ -150,8 +153,8 @@ function Star({ i, s, hidden }: { i: number; s: Sound; hidden: boolean }) {
       aria-orientation="vertical"
       className={`xs-star ${g > 0 ? 'is-up' : g < 0 ? 'is-down' : ''} ${hidden ? 'is-hidden' : ''}`}
       style={{ left: `${XS[i] * 100}%`, top: `${yOfDb(g)}%`, ['--sz' as string]: `${size}px` }}
-      onKeyDown={(e) => bandKey(e, i, sound.get(), EQ_MAX_DB)}
-      onDoubleClick={() => setBand(i, 0, sound.get(), EQ_MAX_DB)}
+      onKeyDown={(e) => bandKey(e, i, sound.get(), EQ_MAX_DB, sound)}
+      onDoubleClick={() => setBand(i, 0, sound.get(), EQ_MAX_DB, sound)}
       {...drag}
     >
       <svg viewBox="-10 -10 20 20" aria-hidden>
@@ -163,6 +166,7 @@ function Star({ i, s, hidden }: { i: number; s: Sound; hidden: boolean }) {
 }
 
 export function Curtain({ side, s, x }: { side: 'low' | 'high'; s: Sound; x: number }) {
+  const sound = useSoundTarget();
   const c = side === 'low' ? CTL.lowcut : CTL.highcut;
   const range = side === 'low' ? LOWCUT : HIGHCUT;
   const drag = useDrag(
@@ -180,10 +184,10 @@ export function Curtain({ side, s, x }: { side: 'low' | 'high'; s: Sound; x: num
     <>
       <div className={`xs-curtain is-${side}`} style={side === 'low' ? { width: `${x * 100}%` } : { left: `${x * 100}%` }} aria-hidden />
       <div
-        {...sliderAria(c, s, side === 'low' ? 'Low cut (left curtain)' : 'High cut (right curtain)')}
+        {...lockAria(sound)} {...sliderAria(c, s, side === 'low' ? 'Low cut (left curtain)' : 'High cut (right curtain)')}
         className={`xs-grip is-${side} ${off ? 'is-off' : ''}`}
         style={{ left: `${x * 100}%`, ...TOUCH_PAN_Y }}
-        onKeyDown={(e) => sliderKey(e, c, sound.get())}
+        onKeyDown={(e) => sliderKey(e, c, sound.get(), sound)}
         onDoubleClick={() => sound.set(c.reset)}
         {...drag}
       >
@@ -209,6 +213,7 @@ export function oArc(p0: number, p1: number, r: number) {
 }
 
 function Orbits({ s }: { s: Sound }) {
+  const sound = useSoundTarget();
   const drag = useDrag(
     (e) => {
       const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -224,7 +229,7 @@ function Orbits({ s }: { s: Sound }) {
       const c = ORBITS[ring];
       const prev = c.pos(sound.get());
       const p = Math.abs(a) > O1 ? (prev > 0.5 ? 1 : 0) : (a - O0) / (O1 - O0);
-      setPos(c, p);
+      setPos(c, p, sound);
     },
   );
   return (
@@ -258,10 +263,10 @@ function Orbits({ s }: { s: Sound }) {
           return (
             <div
               key={c.key}
-              {...sliderAria(c, s)}
+              {...lockAria(sound)} {...sliderAria(c, s)}
               className={`xs-moon ${Math.abs(c.pos(s) - c.home) > 0.003 ? 'is-set' : ''}`}
               style={{ left: `${(x / 300) * 100}%`, top: `${(y / 300) * 100}%` }}
-              onKeyDown={(e) => sliderKey(e, c, sound.get())}
+              onKeyDown={(e) => sliderKey(e, c, sound.get(), sound)}
               onDoubleClick={() => sound.set(c.reset)}
             />
           );
@@ -289,11 +294,12 @@ function Orbits({ s }: { s: Sound }) {
 /* ---------- pitch moon ---------- */
 const M_TOP = 10, M_SPAN = 80;
 export function PitchMoon({ s }: { s: Sound }) {
+  const sound = useSoundTarget();
   const c = CTL.pitch;
   const yOf = (st: number) => M_TOP + (1 - (st + PITCH_MAX) / (2 * PITCH_MAX)) * M_SPAN;
   const drag = useDrag(
     (e) => (e.currentTarget as HTMLElement).getBoundingClientRect(),
-    (e, from) => setPos(c, 1 - (((e.clientY - from.data.top) / from.data.height) * 100 - M_TOP) / M_SPAN),
+    (e, from) => setPos(c, 1 - (((e.clientY - from.data.top) / from.data.height) * 100 - M_TOP) / M_SPAN, sound),
     undefined,
     { touch: 'y', handle: '[role="slider"]' },
   );
@@ -308,7 +314,7 @@ export function PitchMoon({ s }: { s: Sound }) {
             {t === 0 ? '0' : t > 0 ? `+${t}` : `−${-t}`}
           </span>
         ))}
-        <div {...sliderAria(c, s, 'Pitch (the moon)')} className={`xs-pmoon ${s.pitch < 0 ? 'is-set' : ''}`} style={{ top: `${yOf(s.pitch)}%` }} onKeyDown={(e) => sliderKey(e, c, sound.get())} />
+        <div {...lockAria(sound)} {...sliderAria(c, s, 'Pitch (the moon)')} className={`xs-pmoon ${s.pitch < 0 ? 'is-set' : ''}`} style={{ top: `${yOf(s.pitch)}%` }} onKeyDown={(e) => sliderKey(e, c, sound.get(), sound)} />
       </div>
       <p className="xs-unit-name">Pitch: {c.text(s)}</p>
       <p className="xs-unit-hint">moon up = higher, below the horizon = lower; same speed</p>
@@ -318,20 +324,21 @@ export function PitchMoon({ s }: { s: Sound }) {
 
 /* ---------- speed comet ---------- */
 export function Comet({ s, keepToggle = true }: { s: Sound; keepToggle?: boolean }) {
+  const sound = useSoundTarget();
   const c = CTL.speed;
   const p = c.pos(s);
   const drag = useDrag(
     (e) => (e.currentTarget as HTMLElement).getBoundingClientRect(),
-    (e, from) => setPos(c, (e.clientX - from.data.left - 14) / (from.data.width - 28)),
+    (e, from) => setPos(c, (e.clientX - from.data.left - 14) / (from.data.width - 28), sound),
     undefined,
     { touch: 'x' },
   );
-  const key = (e: KeyboardEvent) => sliderKey(e, c, sound.get());
+  const key = (e: KeyboardEvent) => sliderKey(e, c, sound.get(), sound);
   return (
     <div className="xs-unit">
       <div className="xs-comet-track" style={TOUCH_PAN_Y} {...drag} onDoubleClick={() => sound.set(c.reset)}>
         <span className="xs-comet-mid" aria-hidden />
-        <div {...sliderAria(c, s, 'Speed (the comet)')} className="xs-comet" style={{ left: `calc(14px + ${p} * (100% - 28px))`, ['--tail' as string]: `${20 + s.speed * 50}px` }} onKeyDown={key} />
+        <div {...lockAria(sound)} {...sliderAria(c, s, 'Speed (the comet)')} className="xs-comet" style={{ left: `calc(14px + ${p} * (100% - 28px))`, ['--tail' as string]: `${20 + s.speed * 50}px` }} onKeyDown={key} />
         <span className="xs-comet-end is-l" aria-hidden>
           0.5× slower
         </span>
@@ -342,7 +349,7 @@ export function Comet({ s, keepToggle = true }: { s: Sound; keepToggle?: boolean
       <p className="xs-unit-name">Speed: {c.text(s)}</p>
       <p className="xs-unit-hint">{speedHint(s)}</p>
       {keepToggle && (
-        <button type="button" role="switch" aria-checked={s.keepPitch} onClick={() => sound.set({ keepPitch: !s.keepPitch })} className="xs-keep">
+        <button type="button" {...lockAria(sound)} role="switch" aria-checked={s.keepPitch} onClick={() => sound.set({ keepPitch: !s.keepPitch })} className="xs-keep">
           <span className="xs-keep-star" aria-hidden />
           Keep pitch when changing speed: <b>{s.keepPitch ? 'on' : 'off'}</b>
         </button>

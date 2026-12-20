@@ -6,7 +6,10 @@
  * Guards (so it can never loop):
  *  - one restart at a time: a second press while one runs gets the same promise;
  *  - the automatic try needs the page to have come back (`arm`), fires at most ONCE per arm, only while the path is not
- *    direct, only inside the arm window, and never sooner than `minGapMs` after the last restart of any kind.
+ *    direct, only inside the arm window, and never sooner than `minGapMs` after the last restart of any kind;
+ *  - it first gives the old path `holdMs` to heal. A page that froze for some seconds (a busy computer, a covered window)
+ *    reads "not direct" until the next heartbeat, 2 s later, and a restart then would throw a good link away
+ *    (2026-12-19: "the disconnect was real").
  */
 
 export type ReconnectResult = 'ok' | 'nothing' | 'failed';
@@ -23,10 +26,17 @@ export function createReconnector(deps: {
   minGapMs?: number;
   /** How long after the page comes back the automatic try may still fire (the dead path can take a few seconds to show). */
   armMs?: number;
+  /** Not direct for this long before the automatic try (0 = at once). */
+  holdMs?: number;
+  later?: (cb: () => void, ms: number) => void;
 }) {
   const now = deps.now ?? Date.now;
   const minGap = deps.minGapMs ?? 20_000;
   const armMs = deps.armMs ?? 15_000;
+  const holdMs = deps.holdMs ?? 3000;
+  const later = deps.later ?? ((cb: () => void, ms: number) => void setTimeout(cb, ms));
+  /** Since when the path is not direct (null = it is). */
+  let badSince: number | null = null;
   let running: Promise<ReconnectResult> | null = null;
   let lastAt = -Infinity;
   let armedUntil = 0;
@@ -73,12 +83,18 @@ export function createReconnector(deps: {
     /** Called on every view change: fires the armed try once when the path is not direct. */
     check(notDirect: boolean): Promise<ReconnectResult> | null {
       const t = now();
+      if (!notDirect) badSince = null;
       if (!notDirect || armedUntil === 0) return null;
-      if (t > armedUntil) {
+      if (badSince === null) {
+        badSince = t;
+        if (holdMs > 0) later(() => void (badSince !== null && this.check(true)), holdMs + 50);
+      }
+      // (a path that goes at the very end of the window still gets its wait)
+      if (t > armedUntil + (holdMs && holdMs + 100)) {
         armedUntil = 0;
         return null;
       }
-      if (running || t - lastAt < minGap) return null;
+      if (running || t - lastAt < minGap || t - badSince < holdMs) return null;
       armedUntil = 0;
       autoTries++;
       return run('visible');

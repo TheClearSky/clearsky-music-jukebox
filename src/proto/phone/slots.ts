@@ -8,7 +8,9 @@ import type { BarAddon } from '../bar';
  * (phone.css); PC widths keep the shell as it is.
  */
 export type PhoneBarCtx = { onOpen: () => void; onQueue: () => void; queueOpen: boolean; onSound: () => void; soundOpen: boolean; addon?: BarAddon };
-export type PhoneCardCtx = { nFilters: number; sentOpen: boolean; toggleSentence: () => void; openSheet: (from: HTMLElement) => void; sheetOpen: boolean };
+/** `filterRows` (M11 WP2 + WP3): more rows for the "Filters ▾" menu (the saves and your saved filters), given the menu's
+ * close and its key (to hang a form from). Absent = the menu as before. */
+export type PhoneCardCtx = { nFilters: number; sentOpen: boolean; toggleSentence: () => void; openSheet: (from: HTMLElement) => void; sheetOpen: boolean; filterRows?: (close: () => void, anchor: () => HTMLElement | null) => ReactNode };
 export type PhoneTabsCtx = { tabs: { id: string; label: string }[]; tab: string; pick: (id: string) => void; onOpenNp: () => void; bar: PhoneBarCtx };
 export type PhoneSlots = {
   /** Root class (scopes the board-only CSS), e.g. `ph ph-menu`. */

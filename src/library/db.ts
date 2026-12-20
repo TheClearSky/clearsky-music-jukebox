@@ -17,7 +17,9 @@ export const DB_NAME = 'clearsky-music-jukebox-library';
  * 6: sound profiles (M5 signal maths) and CLAP embeddings (M5). */
 export const DB_VERSION = 6;
 
-export type Like = { trackKey: string; at: number };
+/** `inSession`: liked while it played from another device in Listen together (M13 WP-D, Q6 A: it still lands in this
+ *  listener's own likes by trackKey, so on this device's own copy when it has one). */
+export type Like = { trackKey: string; at: number; inSession?: true };
 export type Playlist = { id: string; name: string; createdAt: number; updatedAt: number; items: string[] /* trackKeys */ };
 /** UI actions for stats (product.md 4.3 `events`): like/unlike, playlist create/add/remove/rename/delete. */
 export type AppEvent = { t: number; type: string; a?: string; b?: string };

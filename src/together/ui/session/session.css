@@ -1,0 +1,30 @@
+/* M13 WP-H: the few rules the session library's screens need on top of the app's own classes (the Songs page, the Sound
+   card and the Add to playlist dialog carry their look). No new colours: each rule uses the surface's own. */
+
+/* Sound card: whose sound it is. Plain text on the card, never faded; a locked control says so by its cursor too. */
+.xs.ss-owner-line { padding-block: 14px 0; font-size: 13px; line-height: 1.4; color: var(--paper); }
+.ss-owner-line svg { display: inline; vertical-align: -1px; }
+.ss-owner-line .xb-reset { margin-top: 8px; }
+.ss-owner.is-locked :is(button, [role='slider'], .xb-track, .xs-moonbox, .xs-comet-track, .xs-sky):not(.ss-ask) { cursor: not-allowed; }
+/* (the owner's effects are off: the normal panel fades its body; locked text must stay readable) */
+.ss-owner.is-locked .xs-off { opacity: 1; filter: none; }
+
+/* the share dialog's song list: rows of the dialog with a tick */
+.ss-share { max-height: min(640px, calc(100dvh - 48px)); }
+.ss-pick { height: min(308px, 42dvh); min-height: 88px; }
+.ss-pick-row { display: flex; align-items: center; gap: 10px; width: 100%; height: 44px; }
+.ss-tick { display: grid; place-items: center; flex-shrink: 0; width: 18px; height: 18px; border: 1.5px solid currentColor; border-radius: 2px; font-size: 12px; font-weight: 800; }
+.ss-bar { display: block; width: 100%; height: 6px; margin: 8px 0; accent-color: #d9a93c; }
+.ss-share .cv-add-go:disabled { background: transparent; color: inherit; box-shadow: inset 0 0 0 1px currentColor; cursor: default; }
+.ss-share .cv-add-row { min-height: 44px; }
+
+/* the timing slider takes the popover's width (the volume one is a short key beside Next) */
+.tg-vol.ss-timing { width: 100%; margin: 10px 0 4px; }
+
+/* phones: the same things, tall enough for a thumb (>= 40 px) */
+@media (pointer: coarse) {
+  .ss-search { min-height: 42px; }
+  .ss-search input { align-self: stretch; }
+  .ss-time summary { padding-block: 12px; }
+  .ss-timing .tg-seek { height: 40px; background-size: 100% 4px; background-position: center; background-repeat: no-repeat; }
+}

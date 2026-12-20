@@ -95,6 +95,7 @@ const h = vi.hoisted(() => {
 vi.mock('@/library/store', () => ({
   libraryDb: async () => h.db,
   libraryStore: { get: () => h.lib },
+  keyOfCopy: () => null,
   sessionFiles: new Map(),
   coverUrl: async () => null,
 }));

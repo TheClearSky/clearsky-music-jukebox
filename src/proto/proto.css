@@ -84,6 +84,12 @@
 .px-qlink { flex-shrink: 0; font-size: 12px; color: #f4e2a6; text-decoration: underline; text-underline-offset: 3px; }
 @media (hover: hover) { .px-qlink:hover { color: #fff1c2; } }
 .px-qtag { margin-right: 4px; color: #d9a93c; }
+/* whose song (ByTag). Text on its own colour: 11.1:1, 9.1:1, 7.4:1, the same on black rows and on paper cards */
+.by-tag { display: inline-block; margin-right: 5px; padding: 0 6px; border-radius: 3px; font-size: 11px; font-weight: 700; line-height: 15px; }
+.by-tag + .by-tag { margin-left: -3px; }
+.by-tag.is-you { background: #e6bd55; color: #0b0a08; }
+.by-tag.is-host { background: #4a35a0; color: #fff; }
+.by-tag.is-guest { background: #8f3d0e; color: #fff; }
 .px-q-row.is-dim { opacity: .5; }
 .px-qend { padding: 10px 16px 4px; font-size: 13px; color: #d8cdea; }
 .px-qend.is-stop { margin: 10px 16px 0; padding: 8px 12px; border-radius: 10px; color: #f4e2a6; background: rgb(217 169 60 / .1); border: 1px solid rgb(217 169 60 / .4); }
@@ -126,11 +132,11 @@
 
 /* toast */
 .px-toast { position: absolute; left: 50%; bottom: 96px; z-index: 60; translate: -50% 0; padding: 9px 16px; border-radius: 999px; font-size: 13px; color: #000; background: #f4e2a6;
-  box-shadow: 0 10px 30px rgb(0 0 0 / .5); white-space: nowrap; max-width: calc(100% - 32px); overflow: hidden; text-overflow: ellipsis; animation: px-toast 1.8s cubic-bezier(.2,.8,.2,1) both; }
+  box-shadow: 0 10px 30px rgb(0 0 0 / .5); width: max-content; max-width: min(560px, calc(100% - 32px)); line-height: 1.35; animation: px-toast 1.8s cubic-bezier(.2,.8,.2,1) both; }
 .px-toast.has-act { animation-duration: 5s; }
 /* M14 phone survey: a long message pushed the action (Undo) out of the toast; the message now ellipsises before it */
 .px-toast.has-act { display: flex; align-items: center; }
-.px-toast-msg { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.px-toast-msg { min-width: 0; }
 .px-toast.has-act .px-toast-act { flex-shrink: 0; }
 .px-toast-act { margin-left: 12px; font-weight: 700; color: #0b0a08; text-decoration: underline; text-underline-offset: 3px; }
 @keyframes px-toast { 0% { opacity: 0; transform: translateY(10px); } 12%, 82% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translateY(-4px); } }

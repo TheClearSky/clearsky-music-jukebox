@@ -1,5 +1,6 @@
 import type { Track } from '@/library/model';
 import type { ListOrigin } from '@/player/queue';
+import { uniqKeys } from '@/library/copies';
 import type { ChatDeps } from './deps';
 
 /**
@@ -18,7 +19,7 @@ export const fold = (s: string) => s.normalize('NFKD').replace(/\p{M}+/gu, '').t
 const THIS = /^(this|this song|this one|that|that song|current|current song|the current song|playing|the playing song|now playing|is|ye|yeh|is gaane|ye gaana|yeh gaana|isi)$/;
 export const meansThis = (s: string | undefined) => s !== undefined && THIS.test(fold(s));
 
-const PL_FILLER = /\b(my|meri|mera|the|playlist|playlists|wali|wala|list|songs?)\b/g;
+const PL_FILLER = /\b(my|meri|mera|the|playlist|playlists|wali|wala|list|songs?|folder|folders)\b/g;
 const plName = (s: string) => fold(s).replace(PL_FILLER, ' ').replace(/\s+/g, ' ').trim();
 const LIKED = /^(liked|liked songs|likes|favourites|favorites|favs|hearted|pasand)$/;
 
@@ -41,7 +42,8 @@ function findPlaylist(name: string, deps: ChatDeps, temp: TempList | null): Reso
     return { songs, label: 'Liked songs', origin: 'playlist', kind: 'playlist', shuffle: deps.player().shuffle, playlistId: 'liked' };
   }
   const byKey = new Map(deps.tracks().map((t) => [t.trackKey, t]));
-  const lists = deps.playlists();
+  // Saved playlists first, then the linked folders' playlists (M11 WP5: "play my road trips folder"); id "folder:<id>".
+  const lists = [...deps.playlists(), ...(deps.folders?.() ?? []).map((f) => ({ ...f, id: `folder:${f.id}` }))];
   const scored = lists
     .map((p) => {
       const have = plName(p.name);
@@ -55,7 +57,7 @@ function findPlaylist(name: string, deps: ChatDeps, temp: TempList | null): Reso
   }
   const best = scored[0]?.p;
   if (!best) return null;
-  return { songs: best.items.map((k) => byKey.get(k)).filter((t): t is Track => !!t), label: best.name, origin: 'playlist', kind: 'playlist', shuffle: deps.player().shuffle, playlistId: best.id };
+  return { songs: uniqKeys(best.items).map((k) => byKey.get(k)).filter((t): t is Track => !!t), label: best.name, origin: 'playlist', kind: 'playlist', shuffle: deps.player().shuffle, playlistId: best.id };
 }
 
 function findArtist(name: string, deps: ChatDeps): Resolved | null {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import type { ArtistGroup } from '../kit';
 import { Cover } from '../kit';
 
@@ -129,4 +129,25 @@ export function useDragScroll(ref: RefObject<HTMLElement | null>) {
     };
   }, [ref]);
   return edges;
+}
+
+/**
+ * M14 filter leftovers (2026-12-19): on short phone screens the artist bar (and the strips under it) scroll away with
+ * the song list (ProtoA3 hands them to SongList's `head`). The switch is `phoneFit.artistBarScrolls` (src/app/phoneFit.ts),
+ * which sets `abar-away` on <html>; the screen test is a media query so turning the phone or resizing follows it.
+ */
+export const BAR_AWAY_QUERY = '(max-height: 699.98px) and (max-width: 767.98px)';
+export function barScrollsAway(doc: Document | undefined = typeof document === 'undefined' ? undefined : document): boolean {
+  if (!doc || !doc.documentElement.classList.contains('abar-away')) return false;
+  const mm = doc.defaultView?.matchMedia;
+  return typeof mm === 'function' && mm.call(doc.defaultView, BAR_AWAY_QUERY).matches;
+}
+const subscribeAway = (cb: () => void) => {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {};
+  const mq = window.matchMedia(BAR_AWAY_QUERY);
+  mq.addEventListener('change', cb);
+  return () => mq.removeEventListener('change', cb);
+};
+export function useBarScrollsAway(): boolean {
+  return useSyncExternalStore(subscribeAway, () => barScrollsAway(), () => false);
 }

@@ -1,3 +1,4 @@
+import { tooLongToAnalyse } from '@/analysis/heavy';
 import { useSyncExternalStore } from 'react';
 import { decodeToMono } from '@/analysis/analysisClient';
 import { analysisQueue } from '@/analysis/analysisService';
@@ -58,7 +59,7 @@ export function signalQueue(): AnalysisQueue<SignalResult> {
       exclusive(async () => {
         if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
         const t = trackByKey(key);
-        if (!t) return 'skip' as const;
+        if (!t || tooLongToAnalyse(t)) return 'skip' as const;
         const file = await readTrackFile(t, { prompt: false }).catch(() => null);
         if (!file) return 'skip' as const;
         const db = await libraryDb();
@@ -96,7 +97,7 @@ export async function readableKeys(): Promise<string[]> {
       if (st === 'granted') ok.add(f.id);
     } else if (sessionFiles.has(f.id)) ok.add(f.id);
   }
-  return lib.tracks.filter((t) => !t.unplayable && ok.has(t.folderId)).map((t) => t.trackKey);
+  return lib.tracks.filter((t) => !t.unplayable && !tooLongToAnalyse(t) && ok.has(t.folderId)).map((t) => t.trackKey);
 }
 
 /** Queue every readable song without a profile (cheap: one key scan, no per-song waits for finished songs). */

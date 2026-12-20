@@ -25,6 +25,8 @@ export type AnalysisQueue<R = SongAnalysis> = {
   state(): QueueState;
   subscribe(fn: () => void): () => void;
   onResult(fn: (a: R) => void): () => void;
+  /** A song that will get no result now: it cannot be read, or the analysis failed. */
+  onGiveUp(fn: (trackKey: string) => void): () => void;
   /** Tell result listeners about a result made elsewhere (M5's signal queue saves M9 analyses too). */
   announce(a: R): void;
   /** Resolves when the queue is empty and idle (tests, scripts). */
@@ -39,7 +41,7 @@ export function createJobQueue<R>(deps: QueueDeps<R>): AnalysisQueue<R> {
   let pending: string[] = [];
   let st: QueueState = { running: false, paused: false, pending: 0, current: null, done: 0, failed: 0, skipped: 0 };
   let abort: AbortController | null = null;
-  const listeners = new Set<() => void>(), results = new Set<(a: R) => void>();
+  const listeners = new Set<() => void>(), results = new Set<(a: R) => void>(), givenUp = new Set<(key: string) => void>();
   let drainWaiters: (() => void)[] = [];
   const set = (patch: Partial<QueueState>) => {
     st = { ...st, ...patch, pending: pending.length };
@@ -69,15 +71,20 @@ export function createJobQueue<R>(deps: QueueDeps<R>): AnalysisQueue<R> {
         abort = new AbortController();
         try {
           const r = await deps.analyse(key, abort.signal);
-          if (r === 'skip') set({ skipped: st.skipped + 1 });
-          else {
+          if (r === 'skip') {
+            set({ skipped: st.skipped + 1 });
+            for (const f of givenUp) f(key);
+          } else {
             await deps.save(r);
             set({ done: st.done + 1 });
             for (const f of results) f(r);
           }
         } catch (e) {
           if (abort.signal.aborted) pending.unshift(key); // paused mid-song: try it again first
-          else set({ failed: st.failed + 1 });
+          else {
+            set({ failed: st.failed + 1 });
+            for (const f of givenUp) f(key);
+          }
         } finally {
           abort = null;
           set({ current: null });
@@ -114,6 +121,10 @@ export function createJobQueue<R>(deps: QueueDeps<R>): AnalysisQueue<R> {
     subscribe(fn) {
       listeners.add(fn);
       return () => listeners.delete(fn);
+    },
+    onGiveUp(fn) {
+      givenUp.add(fn);
+      return () => givenUp.delete(fn);
     },
     onResult(fn) {
       results.add(fn);

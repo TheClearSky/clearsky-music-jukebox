@@ -2,10 +2,14 @@ import { useSyncExternalStore } from 'react';
 import type MiniSearch from 'minisearch';
 import { folderPermission } from '@theclearsky/easy-folder-management-ui';
 import { openLibraryDb, type LibraryDb, type StoredFolder } from './db';
+import { isSessionCover, sessionCoverUrl } from './sessionCovers';
+import { keepStorage } from '@/lib/keepStorage';
+import { trackKeyOf } from './identity';
 import type { Track } from './model';
 import type { ScanProgress } from './scan';
 import { startScan, type ScanHandle } from './scanClient';
 import { buildIndex, loadIndex, patchIndex, trackId } from './search';
+import { buildCopies, EMPTY_COPIES, type CopyIndex } from './copies';
 
 /**
  * The library as the UI sees it. One module-level store (useSyncExternalStore), loaded from IndexedDB on
@@ -17,6 +21,9 @@ export type LibraryState = {
   ready: boolean;
   folders: (StoredFolder & { access: FolderAccessState })[];
   tracks: Track[];
+  /** M11 WP5: every file of every shown song, by song (trackKey) and by linked folder (path order). `tracks` shows one
+   * copy of each song; this keeps where all the copies are (the Folder filter, folder playlists). copies.ts. */
+  copies: CopyIndex;
   index: MiniSearch | null;
   /** The folder being scanned. Its live progress (every ~200 ms) is in `scanProgressStore`, apart from this state, so a
    * progress tick re-renders only what shows it, not every screen that reads the library (M14 item 7). */
@@ -24,7 +31,9 @@ export type LibraryState = {
   error: string | null;
 };
 
-let state: LibraryState = { ready: false, folders: [], tracks: [], index: null, scan: null, error: null };
+let state: LibraryState = { ready: false, folders: [], tracks: [], copies: EMPTY_COPIES, index: null, scan: null, error: null };
+/** Every stored file of a linked folder (all copies), by trackId: what `copies` is built from. */
+let allRows = new Map<string, Track>();
 const listeners = new Set<() => void>();
 const set = (patch: Partial<LibraryState>) => {
   state = { ...state, ...patch };
@@ -192,9 +201,11 @@ function applyScanned(incoming: Track[]): void {
   const canPlay = new Set(state.folders.filter((f) => f.access === 'granted' || f.access === 'session').map((f) => f.id));
   const tracks = mergeScanned(state.tracks, incoming, known, (id) => canPlay.has(id));
   if (tracks === state.tracks) return;
+  for (const t of incoming) if (known.has(t.folderId)) allRows.set(trackId(t), t);
+  const copies = buildCopies([...allRows.values()]);
   const t0 = performance.now();
   const index = state.index ? patchIndex(state.index, state.tracks, tracks) : buildIndex(tracks);
-  set({ tracks, index });
+  set({ tracks, copies, index });
   // React renders the change in a microtask; the next task sees the join's whole cost.
   setTimeout(() => (joinCost = performance.now() - t0), 0);
 }
@@ -216,12 +227,24 @@ async function mergeOverlappingFolders(): Promise<void> {
   for (const id of drop) await deleteFolder(id);
 }
 
+/** The song behind a file id, also when another copy of the song is the one shown. */
+export const keyOfCopy = (id: string): string | null => allRows.get(id)?.trackKey ?? null;
+
 /** Delete a folder, its songs and any cover no other song uses. Likes, playlists, stats and analyses are kept
  * (they hang off trackKey), so linking the folder again brings everything back. */
 async function deleteFolder(folderId: string): Promise<void> {
   const d = await db();
   const tx = d.transaction(['folders', 'tracks', 'covers', 'meta'], 'readwrite');
   const tracks = tx.objectStore('tracks');
+  // A song whose tags were corrected keeps its first key (its likes hang on it). Read fresh, it would get another one:
+  // remember which key it had, for when the folder comes back.
+  const meta = tx.objectStore('meta');
+  const kept = { ...((await meta.get('keptKeys')) as Record<string, string> | undefined) };
+  for (const t of await tracks.index('byFolder').getAll(folderId)) {
+    const fresh = trackKeyOf(t.artist, t.title, t.durationMs);
+    if (fresh !== t.trackKey) kept[fresh] = t.trackKey;
+  }
+  if (Object.keys(kept).length) await meta.put(kept, 'keptKeys');
   for (const k of await tracks.index('byFolder').getAllKeys(folderId)) await tracks.delete(k);
   await tx.objectStore('folders').delete(folderId);
   const used = new Set((await tracks.getAll()).map((t) => t.coverId).filter((c): c is string => !!c));
@@ -249,7 +272,10 @@ async function reload(extra: Partial<LibraryState> = {}): Promise<void> {
   const canPlay = new Set(folders.filter((f) => f.access === 'granted' || f.access === 'session').map((f) => f.id));
   const known = new Set(folders.map((f) => f.id));
   // Songs of a folder that no longer exists (a scan that was still writing when it was removed) never show.
-  const tracks = uniqueTracks(all.filter((t) => known.has(t.folderId)), (id) => canPlay.has(id));
+  const linked = all.filter((t) => known.has(t.folderId));
+  const tracks = uniqueTracks(linked, (id) => canPlay.has(id));
+  allRows = new Map(linked.map((t) => [trackId(t), t]));
+  const copies = buildCopies(linked);
   let index: MiniSearch | null = null;
   try {
     // The saved index lists every copy; when copies were folded together, build one over what is shown.
@@ -257,7 +283,12 @@ async function reload(extra: Partial<LibraryState> = {}): Promise<void> {
   } catch {
     index = tracks.length ? buildIndex(tracks) : null;
   }
-  set({ ready: true, folders, tracks, index, ...extra });
+  set({ ready: true, folders, tracks, copies, index, ...extra });
+}
+
+/** A first scan that the page did not live to finish goes on at the next visit (never one the user stopped). */
+async function finishScans(): Promise<void> {
+  for (const f of state.folders) if (f.handle && f.access === 'granted' && f.lastScanAt === null && !f.stopped) await library.rescan(f.id).catch(() => {});
 }
 
 export type LinkResult = { kind: 'added' } | { kind: 'same'; name: string } | { kind: 'inside'; name: string } | { kind: 'replaced'; names: string[] };
@@ -267,7 +298,8 @@ export const library = {
     mergeOverlappingFolders()
       .catch(() => {})
       .then(() => reload())
-      .catch((e: unknown) => set({ ready: true, error: String(e) })),
+      .then(() => void finishScans())
+      .catch((e: unknown) => set({ ready: true, error: `The library could not be opened: ${e instanceof Error ? e.message : String(e)}` })),
 
   /**
    * Link a folder picked with Chrome's folder picker (handle kept, survives reloads). The same folder again just
@@ -293,6 +325,7 @@ export const library = {
       await deleteFolder(r.id);
     }
     const id = crypto.randomUUID();
+    keepStorage();
     await d.put('folders', { id, name: handle.name, linkedAt: Date.now(), lastScanAt: null, trackCount: 0, handle });
     await reload();
     await library.rescan(id);
@@ -330,52 +363,66 @@ export const library = {
     return granted;
   },
 
+  /** Scans take turns: another folder's scan is waited for (it used to be cut off, and its songs stayed away). The same
+   * folder again starts over. */
   async rescan(folderId: string, files?: File[]): Promise<void> {
-    const f = (await (await db()).get('folders', folderId)) ?? null;
-    if (!f) return;
-    current?.cancel();
-    const source = f.handle ? { folderId, handle: f.handle } : { folderId, files: files ?? [...(sessionFiles.get(folderId)?.values() ?? [])] };
-    setProgress({ folderId, progress: { phase: 'listing', found: 0, done: 0, added: 0, updated: 0, unchanged: 0, failed: 0, removed: 0 } });
-    set({ scan: { folderId }, error: null });
-    // Songs show while the scan runs (batches join the list about once a second); a scan that another one replaced
-    // stops updating the screen at once.
-    joinCost = 0;
-    const batcher = scanBatcher(
-      (tracks) => current === handle && applyScanned(tracks),
-      () => Math.max(scanTuning.flushMs, joinCost / scanTuning.maxShare),
-    );
-    const handle: ScanHandle = startScan(
-      source,
-      (progress) => current === handle && setProgress({ folderId, progress }),
-      (tracks) => current === handle && batcher.add(tracks),
-    );
-    current = handle;
-    try {
-      await handle.done;
-    } catch (e) {
-      set({ error: e instanceof Error ? e.message : String(e) });
-    } finally {
-      batcher.stop();
-      if (current === handle) current = null;
-      // The final list comes from the database (the source of truth), in the same update that ends the scan. A newer
-      // scan already running keeps its own progress.
-      try {
-        await reload(current ? {} : { scan: null });
-      } finally {
-        if (!current) {
-          if (state.scan) set({ scan: null });
-          setProgress(null);
-        }
-      }
-    }
+    while (current && state.scan && state.scan.folderId !== folderId) await current.done.then(() => new Promise((r) => setTimeout(r, 0)), () => {});
+    return scanNow(folderId, files);
   },
 
-  cancelScan: () => current?.cancel(),
+  cancelScan() {
+    const id = state.scan?.folderId;
+    current?.cancel();
+    // Stopped by hand: not taken up again at the next visit.
+    if (id) void db().then(async (d) => { const f = await d.get('folders', id); if (f) await d.put('folders', { ...f, stopped: true }); }).catch(() => {});
+  },
 };
+
+async function scanNow(folderId: string, files?: File[]): Promise<void> {
+  const f = (await (await db()).get('folders', folderId)) ?? null;
+  if (!f) return;
+  current?.cancel();
+  const source = f.handle ? { folderId, handle: f.handle } : { folderId, files: files ?? [...(sessionFiles.get(folderId)?.values() ?? [])] };
+  setProgress({ folderId, progress: { phase: 'listing', found: 0, done: 0, added: 0, updated: 0, unchanged: 0, failed: 0, removed: 0 } });
+  set({ scan: { folderId }, error: null });
+  // Songs show while the scan runs (batches join the list about once a second); a scan that another one replaced
+  // stops updating the screen at once.
+  joinCost = 0;
+  const batcher = scanBatcher(
+    (tracks) => current === handle && applyScanned(tracks),
+    () => Math.max(scanTuning.flushMs, joinCost / scanTuning.maxShare),
+  );
+  const handle: ScanHandle = startScan(
+    source,
+    (progress) => current === handle && setProgress({ folderId, progress }),
+    (tracks) => current === handle && batcher.add(tracks),
+  );
+  current = handle;
+  try {
+    const r = await handle.done;
+    if (r?.progress?.unreadable) set({ error: `${r.progress.unreadable === 1 ? 'One folder' : `${r.progress.unreadable} folders`} inside “${f.name}” could not be read. Songs from there are kept as they were.` });
+  } catch (e) {
+    set({ error: e instanceof Error ? e.message : String(e) });
+  } finally {
+    batcher.stop();
+    if (current === handle) current = null;
+    // The final list comes from the database (the source of truth), in the same update that ends the scan. A newer
+    // scan already running keeps its own progress.
+    try {
+      await reload(current ? {} : { scan: null });
+    } finally {
+      if (!current) {
+        if (state.scan) set({ scan: null });
+        setProgress(null);
+      }
+    }
+  }
+}
 
 /** Object URLs for covers, cached for the page's lifetime (a cover is shared by many tracks). */
 const coverUrls = new Map<string, Promise<string | null>>();
 export function coverUrl(coverId: string): Promise<string | null> {
+  if (isSessionCover(coverId)) return sessionCoverUrl(coverId); // (a song on somebody else's device)
   let p = coverUrls.get(coverId);
   if (!p) {
     p = db()

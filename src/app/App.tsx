@@ -2,7 +2,7 @@ import { ProtoA3 } from '@/proto/ProtoA3';
 import { sectionsAddon } from '@/sections/loading';
 import { BarSectionsButton, SectionsKey } from '@/sections/toggles';
 import type { BarAddon } from '@/proto/bar';
-import { chatShellProps } from '@/chat/ui/boards';
+import { chatShellProps } from '@/chat/ui/shell';
 import type { ChatLook } from '@/chat/ui/ChatViews';
 import type { LyricsLook, SheetSkin } from '@/lyrics/LyricsViews';
 import { QueueEndPrompt, TitleChip } from '@/understand/ui/entries';
@@ -16,6 +16,9 @@ import '@/proto/menu-mix.css';
 import { TogetherInCard, TogetherInRoot } from '@/together/ui/inApp';
 import { menuSlots } from '@/proto/phone/PhoneMenu';
 import type { PhoneSlots } from '@/proto/phone/slots';
+import type { FolderLook } from '@/collections/folderPlaylists';
+import { APP_QUEUE_SAVE, type QueueSaveLook } from '@/collections/QueueSave';
+import { APP_FILTER_SAVE, type FilterSaveLook } from '@/collections/FilterSave';
 
 /**
  * The app as picked in M3 (R4, 2026-12-12):
@@ -87,11 +90,20 @@ const APP_TOGETHER = true;
  * shown (without Previous / Next). One switch: APP_PHONE (undefined = the phone layout from before the round). */
 const APP_PHONE: PhoneSlots | undefined = menuSlots({ transport: true });
 
-export function App() {
+/** Folder playlists + the Folder filter (M11 WP5, 2026-12-13): the default is APP_FOLDER_LOOK in folderPlaylists.ts (a
+ * "Folders" heading after Saved; "… from all my music, in any folder."). Picker round m11r1 shows it beside two other
+ * placements. `App`'s optional props exist only for those boards (the app itself passes none). */
+/** Save queue as playlist / Clear queue / Start new session (M11 WP1 + M11a, 2026-12-13 + 2026-12-19): the default is
+ * APP_QUEUE_SAVE in collections/QueueSave.tsx (a · Save + ⋯ in the Queue card's header); round m11r2 boards pass
+ * `queueSave` (+ `startQueue`, the card open) to show the other places. */
+/** Save filter results as a playlist / filter presets / presets as live playlists (M11 WP2 + WP3 + M11b, 2026-12-13 +
+ * 2026-12-19): the default is APP_FILTER_SAVE in collections/FilterSave.tsx (a · a "Your filters" line under the "+ Filter"
+ * sentence + a Save key in the All filters sheet); round m11r3 boards pass `filterSave` to show the other places. */
+export function App({ folderLook, startTab, queueSave = APP_QUEUE_SAVE, startQueue, filterSave = APP_FILTER_SAVE }: { folderLook?: FolderLook; startTab?: 'songs' | 'playlists'; queueSave?: QueueSaveLook; startQueue?: boolean; filterSave?: FilterSaveLook } = {}) {
   const shell = chatShellProps(APP_CHAT, APP_LYRICS, APP_SECTIONS, APP_LYRICS_SHEET);
   return (
     <div className="h-full">
-      <ProtoA3 mode="tokens" sentence="paper" soundVariant="final" square stageVariant="j" soundLook={APP_SOUND_LOOK} playlists={APP_PLAYLISTS} menuSkin={APP_MENU_SKIN} smart={APP_SMART} allFilters={APP_ALL_FILTERS} {...shell} {...(APP_TOGETHER ? { cardAddon: <>{'cardAddon' in shell ? shell.cardAddon : null}<TogetherInCard /></>, rootAddon: <>{shell.rootAddon}<TogetherInRoot /></> } : {})} barAddon={{ ...shell.barAddon, top: <>{shell.barAddon.top}<QueueEndPrompt /></>, now: <TitleChip /> }} phone={APP_PHONE} />
+      <ProtoA3 keepPlace={!startTab && !startQueue} mode="tokens" sentence="paper" soundVariant="final" square stageVariant="j" soundLook={APP_SOUND_LOOK} playlists={APP_PLAYLISTS} menuSkin={APP_MENU_SKIN} smart={APP_SMART} allFilters={APP_ALL_FILTERS} {...shell} {...(APP_TOGETHER ? { cardAddon: <>{'cardAddon' in shell ? shell.cardAddon : null}<TogetherInCard /></>, rootAddon: <>{shell.rootAddon}<TogetherInRoot /></> } : {})} barAddon={{ ...shell.barAddon, top: <>{shell.barAddon.top}<QueueEndPrompt /></>, now: <TitleChip /> }} phone={APP_PHONE} folderLook={folderLook} startTab={startTab} queueSave={queueSave} startQueue={startQueue} filterSave={filterSave} />
     </div>
   );
 }

@@ -1,0 +1,83 @@
+/* M11 WP2 + WP3 + M11b (FilterSave.tsx): save the shown songs, save the filters, apply them again. The app's language:
+   paper #f4f1e8 with ink #0b0a08 (19.4:1), second ink #3d362d (>= 10:1 on the paper's darkest #ece3cf); keys carry their
+   own paper so they read on the title card, the filter sheet (paper or night) and the song list. No green; cyan only as
+   the focus ring on buttons; the name field has no focus highlight; nothing follows the beat; the popup's rise is off
+   under reduced motion. */
+
+.fs-key { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 0 10px; border: 1.5px solid #0b0a08; border-radius: 3px;
+  background: #f4f1e8; color: #0b0a08; font: 600 12.5px/1 var(--font-ui, system-ui); white-space: nowrap; font-style: normal; letter-spacing: 0; }
+.fs-key.is-icon { width: 30px; padding: 0; justify-content: center; }
+.fs-key.is-ink, .fs-key[aria-expanded='true'] { background: #0b0a08; color: #f4f1e8; }
+.fs-key:disabled { border-color: #6b6255; color: #4a4238; cursor: not-allowed; }
+@media (hover: hover) { .fs-key:not(:disabled):not(.is-ink):hover { background: #0b0a08; color: #f4f1e8; } }
+.fs-key:focus-visible, .fs-chip:focus-visible, .fs-link:focus-visible, .fs-mini:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+
+/* a preset chip: a paper bookmark (ink when it is the filters on now) */
+.fs-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 220px; min-height: 30px; padding: 0 10px 0 8px; border: 1.5px solid #0b0a08; border-radius: 3px;
+  background: #f4f1e8; color: #0b0a08; font: 600 12.5px/1 var(--font-ui, system-ui); font-style: normal; letter-spacing: 0; }
+.fs-chip-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fs-chip[aria-pressed='true'] { background: #0b0a08; color: #f4f1e8; }
+.fs-chip:disabled { border-color: #6b6255; color: #4a4238; cursor: not-allowed; }
+@media (hover: hover) { .fs-chip:not(:disabled):not([aria-pressed='true']):hover { background: #0b0a08; color: #f4f1e8; } }
+
+/* a · the line under the sentence */
+.fs-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 6px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed rgb(11 10 8 / .35); }
+.fs-line-chips { display: contents; }
+.fs-line-k { font: 700 10.5px/1 var(--font-ui, system-ui); letter-spacing: .14em; text-transform: uppercase; color: #3d362d; margin-right: 2px; }
+.fs-line-none { font: 500 italic 15px/1 'Cormorant Garamond Variable', 'Cormorant Garamond', serif; color: #3d362d; }
+.fs-line-keys { display: inline-flex; gap: 6px; margin-left: auto; }
+
+/* the sheet's top (a) */
+.fs-sheet-top { margin-bottom: 6px; }
+.fs-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 4px; }
+.fx-sheet-f .fs-key { min-height: 36px; }
+.fx-sheet-f .fs-keys2 { display: inline-flex; gap: 6px; }
+
+/* c · two ink links at the end of the sentence */
+.fs-links { margin-left: 8px; font: 600 12.5px/1.4 var(--font-ui, system-ui); font-style: normal; letter-spacing: 0; color: #0b0a08; }
+.fs-links .fs-link { white-space: nowrap; }
+.fs-link { color: #0b0a08; text-decoration: underline; text-decoration-color: #c8102e; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+.fs-link:disabled { color: #4a4238; text-decoration-color: #6b6255; cursor: not-allowed; }
+@media (hover: hover) { .fs-link:not(:disabled):hover { background: #0b0a08; color: #f4f1e8; } }
+
+/* c · bookmark tabs across the top of the song list (night ground: label gold #f4e2a6, 14.9:1 on #0b0a08) */
+.fs-strip { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px var(--ax-inset, 16px) 6px; }
+.fs-strip-k { flex-shrink: 0; font: 700 10.5px/1 var(--font-ui, system-ui); letter-spacing: .14em; text-transform: uppercase; color: #f4e2a6; }
+.fs-strip-row { display: flex; gap: 6px; min-width: 0; overflow-x: auto; scrollbar-width: none; padding: 2px; }
+.fs-strip-row::-webkit-scrollbar { display: none; }
+.fs-chip.is-tab { border-radius: 3px 3px 0 0; border-bottom-width: 3px; }
+.fs-chip.is-add { border-style: dashed; }
+.fs-strip .fs-key.is-icon { min-height: 30px; }
+
+/* the popups: above the filter sheet (z 56) */
+.ph-menu.fs-pop { z-index: 60; }
+.fs-pop.ph-menu { width: min(320px, calc(100cqw - 16px)); max-height: min(72cqh, 560px); overflow-y: auto; }
+[data-motion='reduced'] .fs-pop { animation: none !important; }
+.fs-empty { margin: 0 10px 8px; font-size: 13px; color: #3d362d; }
+.fs-prow { display: flex; align-items: center; gap: 2px; }
+.fs-prow + .fs-prow, .fs-prow + .ph-paper-h { border-top: 1px solid rgb(11 10 8 / .14); }
+.fs-prow-go { flex: 1; min-width: 0; }
+.fs-prow-go .ph-mi-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fs-mini { display: inline-grid; place-items: center; width: 40px; height: 40px; flex-shrink: 0; border-radius: 2px; color: #0b0a08; }
+@media (hover: hover) { .fs-mini:hover { background: #0b0a08; color: #f4f1e8; } .fs-mini:hover .fs-box { border-color: #f4f1e8; } }
+
+/* the "Save these filters" form */
+.fs-form { display: flex; flex-direction: column; gap: 10px; padding: 0 8px 4px; }
+.fs-form .ph-paper-h { margin: 4px 2px 2px; }
+.fs-field { display: flex; flex-direction: column; gap: 4px; font: 700 10.5px/1 var(--font-ui, system-ui); letter-spacing: .14em; text-transform: uppercase; color: #3d362d; }
+.fs-input { min-height: 40px; padding: 0 10px; border: 1.5px solid #0b0a08; border-radius: 2px; background: #fbf8f0; color: #0b0a08;
+  font: 600 15px/1.2 var(--font-ui, system-ui); letter-spacing: 0; text-transform: none; }
+.fs-input:focus, .fs-input:focus-visible { outline: none; box-shadow: none; }
+.fs-check { position: relative; display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding: 6px 2px; color: #0b0a08; font: 600 14px/1.25 var(--font-ui, system-ui); cursor: pointer; }
+.fs-check input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.fs-check small { display: block; margin-top: 2px; font-size: 12px; font-weight: 500; color: #3d362d; }
+.fs-box { display: inline-grid; place-items: center; width: 20px; height: 20px; flex-shrink: 0; border: 1.75px solid #0b0a08; border-radius: 2px; font: 800 13px/1 var(--font-ui, system-ui); }
+.fs-check input:checked + .fs-box { background: #0b0a08; color: #f4f1e8; }
+.fs-check input:focus-visible + .fs-box { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+.fs-form-note { margin: 0; font-size: 12px; color: #3d362d; }
+.fs-form-keys { display: flex; justify-content: flex-end; gap: 8px; }
+.fs-form-keys .fs-key { min-height: 40px; padding: 0 14px; font-size: 13.5px; }
+.fx-sheet-f > .fs-key, .fx-sheet-f > .fs-keys2 { margin-left: auto; }
+/* phones: the search line's "Saved ▾" (b) folds into the "Filters ▾" menu, which lists the saves and presets in every look */
+@container (max-width: 767px) { .ph:is(.ph-l-menu, .ph-l-sheet, .ph-l-tworow) .fx-tsearch > .fs-skey { display: none; } }
+.fx-tsearch > .fs-skey { flex-shrink: 0; min-height: 25px; padding: 3px 8px; border-width: 1px; border-radius: 6px; font-size: 12px; }

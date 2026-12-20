@@ -364,3 +364,23 @@
 @keyframes fx-scrim-out { to { opacity: 0; } }
 @container (max-width: 767px) { .fx-sheet.is-out { animation-name: fx-drawer-down !important; } }
 [data-motion='reduced'] .fx-sheet.is-out, [data-motion='reduced'] .fx-scrim.is-out { animation: none !important; }
+
+/* M11 WP5 (round m11r1-c): the Folder phrase on a line of its own under the sentence. */
+.fx-sentence-folder { display: block; margin-top: 2px; }
+
+/* 2026-12-20: a filter whose artist, playlist or folder is gone: red with a "!" (white on #8a0f22 9.6:1; #8a0f22 on the
+   paper 8.6:1; #ffc2bd on the night sheet >= 11:1). It is skipped. */
+.px-root .is-missing:is(.fx-token, .fx-tag, .px-pill) { background: #8a0f22; border-color: #8a0f22; color: #fff; }
+.px-root .is-missing:is(.fx-token, .fx-tag, .px-pill) span { color: #fff; }
+@media (hover: hover) { .px-root .is-missing:is(.fx-token, .fx-tag, .px-pill):hover { background: #5f0a17; } }
+.px-pill.is-missing { max-width: 260px; }
+.px-pill.is-missing .fx-token-l, .fx-tag.is-missing .fx-token-l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: inherit; line-height: inherit; }
+.fx-missing-i { display: inline-grid; place-items: center; width: 14px; height: 14px; flex-shrink: 0; border-radius: 50%; border: 1.5px solid currentColor; font: 800 10px/1 var(--font-ui); }
+.fs-chip .fx-missing-i { background: #8a0f22; border-color: #8a0f22; color: #fff; }
+.fx-missing-keys { display: flex; gap: 8px; margin-top: 2px; }
+.fx-phrase-gone { margin-left: .3em; color: #8a0f22; font-style: normal; text-decoration-thickness: 1.5px; }
+.fx-opt.is-missing, .fx-opt.is-missing .fx-opt-n { color: #ffc2bd; }
+.fx-opt.is-missing[aria-checked='true'] .fx-box { background: #8a0f22; border-color: #8a0f22; color: #fff; }
+.fx-pop.is-paper .fx-opt.is-missing, .fx-shelf .fx-opt.is-missing, .fx-pop.is-paper .fx-opt.is-missing .fx-opt-n, .fx-shelf .fx-opt.is-missing .fx-opt-n { color: #8a0f22; }
+.ph-menu .fs-missing { color: #8a0f22; font-weight: 600; }
+.mk.ms-menus-a .fx-sheet .fx-opt.is-missing, .mk.ms-menus-a .fx-sheet .fx-opt.is-missing .fx-opt-n { color: #8a0f22; }
