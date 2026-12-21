@@ -18,7 +18,7 @@ const song = { trackKey: 'kestrel vane|harbour|45', title: 'Harbour' } as Track;
 describe('sections and lyrics from the device that has the song', () => {
   beforeEach(() => void vi.useFakeTimers());
   afterEach(() => (sharedInfo.clear(), void vi.useRealTimers()));
-  function pair(o: { a: SongAnalysis | null }) {
+  function pair(o: { a: SongAnalysis | null; drop?: (m: InfoAsk | InfoAnswer) => boolean }) {
     const wire: (InfoAsk | InfoAnswer)[] = [];
     let found: ((a: SongAnalysis) => void) | null = null;
     const ends: Record<string, ReturnType<typeof createSongInfo>> = {};
@@ -27,7 +27,7 @@ describe('sections and lyrics from the device that has the song', () => {
         ownersOf: () => (has ? [] : [other]),
         mine: (sid) => (has && sid === 's0001' ? song : undefined),
         isMember: (id) => id === 'guest' || id === 'host',
-        send: (m, to) => (expect(LibSndSchema.safeParse(m).success).toBe(true), wire.push(m), void ends[to].heard(m, me), true),
+        send: (m, to) => (expect(LibSndSchema.safeParse(m).success).toBe(true), wire.push(m), o.drop?.(m) || void ends[to].heard(m, me), true),
         analysis: async () => o.a,
         whenAnalysed: (_t, cb) => ((found = cb), () => (found = null)),
         lyrics: async () => ({ kind: 'synced', source: 'sidecar', lines: [{ t: 1, end: 3, text: 'La', words: null }, { t: 3, end: null, text: 'Lo', words: null }], hasWords: false, auto: false }),
@@ -59,6 +59,26 @@ describe('sections and lyrics from the device that has the song', () => {
     await flush();
     expect(sharedInfo.get(song.trackKey)!.a?.sections).toHaveLength(2);
     expect(sharedInfo.get(song.trackKey)!.lyrics?.kind).toBe('synced'); // the second answer does not take them away
+  });
+  it('X20 (2026-12-21 "guest has sections but host doesnt"): the one late answer is lost, the sections still come', async () => {
+    // .claude/research/distortions/ANALYSIS.md X20: the owner finds the sections at 90 s and says so once; that message is
+    // lost (or the owner reloads). The device that plays the song keeps asking while it has none (theorem iv: a message
+    // sent again and again gets through), and stops once it has them.
+    let lost = 0;
+    const o: { a: SongAnalysis | null; drop: (m: InfoAsk | InfoAnswer) => boolean } = { a: null, drop: (m) => m.t === 'iv' && !!m.a && lost++ === 0 };
+    const w = pair(o);
+    w.ends.guest.need({ sid: 's0001', key: song.trackKey });
+    await vi.advanceTimersByTimeAsync(90_000);
+    o.a = analysis(song.trackKey);
+    w.found()!(o.a);
+    await flush();
+    expect(lost).toBe(1);
+    expect(sharedInfo.get(song.trackKey)?.a ?? null).toBeNull();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sharedInfo.get(song.trackKey)!.a?.sections).toHaveLength(2);
+    const asked = w.wire.filter((m) => m.t === 'ig').length;
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(w.wire.filter((m) => m.t === 'ig').length).toBe(asked); // (and then it is quiet)
   });
   it('only shared songs are answered, only asked songs are taken, and it is all gone at the end', async () => {
     const w = pair({ a: analysis(song.trackKey) });

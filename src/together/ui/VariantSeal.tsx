@@ -8,6 +8,7 @@ import { clockText } from '../model';
 import { guestMay, hostResumeAudio, reconnectNow, sendControl, sharedPosition, unblockAudio, useThisTab, useTogether, type TogetherState } from '../session';
 import { HoverTip } from '@/proto/HoverTip';
 import { useSessionNotes } from '../sessionNotes';
+import { versionLine } from '../wire';
 import { useHostRules } from '../hostRules';
 import { fullCards, POWER_INFO, powerInfo } from '../powers';
 import { guestNotices, useRemote } from '../remote';
@@ -125,6 +126,23 @@ export function SharedStrip() {
     ) : null;
   const v = s.view;
   const mix = mixMode();
+  // wire.ts: a member that speaks another version of the session's messages cannot work with this page: say who reloads.
+  const old = versionLine(s.versions);
+  if (old && !v.requests.length)
+    return (
+      <div className="tg-strip-ink is-tap" role="status">
+        <span className="tg-strip-k">{old}</span>
+        {s.versions.some((x) => x.reload === 'me') ? (
+          <button type="button" className="tg-strip-btn is-main" onClick={() => location.reload()}>
+            Reload
+          </button>
+        ) : (
+          <button type="button" className="tg-strip-btn" onClick={() => store.set(true)}>
+            Session
+          </button>
+        )}
+      </div>
+    );
   if ((note.sound || note.keep) && v.kind !== 'host-left' && v.kind !== 'ended' && !v.requests.length)
     return (
       <LibraryStrip />

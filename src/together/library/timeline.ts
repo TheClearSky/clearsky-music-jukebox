@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { OnceDump } from '../once';
 import { REPEATS, type Modes } from '../protocol';
 import { LibRowSchema, sidStr, type LibRow } from './protocol';
 
@@ -116,6 +117,8 @@ const Ctl = z.object({
   t: z.literal('ctl'),
   v: z.literal(1),
   id: reqId,
+  /** This guest page's id: the host counts each (page, id) once (../once.ts; an older app sends none). */
+  e: z.string().regex(/^[a-z0-9]{4,16}$/).optional(),
   op: z.enum(CTL_OPS),
   sec: sec.optional(),
   sids: z.array(sidStr).max(200).optional(),
@@ -132,7 +135,7 @@ export const TimelineSchema = Tl;
 export type SyncMsg = z.infer<typeof SyncMsgSchema>;
 export type Timeline = z.infer<typeof Tl>;
 /** WP-G: what a host reload brings back: the session queue and the timeline. */
-export type GovernorDump = { queue: LibRow[]; index: number; tl: Timeline; intent: 'play' | 'pause'; /** Songs that wait behind the host's own list. */ wait?: { next: LibRow[]; end: LibRow[] }; /** Who queued which song (sid -> member). */ by?: Record<string, string>; /** Shuffle, repeat, and each queue song's place in the list (null: queued by hand). */ modes?: Modes; places?: (number | null)[] };
+export type GovernorDump = { /** The guest requests applied lately (../once.ts). */ seen?: OnceDump; queue: LibRow[]; index: number; tl: Timeline; intent: 'play' | 'pause'; /** Songs that wait behind the host's own list. */ wait?: { next: LibRow[]; end: LibRow[] }; /** Who queued which song (sid -> member). */ by?: Record<string, string>; /** Shuffle, repeat, and each queue song's place in the list (null: queued by hand). */ modes?: Modes; places?: (number | null)[] };
 export type StMsg = z.infer<typeof St>;
 export type CtlMsg = z.infer<typeof Ctl>;
 

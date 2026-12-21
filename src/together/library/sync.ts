@@ -5,6 +5,7 @@ import { hostRules } from '../hostRules';
 import { allows, effectivePowers, leastPower, POWER_INFO, type GuestAction } from '../powers';
 import type { Modes } from '../protocol';
 import { heldPress } from '../heldPress';
+import { createOnce, kindOf, pageId } from '../once';
 import { guestNotices } from '../remote';
 import { LOST_SETTLE_MS, runOutAt, SKIP_LEAD_MS, type Held } from './lifecycle';
 import type { LibRow, LibSource } from './protocol';
@@ -918,6 +919,8 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
   const offs: (() => void)[] = [];
   let ended = false;
   let ctlN = 0;
+  const page = pageId(); // (a guest's requests carry it: the host counts each once)
+  const once = createOnce(isHost ? o.life?.saved?.seen : null);
   const pendingCtl = new Map<number, CtlOp>();
   /** Parts of a list that goes in piece by piece: no word for each. */
   const quiet = new Set<number>();
@@ -941,6 +944,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
   };
 
   let governor: Governor | null = null;
+  const dump = (): GovernorDump => ({ ...governor!.dump(), seen: once.dump() });
   let waiting: QueueMsg = { t: 'ql', v: 1, epoch: '', rev: 0, next: [], song: [], end: [], more: 0 };
   const queueSubs = new Set<() => void>();
   const setWaiting = (m: QueueMsg) => {
@@ -1022,7 +1026,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
               other: o.life.other,
               skipped: o.life.skipped,
               ready: () => room.getSnapshot().status.kind === 'in-room',
-              changed: () => governor && o.life!.save(governor.dump),
+              changed: () => governor && o.life!.save(dump),
             },
           }
         : {}),
@@ -1038,6 +1042,9 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
         if (m.t === 'st') return g.onSt(from.memberId, m);
         if (m.t === 'qg') return void send({ ...waiting, epoch }, from.memberId);
         if (m.t !== 'ctl') return;
+        // (a copy the relay handed over again, also into this page after a reload, or a press a newer one already beat)
+        if (!once.take(from.memberId, m.e, m.id, kindOf(m.op))) return log('sync: a repeat or an older request, left out', { op: m.op, id: m.id });
+        if (m.e) o.life?.save(dump);
         // A guest's request: its powers decide (M12 tiers: the session rule, its exception wins).
         const r = hostRules.get();
         // (a song added while nothing is on starts playing: that is "play now")
@@ -1109,7 +1116,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     const id = (ctlN = (ctlN + 1) % 0x7fffffff);
     pendingCtl.set(id, op);
     if (pendingCtl.size > 100) pendingCtl.delete(pendingCtl.keys().next().value as number);
-    return send({ t: 'ctl', v: 1, id, op, ...extra }, h);
+    return send({ t: 'ctl', v: 1, id, e: page, op, ...extra }, h);
   };
   // The player's controls in session mode: the host's go straight to the governor, a guest's are requests.
   const ask = (op: GovernorOp, sec?: number): void => {

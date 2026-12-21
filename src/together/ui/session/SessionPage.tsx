@@ -1,6 +1,7 @@
 import { place } from '@/lib/place';
+import { whereNow } from './shell';
 import { ByTag } from '../GuestTag';
-import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { memberCover, sessionCover } from '@/library/sessionCovers';
 import { groupArtists } from '@/library/ui/groups';
 import { useLibrary } from '@/library/store';
@@ -31,7 +32,10 @@ import './session.css';
 export default function SessionPage({ onArtist }: { onArtist?: (name: string) => void }) {
   const lib = useSessionLib();
   const q = useDeferredValue(useSessionQuery());
-  const [where, setWhere] = useState<string | null>(() => place.get().where ?? null); // null = the mix, else a member id
+  // null = the mix, else a member id (in sessionLib, so the title card's title and search say whose library it is)
+  const where = useSyncExternalStore(sessionLib.subscribe, whereNow);
+  const setWhere = sessionLib.setWhere;
+  useEffect(() => void (sessionLib.where() === undefined && sessionLib.setWhere(whereNow())), []); // (a reload: the same library)
   // (a reload comes back to the same library and search words)
   const typed = useRef(place.get().mixQ ?? '');
   useEffect(() => {

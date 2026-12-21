@@ -40,7 +40,9 @@ class Net {
   members = new Set<string>();
   off = new Set<string>();
   /** Sees every message as it is sent. */
-  onSend: ((from: string, d: { t?: string; state?: string }) => void) | null = null;
+  onSend: ((from: string, d: { t?: string; state?: string }, channel: string, to: string | readonly string[] | undefined) => void) | null = null;
+  /** How many copies of a message arrive (default 1; 2 = the relay hands it over twice, ANALYSIS.md D3). */
+  copies: ((d: { t?: string }) => number) | null = null;
   touch = () => this.rooms.forEach((r) => [...r.subs].forEach((l) => l()));
 }
 class Room {
@@ -58,6 +60,10 @@ class Room {
     const ids = [...this.net.members];
     return { code: 'ROOM1', me: { memberId: this.id }, status: { kind: this.status }, room: { owner: 'host', members: Object.fromEntries(ids.map((id) => [id, { id, name: `Name ${id}` }])) }, online: new Set(ids.filter((x) => !this.net.off.has(x))) };
   }
+  /** (No clock sync here: a guest's view of the host's time is unknown.) */
+  clock() {
+    return null;
+  }
   subscribe(l: () => void) {
     this.subs.add(l);
     return () => void this.subs.delete(l);
@@ -70,9 +76,10 @@ class Room {
       send: (d: unknown, to?: string | readonly string[]) => {
         if (!schema.safeParse(d).success) throw new Error('schema');
         const raw = JSON.stringify(d);
-        this.net.onSend?.(this.id, d as { t?: string });
+        this.net.onSend?.(this.id, d as { t?: string }, name, to);
+        const n = this.net.copies?.(d as { t?: string }) ?? 1;
         for (const t of to === undefined ? [...this.net.rooms.keys()].filter((k) => k !== this.id) : typeof to === 'string' ? [to] : [...to])
-          setTimeout(() => {
+          for (let c = 0; c < n; c++) setTimeout(() => {
             if (this.net.off.has(t) || this.net.off.has(this.id)) return;
             const p = schema.safeParse(JSON.parse(raw));
             if (p.success) for (const h of this.net.rooms.get(t)?.handlers.get(name) ?? []) h(p.data, { memberId: this.id, peerId: this.id, name: this.id, viaRelay: false });
@@ -456,5 +463,88 @@ describe('"Replace the remote mix" (2026-12-21)', () => {
     await until(() => h.x.list().rows.length === 1);
     expect(list(h.x)).toEqual(['Low Orbit ga']);
     expect(h.bytes.offered.size).toBe(0);
+  });
+});
+
+describe('a guest press reaches the host once (ANALYSIS.md X1 / X22, 2026-12-21)', () => {
+  async function playing(net: Net) {
+    const h = await dev(net, 'host', store());
+    const a = await dev(net, 'ga', store());
+    await h.x.share([share('Tin Harbour', 3), share('Salt Wire', 5), share('Low Orbit', 7), share('Glass Ferry', 9)]);
+    await until(() => a.x.list().rows.length === 4);
+    const sids = h.x.list().rows.map((r) => r.src[0].sid);
+    await h.x.play.play(sids, 0);
+    await until(() => h.x.nowNext().now === sids[0]);
+    expect(h.x.nowNext().now).toBe(sids[0]);
+    return { h, a, sids };
+  }
+  it('the relay hands one "next" over twice: one skip, not two', async () => {
+    const net = new Net();
+    const { h, a, sids } = await playing(net);
+    net.copies = (d) => (d.t === 'ctl' ? 2 : 1);
+    a.x.request('next');
+    await until(() => h.x.nowNext().now !== sids[0]);
+    await wait(150);
+    expect(h.x.nowNext().now).toBe(sids[1]);
+  });
+  it('the host reloads and the relay replays the "next" it already applied (the last 10 s): still one skip', async () => {
+    const net = new Net();
+    const { h, a, sids } = await playing(net);
+    let press: { d: unknown; channel: string } | null = null;
+    net.onSend = (_from, d, channel) => void (d.t === 'ctl' && (press = { d, channel }));
+    a.x.request('next');
+    await until(() => h.x.nowNext().now === sids[1]);
+    const st = vanish(h);
+    const h2 = await dev(net, 'host', st, { resume: 'ROOM1' });
+    await until(() => h2.x.nowNext().now === sids[1]);
+    expect(h2.x.nowNext().now).toBe(sids[1]);
+    expect(press).not.toBeNull();
+    const { d, channel } = press!;
+    a.room.channel(channel, { safeParse: (x: unknown) => ({ success: true, data: x }) }).send(d, 'host');
+    await wait(200);
+    expect(h2.x.nowNext().now).toBe(sids[1]);
+  });
+  it('pause, then play, handed over the other way round: it plays (the newer press wins)', async () => {
+    const net = new Net();
+    const { h, a } = await playing(net);
+    expect(h.x.line()?.playing).toBe(true); // (control: it plays before the presses)
+    const held: { d: unknown; channel: string }[] = [];
+    net.onSend = (_from, d, channel) => void (d.t === 'ctl' && held.push({ d, channel }));
+    net.copies = (d) => (d.t === 'ctl' ? 0 : 1); // (held back, then handed over swapped)
+    a.x.request('pause');
+    a.x.request('play');
+    await wait(50);
+    net.copies = null;
+    expect(held.map((x) => (x.d as { op: string }).op)).toEqual(['pause', 'play']);
+    for (const x of [...held].reverse()) a.room.channel(x.channel, { safeParse: (v: unknown) => ({ success: true, data: v }) }).send(x.d, 'host');
+    await wait(200);
+    expect(h.x.line()?.playing).toBe(true);
+  });
+});
+
+describe('"search my library": a no stays a no, whatever order the answers arrive in (ANALYSIS.md X9, 2026-12-21)', () => {
+  it('yes, then no, handed over the other way round: the searched device still refuses, and the host learns it', async () => {
+    const net = new Net();
+    const h = await dev(net, 'host', store());
+    const a = await dev(net, 'ga', store());
+    const m = await dev(net, 'gm', store());
+    const asked = a.x.wantWhole('gm', true);
+    await until(() => m.x.wholeRequests().length === 1);
+    const held: { d: unknown; channel: string }[] = [];
+    net.onSend = (_from, d, channel) => void ((d as { t?: string }).t === 'wans' && held.push({ d, channel }));
+    net.copies = (d) => (d.t === 'wans' ? 0 : 1);
+    m.x.answerWhole('ga', true);
+    m.x.answerWhole('ga', false); // (the member changed its mind)
+    net.copies = null;
+    expect(held.map((x) => (x.d as { ok: boolean }).ok)).toEqual([true, false]);
+    for (const x of [...held].reverse()) m.room.channel(x.channel, { safeParse: (v: unknown) => ({ success: true, data: v }) }).send(x.d, 'host');
+    await asked;
+    await wait(100);
+    const found = await a.x.find('harbour', 'whole', 'gm');
+    expect(found?.err).toBe('denied');
+    expect(found?.songs ?? []).toEqual([]);
+    await until(() => a.x.wholeState('gm') === 'denied');
+    expect(a.x.wholeState('gm')).toBe('denied');
+    void h;
   });
 });

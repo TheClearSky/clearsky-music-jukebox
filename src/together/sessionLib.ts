@@ -31,10 +31,20 @@ const bump = () => {
   for (const l of [...listeners]) l();
 };
 
+/** The mix page looks at the mix (null) or through a member's whole library (its id): the title card's title and search
+ *  read it too (2026-12-21: "when i click guest's library, search says search in remote whatever"). Undefined: not set
+ *  since this session began (the page restores it from lib/place.ts). */
+let where: string | null | undefined;
 export const sessionLib = {
   get: () => lib,
   ui: () => ui,
   query: () => query,
+  where: () => where,
+  setWhere(w: string | null) {
+    if (w === where) return;
+    where = w;
+    bump();
+  },
   subscribe: (l: () => void) => (listeners.add(l), () => void listeners.delete(l)),
   set(l: SessionLibrary | null, u: SessionUi | null = null) {
     if (l === lib) return;
@@ -43,6 +53,7 @@ export const sessionLib = {
     lib = l;
     ui = u;
     query = '';
+    where = undefined;
     if (!l && playlistsView.get().open?.kind === 'session') playlistsView.close();
     bump();
   },

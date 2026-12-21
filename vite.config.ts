@@ -78,8 +78,13 @@ export default defineConfig({
   // Routes live in the URL hash, so a deep link never asks Pages for a path it does not have.
   base: `/${APP}/`,
   plugins: [react(), tailwindcss(), bundledLicenses()],
+  // 2026-12-21: which build this page runs, so devices of a session can tell an older one (together/wire.ts).
+  define: { 'import.meta.env.VITE_BUILD': JSON.stringify(new Date().toISOString().slice(0, 16)) },
   // Workers (scanner, analysis) are ES modules.
   worker: { format: 'es' },
+  // The browser tests (e2e/, playwright.config.ts) look through every source file for packages before the first page,
+  // so the dev server never reloads a page in the middle of a test when it meets a new one.
+  ...(process.env.VITE_E2E_RELAYS ? { optimizeDeps: { entries: ['index.html', 'src/**/*.{ts,tsx}', '!src/__tests__/**'] } } : {}),
   build: {
     // The one big chunk is three.js (~540 kB, ~140 kB gzip) for the Now Playing stage: LAZY, fetched only when a stage
     // opens (checked 2026-12-10: index.js imports only vendor; engine/scenes/three come via import()).

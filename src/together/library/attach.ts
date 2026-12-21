@@ -933,7 +933,9 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         if (!f || f.member !== who) return void dropped++;
         clearTimeout(f.timer);
         forwarded.delete(m.id);
-        if (m.err) grants.answer(f.asker, who, false);
+        // (The member's own device said no: the host's state was out of date, e.g. its "yes" overtook its later "no" on
+        // the way here, ANALYSIS.md X9. The asker is told too.)
+        if (m.err) toMember({ t: 'wstate', v: 1, member: who, state: grants.answer(f.asker, who, false) }, f.asker);
         toMember({ t: 'found', v: 1, id: f.askerId, q: f.q, mode: 'whole', member: who, rows: [], songs: m.songs, more: m.more, ...(m.err ? { err: m.err } : {}) }, f.asker);
         return;
       }
