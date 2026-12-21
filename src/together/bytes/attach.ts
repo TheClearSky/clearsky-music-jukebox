@@ -21,8 +21,8 @@ import { mediaUrlFor, serveToServiceWorker, swControls, type ByteProvider, type 
  */
 export const BYTES_CHANNEL_ID = 1100;
 export const BYTES_CHANNEL_LABEL = 'jb-bytes';
-const PING = 'jb.bping';
-const PingSchema = z.object({ t: z.enum(['ping', 'pong']), n: z.number().int().min(0).max(1e9), at: z.number() });
+export const PING = 'jb.bping';
+export const PingSchema = z.object({ t: z.enum(['ping', 'pong']), n: z.number().int().min(0).max(1e9), at: z.number() });
 
 /** M13 WP-G: at most this long do requests wait for a reloaded owner's files. */
 const HOLD_MAX_MS = 15_000;

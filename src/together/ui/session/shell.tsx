@@ -1,4 +1,5 @@
 import { lazy, Suspense, useSyncExternalStore } from 'react';
+import { place } from '@/lib/place';
 import { playlistsView } from '@/collections/playlistsView';
 import { sessionLib } from '../../sessionLib';
 import { remote } from '../../remote';
@@ -19,7 +20,21 @@ export function useSessionTitle() {
   const open = useSyncExternalStore(sessionLib.subscribe, () => sessionLib.get() !== null);
   const songs = useSyncExternalStore(sessionLib.subscribe, total);
   const query = useSyncExternalStore(sessionLib.subscribe, sessionLib.query);
-  return { open, songs, query, clear: () => sessionLib.setQuery(''), title: query.trim() ? `“${query.trim()}”` : 'Remote Mix' };
+  const whose = useWhereName();
+  return { open, songs, query, clear: () => sessionLib.setQuery(''), title: query.trim() ? `“${query.trim()}”` : whose ? `${whose}’s library` : 'Remote Mix' };
+}
+/** Null = the mix, else the member whose whole library the mix page looks through (before the page sets it: the one a
+ *  reload came back to, lib/place.ts). */
+export const whereNow = (): string | null => {
+  const w = sessionLib.where();
+  return w === undefined ? (place.get().where ?? null) : w;
+};
+/** Whose whole library the mix page looks through (null: the mix itself). */
+export function useWhereName(): string | null {
+  return useSyncExternalStore(sessionLib.subscribe, () => {
+    const id = whereNow();
+    return (id && sessionLib.get()?.people().find((p) => p.id === id && !p.me)?.name) || null;
+  });
 }
 export function SessionKicker() {
   const songs = useSyncExternalStore(sessionLib.subscribe, total);
@@ -45,10 +60,13 @@ export function useMixSwitch() {
  *  Remote opens the mix too, and Local goes back to the own tab. */
 export function MixSwitch({ on, onLocal }: { on: boolean; onLocal: () => void }) {
   const d = useDecks();
-  const far = d.choose ? d.side === 'remote' : on;
+  // 2026-12-21 ("when i open other playlists, toggle in header stays on remote, should become local"): the title card's
+  // switch says which page is open; what this device hears is the bar's and the Queue card's switch.
+  const far = on;
   const go = (side: 'local' | 'remote') => {
-    if (d.choose) decks.setSide(side);
-    if (side === 'remote') openRemote();
+    // (a press does what is not so yet: the side this device hears, and the page)
+    if (d.choose && d.side !== side) decks.setSide(side);
+    if (side === 'remote') !on && openRemote();
     else if (on) onLocal();
   };
   return (
@@ -65,10 +83,12 @@ export function MixSwitch({ on, onLocal }: { on: boolean; onLocal: () => void })
 /** The Songs page's search field (without the filter words: filters work on this device's own library). */
 export function SessionSearch({ icon }: { icon: React.ReactNode }) {
   const q = useSyncExternalStore(sessionLib.subscribe, sessionLib.query);
+  const whose = useWhereName();
+  const what = whose ? `${whose}’s library` : 'the remote mix';
   return (
     <label className="sa-search ax-search fx-search ss-search">
       {icon}
-      <input type="search" value={q} onChange={(e) => sessionLib.setQuery(e.target.value)} placeholder="Search the remote mix…" aria-label="Search the remote mix" />
+      <input type="search" value={q} onChange={(e) => sessionLib.setQuery(e.target.value)} placeholder={`Search ${what}…`} aria-label={`Search ${what}`} />
     </label>
   );
 }

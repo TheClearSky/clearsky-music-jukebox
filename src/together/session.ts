@@ -30,6 +30,8 @@ import type { SessionLibrary } from './library/attach';
 import { clearGuestMediaSession, createAnchor, setGuestPosition, updateGuestMediaSession, type Anchor } from './guestMedia';
 import { watchLifecycle } from './lifecycle';
 import { createKeepAwake, othersHere } from './keepAwake';
+import { createOnce, kindOf, pageId } from './once';
+import { BUILD, PROTO, VER_CHANNEL, VerSchema, type VerHeard, type Ver, type VersionNote, versionNotes } from './wire';
 import { coverThumb } from './coverThumb';
 import { createReconnector, type Reconnector, type ReconnectResult } from './reconnect';
 import { AckSchema, CHANNELS, ControlSchema, CoverSchema, EnvSchema, HelloSchema, LyricsSchema, NowSchema, type AckMessage, type ControlAction, type ControlMessage, type CoverMessage, type EnvMessage, type LyricsMessage, type NowMessage, type SharedSection } from './protocol';
@@ -45,6 +47,10 @@ import { guestNotices, remote, remoteName, setRemoteApi } from './remote';
 import { playlistsView } from '@/collections/playlistsView';
 import { searchTracks } from '@/library/search';
 import { emptyQueue, queueRows } from '@/player/queue';
+/** This page's id on its requests to a host (a reload is a new page: once.ts). */
+const PAGE = pageId();
+/** The browser tests' own relay (e2e/relay.mjs), set only when they build or serve the app; else the public ones. */
+const E2E_RELAYS: string[] | undefined = ((u) => (u.length ? u : undefined))(String(import.meta.env.VITE_E2E_RELAYS ?? '').split(',').filter((u) => /^wss?:\/\//.test(u)));
 
 /**
  * M10 Listen together: the session engine (one per page, shared by every Together surface; picker boards swap the UI,
@@ -134,6 +140,8 @@ export type TogetherState = {
   reconnect: { busy: boolean; result: Exclude<ReconnectResult, 'ok'> | 'slow' | null };
   /** M12 WP5, host: every guest in the room (admitted), online or not, for the per-guest exceptions (D4). */
   guests: readonly GuestState[];
+  /** Members that speak another version of the session's messages (wire.ts): who should reload. */
+  versions: readonly VersionNote[];
 };
 
 export type Delay = { ms: number | null; rttMs: number | null; estimates: number; source: 'stats' | 'envelope' | null; jitterMs: number | null; netMs: number | null };
@@ -174,6 +182,7 @@ let state: TogetherState = {
   linkStatus: null,
   reconnect: { busy: false, result: null },
   guests: [],
+  versions: [],
 };
 const listeners = new Set<() => void>();
 function set(patch: Partial<TogetherState>) {
@@ -197,7 +206,13 @@ type Live = {
   firstSeen?: Map<string, number>;
   room: PeerRoom;
   role: 'host' | 'guest';
+  /** wire.ts: what each reachable member said about its version, and whom this page has told. */
+  verHeard: Map<string, VerHeard>;
+  verSent: Set<string>;
+  /** Host: the guest requests applied lately (once.ts). */
+  once: ReturnType<typeof createOnce>;
   ch: {
+    ver: Channel<Ver>;
     now: Channel<NowMessage>;
     cover: Channel<CoverMessage>;
     lyrics: Channel<LyricsMessage>;
@@ -346,6 +361,7 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
     inviteLink: (code) => inviteLinkFor(code, page()),
     // M12 WP2: the library's own diagnostics into the debug log (it masks public IPs; the log masks every IP again).
     logger: togetherLog.logger,
+    ...(E2E_RELAYS ? { relays: E2E_RELAYS } : {}),
   });
   const ch = {
     now: room.channel(CHANNELS.now, NowSchema),
@@ -355,6 +371,7 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
     ack: room.channel(CHANNELS.ack, AckSchema),
     ctl: room.channel(CHANNELS.ctl, ControlSchema),
     hello: room.channel(CHANNELS.hello, HelloSchema),
+    ver: room.channel(VER_CHANNEL, VerSchema),
     rules: sized(room.channel(M12_CHANNELS.rules, RulesSchema)),
     q: sized(room.channel(M12_CHANNELS.q, QueueHeadSchema)),
     page: sized(room.channel(M12_CHANNELS.page, PageReqSchema)),
@@ -392,9 +409,20 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
       );
     },
   });
-  const l: Live = { room, role, ch, offs: [], timers: [], hostId: null, seenHost: false, hostLeft: false, guestsSeen: new Set(), reconnector };
+  const l: Live = { room, role, ch, offs: [], timers: [], hostId: null, seenHost: false, hostLeft: false, guestsSeen: new Set(), reconnector, verHeard: new Map(), verSent: new Set(), once: createOnce() };
   slog('session made', { role, build: buildName() });
   l.offs.push(room.subscribe(() => refresh()));
+  // wire.ts: a member's version; one that has not been told yet gets this page's in return.
+  l.offs.push(
+    l.ch.ver.on((v, from) => {
+      if (live !== l) return;
+      const was = l.verHeard.get(from.memberId)?.ver;
+      l.verHeard.set(from.memberId, { ver: v, since: Date.now() });
+      if (!was || was.proto !== v.proto || was.build !== v.build) slog('member version', { member: from.memberId.slice(0, 6), proto: v.proto, build: v.build, mine: PROTO });
+      if (!l.verSent.has(from.memberId)) (l.verSent.add(from.memberId), safeSend(() => l.ch.ver.send({ proto: PROTO, build: BUILD }, from.memberId)));
+      refresh();
+    }),
+  );
   // M12: the library's direct-link status (the rescue that tries a direct path when there is none) into the view + log.
   l.offs.push(lib.subscribeLinkStatus(() => refresh()));
   // M12: the page lifecycle into the log; coming back arms one automatic reconnect (fired from refresh() only if the
@@ -489,6 +517,19 @@ function refresh() {
     hostLeft: l.hostLeft,
     guestsSeen: l.guestsSeen,
   });
+  // wire.ts: tell each member that can be reached which version this page speaks (once per arrival: one that drops is
+  // forgotten, so a reloaded page is asked again); one that stays silent runs an older build.
+  // (Only over a direct path to a member that is in: sent while a guest still knocks, it slowed every join from 8 s to
+  // 34 s, measured 2026-12-21.)
+  const reach = new Set(members.filter((m) => m.id !== me && snap.online.has(m.id) && direct.has(m.id) && (l.role === 'host' || view.kind === 'live')).map((m) => m.id));
+  for (const id of reach) {
+    if (!l.verHeard.has(id)) l.verHeard.set(id, { ver: null, since: Date.now() });
+    // (Marked first and sent after this refresh: a send can make the room report a change at once, and a refresh inside
+    // this one sent again and again: joins took 34 s instead of 10, measured 2026-12-21.)
+    if (!l.verSent.has(id)) (l.verSent.add(id), queueMicrotask(() => live === l && safeSend(() => l.ch.ver.send({ proto: PROTO, build: BUILD }, id))));
+  }
+  for (const id of [...l.verHeard.keys()]) if (!reach.has(id)) (l.verHeard.delete(id), l.verSent.delete(id));
+  const versions = versionNotes(members.filter((m) => reach.has(m.id)).map((m) => ({ id: m.id, name: m.name })), l.verHeard, Date.now());
   // The host's name outlives the host: once it has left, the room no longer lists it.
   if (l.role === 'guest') {
     if (view.peer && view.kind === 'live') l.hostName = view.peer.name;
@@ -499,6 +540,7 @@ function refresh() {
   }
   const code = snap.code ?? state.code;
   const patch: Partial<TogetherState> = { view, code, link: code ? inviteLinkFor(code, page()) : null };
+  if (JSON.stringify(versions) !== JSON.stringify(state.versions)) patch.versions = versions;
   if (l.role === 'host') {
     updateStreamTargets(l, members.filter((m) => m.id !== me).map((m) => m.id));
     // M12 WP5: the guests (for per-guest exceptions) and each online guest's powers (sent when they change).
@@ -566,7 +608,7 @@ function refresh() {
   const notDirect = (view.kind === 'live' && !view.direct && !(patch.guests ?? state.guests).some((g) => g.link === 'direct')) || view.kind === 'reconnecting';
   // (A path that still reads direct right after the page comes back may die a few seconds later: the arm window waits.)
   void l.reconnector.check(notDirect);
-  if (patch.guests || patch.reconnect || 'linkStatus' in patch || view.kind !== state.view.kind || view.direct !== state.view.direct || view.requests.length !== state.view.requests.length || view.peer?.id !== state.view.peer?.id || view.peer?.name !== state.view.peer?.name || code !== state.code || patch.delay?.rttMs !== state.delay.rttMs) set(patch);
+  if (patch.guests || patch.versions || patch.reconnect || 'linkStatus' in patch || view.kind !== state.view.kind || view.direct !== state.view.direct || view.requests.length !== state.view.requests.length || view.peer?.id !== state.view.peer?.id || view.peer?.name !== state.view.peer?.name || code !== state.code || patch.delay?.rttMs !== state.delay.rttMs) set(patch);
 }
 type ViewInputStatus = Parameters<typeof deriveView>[0]['status'];
 
@@ -605,6 +647,7 @@ function attachHost(l: Live) {
   // Guest requests.
   l.offs.push(
     l.ch.ctl.on((msg, from) => {
+      if (!l.once.take(from.memberId, msg.e, msg.id, kindOf(msg.action))) return slog('a repeat or an older press, left out', { action: msg.action });
       const snap = l.room.getSnapshot();
       const members = snap.room ? Object.keys(snap.room.members) : [];
       // M12 WP5: this guest's powers (P1 play / pause / seek, P2 skip / previous) decide, not the old one switch.
@@ -1141,7 +1184,7 @@ function onEnvelope(l: Live, msg: EnvMessage) {
 export async function prepareTogether(): Promise<void> {
   if (state.ready) return;
   const lib = await loadTogetherLib();
-  set({ ready: true, relays: relayHosts(lib.DEFAULT_NOSTR_RELAYS) });
+  set({ ready: true, relays: relayHosts(E2E_RELAYS ?? lib.DEFAULT_NOSTR_RELAYS) });
 }
 
 export function setTogetherName(name: string) {
@@ -1363,7 +1406,7 @@ export function sendControl(action: ControlAction, sec?: number, more: Pick<Cont
   const a = action === 'toggle' ? (state.now?.playing ? 'pause' : 'play') : action;
   if ((a === 'play' || a === 'pause') && heldPress.hold(a === 'play', () => void sendControl(a))) return true;
   l.ctlId = (l.ctlId ?? 0) + 1;
-  return l.ch.ctl.send({ id: l.ctlId, action, ...(sec === undefined ? {} : { sec: Math.max(0, sec) }), ...more }, l.hostId);
+  return l.ch.ctl.send({ id: l.ctlId, e: PAGE, action, ...(sec === undefined ? {} : { sec: Math.max(0, sec) }), ...more }, l.hostId);
 }
 
 /* ---------------- M12 WP4 + WP5: host side ---------------- */
@@ -1425,7 +1468,7 @@ function attachHostQueue(l: Live) {
       safeSend(() => l.ch.found.send({ id: m.id, q: m.q.slice(0, 100), songs, more }, from.memberId));
     }),
   );
-  l.offs.push(l.ch.edit.on((m, from) => void onGuestEdit(l, m, from.memberId, from.name)));
+  l.offs.push(l.ch.edit.on((m, from) => void (l.once.take(from.memberId, m.e, m.id) && onGuestEdit(l, m, from.memberId, from.name))));
   l.offs.push(
     l.ch.ask.on((m, from) => {
       // M13 WP-H: P10 / P11 only while the session library is open here; the library holds them.
@@ -1713,7 +1756,7 @@ function attachGuestQueue(l: Live) {
         const id = nextId();
         l.edits!.set(id, { op, words: opts.words ?? '', ...(group ? { group } : {}) });
         let ok = false;
-        safeSend(() => (ok = l.ch.edit.send({ id, op, keys: part, ...(opts.by ? { by: opts.by } : {}) }, l.hostId!)));
+        safeSend(() => (ok = l.ch.edit.send({ id, e: PAGE, op, keys: part, ...(opts.by ? { by: opts.by } : {}) }, l.hostId!)));
         if (ok) any = true;
         else (l.edits!.delete(id), group && group.left--);
       }

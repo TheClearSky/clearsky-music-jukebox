@@ -104,7 +104,9 @@ export type EnvMessage = z.infer<typeof EnvSchema>;
 
 export const CONTROL_ACTIONS = ['play', 'pause', 'toggle', 'next', 'prev', 'seek', 'shuffle', 'repeat'] as const;
 export type ControlAction = (typeof CONTROL_ACTIONS)[number];
-export const ControlSchema = z.object({ id: z.number().int().min(0), action: z.enum(CONTROL_ACTIONS), sec: z.number().min(0).max(24 * 3600).optional(), /** shuffle: on or off. */ on: z.boolean().optional(), /** repeat: which. */ mode: z.enum(REPEATS).optional() });
+/** A guest page's id on its requests: the host counts each (page, id) once (once.ts; an older app sends none). */
+const pageStamp = z.string().regex(/^[a-z0-9]{4,16}$/).optional();
+export const ControlSchema = z.object({ id: z.number().int().min(0), e: pageStamp, action: z.enum(CONTROL_ACTIONS), sec: z.number().min(0).max(24 * 3600).optional(), /** shuffle: on or off. */ on: z.boolean().optional(), /** repeat: which. */ mode: z.enum(REPEATS).optional() });
 export type ControlMessage = z.infer<typeof ControlSchema>;
 
 /** The host's answer to jb.ctl and (M12) jb.edit: see AckSchema at the end (one channel, one schema). */
@@ -212,6 +214,7 @@ export type FoundMessage = z.infer<typeof FoundSchema>;
 
 export const EditSchema = z.object({
   id: z.number().int().min(0),
+  e: pageStamp,
   op: z.enum(['add', 'next', 'now', 'many', 'remove', 'move', 'replace', 'clear']),
   keys: z.array(keyStr).max(200),
   /** move: rows up (negative) or down (positive), inside the song's own part. */

@@ -24,7 +24,10 @@ export type SongInfoDeps = {
   whenAnalysed: (t: Track, cb: (a: SongAnalysis) => void) => () => void;
   lyrics: (t: Track) => Promise<ResolvedLyrics | null>;
 };
+// Then every 30 s while the song plays here without its sections: the owner's one "found them" can be lost, or the owner
+// can reload (ANALYSIS.md X20, 2026-12-21 "guest has sections but host doesnt"). Repeats are harmless (sharedInfo merges).
 const RETRY_MS = [5000, 15_000, 40_000];
+const KEEP_ASKING_MS = 30_000;
 const r2 = (x: number) => Math.round(x * 100) / 100;
 /** The analysis without its long curves and beats: what the sections, pins and skips need. */
 export const slimAnalysis = (a: SongAnalysis): NonNullable<InfoAnswer['a']> => ({
@@ -59,8 +62,8 @@ export function createSongInfo(d: SongInfoDeps) {
     if (!w || ended) return;
     const from = d.ownersOf(w.sid);
     if (from.length) d.send({ t: 'ig', v: 1, of: w.sid }, from[w.tries % from.length]);
-    const ms = RETRY_MS[w.tries++];
-    w.timer = ms === undefined ? null : setTimeout(() => want === w && (sharedInfo.get(w.key)?.a ? stop() : ask()), ms);
+    const ms = RETRY_MS[w.tries++] ?? KEEP_ASKING_MS;
+    w.timer = setTimeout(() => want === w && (sharedInfo.get(w.key)?.a ? stop() : ask()), ms);
   }
   const answer = (of: string, to: string, t: Track, a: SongAnalysis | null, ly: ResolvedLyrics | null | undefined) =>
     void d.send({ t: 'iv', v: 1, of, a: a && slimAnalysis(a), ...(ly === undefined ? {} : { ly: shareLyrics(t.trackKey, ly ?? { kind: 'none' }, 14_000) }) }, to);
