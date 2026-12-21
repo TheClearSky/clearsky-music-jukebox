@@ -14,7 +14,8 @@ permissions:
 
 jobs:
   e2e:
-    runs-on: ubuntu-latest
+    # (Pinned: Playwright 1.59 has no browsers for ubuntu-latest = 26.04 yet, seen 2026-12-21.)
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
       group: e2e-${{ github.ref }}
