@@ -70,7 +70,7 @@ export async function attachSessionBytes(room: PeerRoom, log: Log, opts: { /** t
     totalBps: knobs.totalBps ?? null,
     adaptiveWater: knobs.adaptiveWater ?? true,
     fill: knobs.fill ?? true,
-    keepWaiting: knobs.sync !== false, // (without the synced session nobody decides for a waiting song: it fails, as before)
+    keepWaiting: true, // (the synced session decides for a waiting song)
     verifyOwn: knobs.ownVerify ?? true,
     onServe: (sid) => own?.serve(sid),
     onBad: (sid, why) => own?.bad(sid, why),

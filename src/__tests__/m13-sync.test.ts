@@ -6,8 +6,7 @@ import {
 import { createFollower, createGovernor, rowWithSource, actionOfOp, type FollowerDeps, type GovernorDeps } from '@/together/library/sync';
 import type { LibRow } from '@/together/library/protocol';
 import type { SessionMedia, SessionPlayer, SessionTrack } from '@/player/sessionTrack';
-import { mergeEditAcks, splitEditKeys } from '@/together/remoteQueue';
-import { EditSchema, REMOTE_MAX_CHARS, TRACK_KEY_MAX } from '@/together/protocol';
+import { TRACK_KEY_MAX } from '@/together/protocol';
 import { rateTarget } from '@/player/rate';
 
 /**
@@ -485,27 +484,3 @@ describe('M13 WP-E: governor + followers (fake clock, fake players)', () => {
 });
 
 /* ───────────────────────── WP-D open item 6 ───────────────────────── */
-describe('M13 WP-D item 6: a many-edit with long keys is split, not refused whole', () => {
-  it('ten ~3000-character keys: several messages, each valid under the cap, order kept', () => {
-    const keys = Array.from({ length: 10 }, (_, i) => `${i}|${'w'.repeat(2990)}`);
-    expect(EditSchema.safeParse({ id: 1, op: 'many', keys }).success).toBe(false); // one message: too large
-    const parts = splitEditKeys(keys);
-    expect(parts.length).toBeGreaterThan(1);
-    expect(parts.flat()).toEqual(keys);
-    for (const part of parts) {
-      const m = { id: 2_000_000_000, op: 'many' as const, keys: part };
-      expect(EditSchema.safeParse(m).success).toBe(true);
-      expect(JSON.stringify(m).length).toBeLessThanOrEqual(REMOTE_MAX_CHARS);
-    }
-    // short keys: one message, as before
-    expect(splitEditKeys(['a', 'b', 'c'])).toEqual([['a', 'b', 'c']]);
-    // keys with characters JSON escapes still fit
-    const q = Array.from({ length: 12 }, () => '"\\'.repeat(1500));
-    for (const part of splitEditKeys(q)) expect(EditSchema.safeParse({ id: 1, op: 'many', keys: part }).success).toBe(true);
-  });
-  it('the answers merge into one (counts added; all refused -> the first refusal)', () => {
-    expect(mergeEditAcks([{ id: 1, ok: true, added: 3, moved: 1 }, { id: 2, ok: true, added: 2, playing: 1 }])).toMatchObject({ ok: true, added: 5, moved: 1, playing: 1 });
-    expect(mergeEditAcks([{ id: 1, ok: true, added: 3 }, { id: 2, ok: false, reason: 'cap' }])).toMatchObject({ ok: true, added: 3 });
-    expect(mergeEditAcks([{ id: 1, ok: false, reason: 'not-allowed', need: 'P6' }, { id: 2, ok: false, reason: 'cap' }])).toMatchObject({ ok: false, reason: 'not-allowed', need: 'P6' });
-  });
-});

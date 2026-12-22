@@ -14,7 +14,9 @@ import type { Manifest } from '../bytes/blocks';
 import { newSid } from '../bytes/protocol';
 import { hostEvents, hostRules } from '../hostRules';
 import type { Modes } from '../protocol';
+import { createCounter, isNewer, RULES_REPEAT_MS } from '../newest';
 import { guestNotices } from '../remote';
+import { createResend } from '../resend';
 import { sessionNotes } from '../sessionNotes';
 import { DROP_GRACE_MS, HOST_AWAY_END_MS, Presence, sameFile } from './lifecycle';
 import { KeepError, originalFile, type KeptFile } from './keep';
@@ -186,6 +188,9 @@ export type LibraryOptions = {
 const CONSENT_KEY = 'clearsky-music-jukebox-session-library-whole-v1';
 const WHOLE_TIMEOUT_MS = 6000;
 const ANSWER_TIMEOUT_MS = 10_000;
+const ASK_AGAIN_MS = 2500;
+/** Songs put out when the mix was replaced that the host remembers at most. */
+const OUT_MAX = 2000;
 
 /** The host's share rule from the knobs (every choice one switch away; caps off by default). */
 export function shareRuleFromKnobs(k: Record<string, unknown>): ShareRule {
@@ -326,10 +331,12 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
   const waits = new Map<number, (m: LibDown | null) => void>();
   let reqN = 0;
   const nextId = () => (reqN = (reqN + 1) % 0x7fffffff);
+  /** Numbers for what the newest of counts (newest.ts). */
+  const nextN = createCounter(now);
 
   const sndRef = savedMine?.snd.ref ?? `snd-${newSid().slice(0, 16)}`;
   let sndJson = JSON.stringify(sound.get());
-  let sndVer = savedMine ? savedMine.snd.ver + (savedMine.sound === sndJson ? 0 : 1) : 1;
+  let sndVer = savedMine ? savedMine.sound === sndJson ? savedMine.snd.ver : Math.max(savedMine.snd.ver + 1, nextN()) : nextN();
   let sndTimer: ReturnType<typeof setTimeout> | null = null;
   const sndCache = new Map<string, { ver: number; sound: unknown }>();
   /** Members' sound versions as announced (`sndn`), and whose fetched snapshot is older than that. */
@@ -362,16 +369,20 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     const h = hostId();
     return !!h && sendVia(up, m, h);
   };
-  /** Ask the host and wait for the answer with the same id. */
+  /** Ask the host and wait for the answer with the same id. The same copy goes again every ASK_AGAIN_MS until then (one
+   *  lost on the way did nothing, ANALYSIS.md X8, X13); every request is safe to apply twice. */
   const ask = (m: LibUp & { id: number }, ms = ANSWER_TIMEOUT_MS): Promise<LibDown | null> =>
     new Promise((res) => {
-      const t = setTimeout(() => (waits.delete(m.id), res(null)), ms);
-      waits.set(m.id, (a) => (clearTimeout(t), waits.delete(m.id), res(a)));
-      if (!toHost(m)) (clearTimeout(t), waits.delete(m.id), res(null));
+      const again = isHost ? undefined : setInterval(() => void toHost(m), ASK_AGAIN_MS);
+      const done = (a: LibDown | null) => (clearTimeout(t), clearInterval(again), waits.delete(m.id), res(a));
+      const t = setTimeout(() => done(null), ms);
+      waits.set(m.id, done);
+      if (!toHost(m)) done(null);
     });
 
   /** A member's sound has a new version: what was fetched before is old. */
   function heardSound(member: string, ver: number) {
+    if (ver < (memberVer.get(member) ?? 0)) return; // (an older copy, late)
     memberVer.set(member, ver);
     if (sndCache.get(`${member}|${SND_NOW}`)?.ver !== ver) sndStale.add(member);
     notify();
@@ -383,6 +394,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       case 'sndn':
         return heardSound(m.member, m.ver);
       case 'head': {
+        if (m.n !== undefined && head?.n !== undefined && m.n < head.n) return; // (an older one, late: X14)
         head = m;
         if (!isHost) onHeadShared(m.shared);
         // (Not while the first page is on its way: its answer follows this head, with the same list.)
@@ -566,7 +578,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       const json = JSON.stringify(sound.get());
       if (json === sndJson) return;
       sndJson = json;
-      sndVer++;
+      sndVer = Math.max(sndVer + 1, nextN());
       if (mine.size) saveMine();
       sndCache.delete(`${me()}|${sndRef}`);
       if (sndTimer) clearTimeout(sndTimer);
@@ -574,10 +586,24 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       sndTimer = setTimeout(() => (sndTimer = null, toHost({ t: 'sndv', v: 1, ref: sndRef, ver: sndVer })), 400);
     }),
   );
+  /** The newest edit of this device's sound that came from the host. */
+  let editN: number | undefined;
+  /** Host: edits on their way to the owner (sent again until its `sa`), and what to do then. */
+  const editWaits = new Map<number, { owner: string; done: () => void }>();
+  const editResend = createResend();
+  offs.push(() => editResend.end());
   offs.push(
     snd.on((m: LibSnd, from) => {
       if (m.t === 'cg' || m.t === 'cv') return covers.heard(m, from.memberId);
       if (m.t === 'ig' || m.t === 'iv') return void info.heard(m, from.memberId);
+      if (m.t === 'sa') {
+        const e = editWaits.get(m.n);
+        if (!e || e.owner !== from.memberId) return;
+        editWaits.delete(m.n);
+        editResend.answered(m.n);
+        e.done();
+        return;
+      }
       if (m.t === 'get') {
         if ((m.ref !== sndRef && m.ref !== SND_NOW) || !room.getSnapshot().room?.members[from.memberId]) return;
         sendVia(snd, { t: 'set', v: 1, ref: m.ref, ver: sndVer, sound: sound.get() }, from.memberId);
@@ -587,11 +613,16 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         // WP-D (P11): an edit of THIS device's sound, allowed by the host (only the host may send it). Applied to this
         // device's own settings ("it changes it for that original device"); the version bump reaches everyone (sndv).
         if (from.memberId !== hostId() || isHost) return void dropped++;
+        if (m.n !== undefined) sendVia(snd, { t: 'sa', v: 1, n: m.n }, from.memberId);
+        if (m.n !== undefined && !isNewer(m.n, editN)) return; // (applied already, or a newer edit is)
+        editN = m.n;
         log('library: sound changed by an allowed edit');
         sound.set(m.sound);
         return;
       }
       const k = `${from.memberId}|${m.ref}`;
+      const held = sndCache.get(k);
+      if (held && held.ver > m.ver) return; // (an older answer, late: X18)
       sndCache.set(k, { ver: m.ver, sound: m.sound });
       if (m.ref === SND_NOW) (sndStale.delete(from.memberId), memberVer.set(from.memberId, m.ver));
       for (const r of sndWaits.get(k) ?? []) r({ ver: m.ver, sound: m.sound });
@@ -710,7 +741,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         for (;;) {
           const part = farewell.filter((x) => x.state === state).slice(0, UNSHARE_MAX);
           if (!part.length) break;
-          if ((await ask({ t: 'src', v: 1, id: nextId(), state, sids: part.map((x) => x.sid) }))?.t !== 'ack') return;
+          if ((await ask({ t: 'src', v: 1, id: nextId(), n: nextN(), state, sids: part.map((x) => x.sid) }))?.t !== 'ack') return;
           for (const x of part) farewell.splice(farewell.indexOf(x), 1);
         }
       }
@@ -719,13 +750,15 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         const sids = [...mine.values()].filter((m) => m.ok && (m.state === 'tap') === (state === 'tap')).map((m) => m.row.sid);
         for (let i = 0; i < sids.length; i += UNSHARE_MAX) {
           const part = sids.slice(i, i + UNSHARE_MAX);
-          const a = await ask({ t: 'src', v: 1, id: nextId(), state, sids: part });
+          const a = await ask({ t: 'src', v: 1, id: nextId(), n: nextN(), state, sids: part });
           if (a?.t !== 'ack') return void (announceDue = true);
+          const out = a.refused.filter((r) => r.why === 'out').map((r) => r.sid);
+          if (out.length) dropMine(out); // (the mix was replaced and that message was lost: X17)
           const lost = a.refused.map((r) => mine.get(r.sid)).filter((m): m is Mine => !!m);
           if (!lost.length) continue;
           log('library: shared again after being away', { n: lost.length });
           await sendRows(lost.map((m) => (m.row = { ...m.row, snd: { ref: sndRef, ver: sndVer } })));
-          if (state === 'tap') await ask({ t: 'src', v: 1, id: nextId(), state, sids: lost.map((m) => m.row.sid) });
+          if (state === 'tap') await ask({ t: 'src', v: 1, id: nextId(), n: nextN(), state, sids: lost.map((m) => m.row.sid) });
         }
       }
       if (mine.size) toHost({ t: 'sndv', v: 1, ref: sndRef, ver: sndVer });
@@ -743,6 +776,16 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     if (first && !mine.size && !farewell.length && shared > 0) return void toHost({ t: 'unshare', v: 1, id: nextId(), sids: [], all: true });
     const ok = [...mine.values()].filter((m) => m.ok).length;
     if (shared < ok && now() - lastAnnounce > 5000) ((announceDue = true), void announce());
+  }
+  /** The list still names songs of this device that it does not share any more (its "take it back" was lost, X8). */
+  let strayAt = -1e9;
+  function takeBackStrays() {
+    if (isHost || restoring || announcing || !canTell() || !head || head.rev !== cache.rev || head.shared <= mine.size || now() - strayAt < 5000) return;
+    const sids = cache.rows.flatMap((r) => r.src).filter((s) => s.owner === me() && !mine.has(s.sid) && !farewell.some((f) => f.sid === s.sid)).map((s) => s.sid);
+    if (!sids.length) return;
+    strayAt = now();
+    log('library: took back songs the list still had', { n: sids.length });
+    toHost({ t: 'unshare', v: 1, id: nextId(), sids: sids.slice(0, UNSHARE_MAX) });
   }
   async function keepSharing(): Promise<void> {
     if (keepBusy || ended) return;
@@ -778,16 +821,23 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
 
   // ════════════════════ host side ════════════════════
   const index = isHost ? new SessionIndex() : null;
+  index?.startAt(now());
   if (index && savedHost) log('library: index back after a reload', { ok: index.restore(savedHost.index), entries: index.total });
+  index?.startAt(now()); // (after the dump's: a crash can lose the last changes, and their numbers must not come again)
+  /** Songs put out when the mix was replaced: their owner may not have heard (X17), so they are refused if it shares them. */
+  const putOut = new Set<string>(savedHost?.out);
+  /** The newest `src` word on each song, and the newest sound edit of each (editor, owner). */
+  const srcN = new Map<string, number>();
+  const edits = new Map<string, { n: number; done: boolean }>();
   const presence = new Presence(ms(knobs.dropGraceMs, DROP_GRACE_MS));
   const grants = new WholeGrants();
   let rule: ShareRule = savedHost?.p10Rule ?? shareRuleFromKnobs(knobs);
   const p10Ex = new Map<string, boolean>(savedHost?.p10);
   let p11Session: boolean | null = savedHost ? savedHost.p11Session : typeof knobs.p11 === 'boolean' ? knobs.p11 : null;
   const p11Ex = new Map<string, boolean>(savedHost?.p11);
-  const saveHost = () => index && persist.write('host', (): SavedHost => ({ index: index.dump(), p10: [...p10Ex], p11: [...p11Ex], p11Session, p10Rule: rule }));
+  const saveHost = () => index && persist.write('host', (): SavedHost => ({ out: [...putOut], index: index.dump(), p10: [...p10Ex], p11: [...p11Ex], p11Session, p10Rule: rule }));
   const unplayable = new Map<string, Map<string, UnplayableWhy>>();
-  const headSent = new Map<string, string>();
+  const headSent = new Map<string, { json: string; n: number; at: number }>();
   const forwarded = new Map<number, { asker: string; askerId: number; q: string; member: string; timer: ReturnType<typeof setTimeout> }>();
   let fwdN = 0;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -828,16 +878,22 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       p11: p11Of(m),
     };
   }
+  /** A member's head: when it changed, the same one again every RULES_REPEAT_MS (a copy can be lost, X14), or `now`. */
+  function sendHead(id: string, force: boolean) {
+    const h = headFor(id);
+    const json = JSON.stringify(h);
+    const last = headSent.get(id);
+    if (!force && last?.json === json && now() - last.at < RULES_REPEAT_MS) return;
+    const n = !force && last?.json === json ? last.n : nextN();
+    if (sendVia(down, { ...h, n }, id)) headSent.set(id, { json, n, at: now() });
+  }
   function syncHeads() {
     if (!index || ended) return;
     const snap = room.getSnapshot();
     if (snap.status.kind !== 'in-room') return;
     for (const id of Object.keys(snap.room?.members ?? {})) {
       if (id === me() || !snap.online.has(id)) continue;
-      const h = headFor(id);
-      const json = JSON.stringify(h);
-      if (headSent.get(id) === json) continue;
-      if (sendVia(down, h, id)) headSent.set(id, json);
+      sendHead(id, false);
     }
     // The host's own view (its P10 / waiting) without the network.
     head = headFor(me());
@@ -870,26 +926,35 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
           if (why) refused.push({ sid: r.sid, why });
           return !why;
         });
-        const res = index.share(who, allowed);
-        refused.push(...res.refused);
+        const late = allowed.filter((r) => putOut.has(r.sid));
+        refused.push(...late.map((r) => ({ sid: r.sid, why: 'out' as const })));
+        const res = index.share(who, allowed.filter((r) => !putOut.has(r.sid)));
+        // (the same request again, its answer was lost: the song is in the list, so it was taken)
+        const again = res.refused.filter((r) => r.why === 'dup' && r.as === r.sid).map((r) => r.sid);
+        res.took.push(...again);
+        refused.push(...res.refused.filter((r) => !again.includes(r.sid)));
         log('library: shared', { took: res.took.length, refused: refused.length, entries: index.total, sources: index.sources });
         flush();
         return toMember({ t: 'ack', v: 1, id: m.id, ok: res.took.length > 0 || refused.every((r) => r.why === 'dup'), took: res.took, refused }, who);
       }
       case 'only': {
         const r = hostRules.get();
-        if (!self && !allows(effectivePowers(r.rule, r.exceptions[who]), 'clear')) return; // (its own songs joined the mix; the others stay)
+        if (!self && !allows(effectivePowers(r.rule, r.exceptions[who]), 'clear')) return toMember({ t: 'ack', v: 1, id: m.id, ok: false, took: [], refused: [] }, who); // (its own songs joined the mix; the others stay)
         const keep = new Set(m.keep);
+        // A song shared after the list its sender saw stays (X13).
+        const seen = (s: Source) => m.rev === undefined || s.since === undefined || s.since <= m.rev;
         const out = new Map<string, string[]>();
-        for (const row of index.rows()) if (!row.src.some((s) => keep.has(s.sid))) for (const s of row.src) out.set(s.owner, [...(out.get(s.owner) ?? []), s.sid]);
+        for (const row of index.rows()) if (!row.src.some((s) => keep.has(s.sid))) for (const s of row.src) if (seen(index.source(s.sid)!)) out.set(s.owner, [...(out.get(s.owner) ?? []), s.sid]);
         for (const [owner, sids] of out) {
           index.unshare(owner, sids);
+          for (const sid of sids) putOut.add(sid);
           if (owner === me()) dropMine(sids);
           else for (let i = 0; i < sids.length; i += UNSHARE_MAX) sendVia(down, { t: 'out', v: 1, sids: sids.slice(i, i + UNSHARE_MAX) }, owner);
         }
+        while (putOut.size > OUT_MAX) putOut.delete(putOut.values().next().value!);
         log('library: the mix was replaced', { kept: keep.size, entries: index.total });
         flush();
-        return;
+        return toMember({ t: 'ack', v: 1, id: m.id, ok: true, took: [], refused: [] }, who);
       }
       case 'unshare': {
         const gone = index.unshare(who, m.all ? 'all' : m.sids);
@@ -901,7 +966,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         flush();
         // WP-H: a member asking from the start has just attached; a head sent while its library was still loading was
         // lost (it then knew neither its powers nor "0 songs"), so it gets one again.
-        if (m.from === 0 && !self && sendVia(down, headFor(who), who)) headSent.set(who, JSON.stringify(headFor(who)));
+        if (m.from === 0 && !self) sendHead(who, true);
         return toMember({ t: 'rows', v: 1, id: m.id, rev: index.rev, from: m.from, total: index.total, rows: index.page(m.from, m.count) }, who);
       }
       case 'find': {
@@ -980,18 +1045,34 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         const src = index.rows().flatMap((r) => r.src).find((x) => x.owner === m.owner && x.snd.ref === m.ref);
         const ownerKnown = (m.owner === me() && m.ref === sndRef) || (!!src && (m.owner === me() || !!room.getSnapshot().room?.members[m.owner]));
         const d = soundEditDecision({ from: who, host: me(), members: members(), p11: p11Of(who), ownerKnown });
+        const ack = () => toMember({ t: 'ack', v: 1, id: m.id, ok: d.ok, took: [], refused: [], ...(!d.ok && d.need ? { need: d.need } : {}) }, who);
+        const k = `${who}|${m.owner}`;
+        const was = edits.get(k);
+        // The same edit again: answered already (say so again), or still on its way to the owner. An older one: a newer won.
+        if (d.ok && was && !isNewer(m.n, was.n)) return void ((m.n < was.n || was.done) && ack());
         log('library: sound edit', { ok: d.ok, ...(d.ok ? {} : { reason: d.reason }) });
-        if (d.ok) {
-          if (m.owner === me()) sound.set(m.sound); // the host's own sound
-          else sendVia(snd, { t: 'set', v: 1, ref: m.ref, ver: src?.snd.ver ?? 0, sound: m.sound }, m.owner);
-        }
-        return toMember({ t: 'ack', v: 1, id: m.id, ok: d.ok, took: [], refused: [], ...(!d.ok && d.need ? { need: d.need } : {}) }, who);
+        if (!d.ok) return ack();
+        const edit = { n: m.n, done: m.owner === me() };
+        edits.set(k, edit);
+        if (m.owner === me()) return void (sound.set(m.sound), ack()); // the host's own sound
+        // The editor hears "ok" once the owner has it (X19); until then the owner gets the same copy again.
+        const n = nextN();
+        const send = () => void sendVia(snd, { t: 'set', v: 1, ref: m.ref, ver: src?.snd.ver ?? 0, sound: m.sound, n }, m.owner);
+        editWaits.set(n, { owner: m.owner, done: () => ((edit.done = true), ack()) });
+        while (editWaits.size > 100) editWaits.delete(editWaits.keys().next().value!);
+        editResend.sent(n, send);
+        send();
+        return;
       }
       case 'src': {
         // WP-G: only this member's own songs; `here` / `tap` answer which of them are (not) in the list.
         const own = m.sids.filter((sid) => index.source(sid)?.owner === who);
-        if (m.state === 'here') index.setAway(who, 'tap', false, own);
-        else if (m.state === 'tap') index.setAway(who, 'tap', true, own);
+        // (a late copy of an older word on a song changes nothing: X12)
+        const news = own.filter((sid) => m.n >= (srcN.get(sid) ?? 0));
+        for (const sid of news) (srcN.delete(sid), srcN.set(sid, m.n));
+        while (srcN.size > 5000) srcN.delete(srcN.keys().next().value!);
+        if (m.state === 'here') index.setAway(who, 'tap', false, news);
+        else if (m.state === 'tap') index.setAway(who, 'tap', true, news);
         else {
           const titles = own.map((sid) => index.source(sid)?.title ?? '');
           index.unshare(who, own);
@@ -1004,7 +1085,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         log('library: source state', { state: m.state, n: own.length, unknown: m.sids.length - own.length });
         flush();
         const known = new Set(own);
-        return toMember({ t: 'ack', v: 1, id: m.id, ok: true, took: own, refused: m.sids.filter((s) => !known.has(s)).map((sid) => ({ sid, why: 'bad' as const })) }, who);
+        return toMember({ t: 'ack', v: 1, id: m.id, ok: true, took: own, refused: m.sids.filter((s) => !known.has(s)).map((sid) => ({ sid, why: putOut.has(sid) ? ('out' as const) : ('bad' as const) })) }, who);
       }
       case 'unp': {
         if (!index.source(m.sid)) return;
@@ -1064,6 +1145,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     timers.push(
       setInterval(() => {
         void announce();
+        takeBackStrays();
         const s = room.getSnapshot();
         const h = hostId();
         if (!h || s.status.kind !== 'in-room' || s.online.has(h)) return void (hostAwayAt = null);
@@ -1156,6 +1238,8 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       return out;
     },
     async unshare(sids) {
+      // (with songs here they are named, so a late copy can never take back one shared after it)
+      if (sids === 'all' && mine.size) sids = [...mine.keys()];
       const list = sids === 'all' ? [...mine.keys()] : sids.filter((s) => mine.has(s));
       let gone = 0;
       for (const sid of list) mine.get(sid)!.ok = false; // (the host's smaller count must not read as "share them again")
@@ -1245,7 +1329,12 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     append: (sids) => sync?.append(sids),
     synced: () => sync?.synced() ?? new Set(),
     only(keep) {
-      if (keep.length) toHost({ t: 'only', v: 1, keep: keep.slice(0, 400) });
+      if (!keep.length) return;
+      // (the host's own list is the newest there is)
+      const seen = isHost || cache.rev < 0 ? {} : { rev: cache.rev };
+      void ask({ t: 'only', v: 1, id: nextId(), ...seen, keep: keep.slice(0, 400) }).then((a) => {
+        if (!a && !ended && !isHost) guestNotices.push(`${nameOf(hostId() ?? '') || 'The host'} did not answer: the other songs are still in the remote mix`);
+      });
     },
     modes: () => sync?.modes() ?? null,
     setModes: (m) => sync?.setModes(m),
@@ -1267,7 +1356,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       });
     },
     async editSound(owner, ref, s) {
-      const a = await ask({ t: 'sndset', v: 1, id: nextId(), owner, ref, sound: s });
+      const a = await ask({ t: 'sndset', v: 1, id: nextId(), n: nextN(), owner, ref, sound: s });
       if (!a || a.t !== 'ack') return { ok: false, reason: 'no-answer' };
       return a.ok ? { ok: true } : { ok: false, ...(a.need === 'P11' ? { need: 'P11' as const } : {}), reason: a.need ? 'not-allowed' : 'not-found' };
     },
@@ -1381,7 +1470,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     }),
   );
   // WP-D: this device plays session songs (a listener of others' songs; the owner of its own).
-  // WP-E: every device follows the host's timeline (knob `sync: false` = WP-D's each-device-on-its-own).
+  // WP-E: every device follows the host's timeline.
   // WP-G: what the sync engine needs to know about sources and bytes.
   /** The playing song's bytes come from one of my own files (shared under another sid). */
   const viaMine = new Map<string, string>();
@@ -1442,7 +1531,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     if (by !== me() && (!s || sndStale.has(by))) void api.soundOf(by, SND_NOW);
     return s ? rateTarget({ on: s.on !== false, speed: Number(s.speed) || 1, keepPitch: s.keepPitch }).rate : null;
   };
-  const sync: SessionSync | null = knobs.sync === false ? null : attachSessionSync({ room, isHost, rows: () => api.list().rows, me, nameOf, knobs, log, life, local: opts.local, speedOf });
+  const sync: SessionSync = attachSessionSync({ room, isHost, rows: () => api.list().rows, me, nameOf, knobs, log, life, local: opts.local, speedOf });
   if (sync) {
     const look = () => {
       const row = sync.mode() === 'remote' ? sync.line()?.row : undefined;

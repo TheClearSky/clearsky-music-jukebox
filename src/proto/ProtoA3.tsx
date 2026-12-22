@@ -27,7 +27,6 @@ import { MixSwitch, SessionKicker, SessionPane, SessionSearch, useMixSwitch, use
 import { MENU_EVENT, POPOVER_EVENT, TAB_EVENT, menuSkinClass, type MenuMix, type MenuSkin } from './menuSkin';
 import { SmartHiddenNote, SmartSongList, SmartTop, useSmartShown, type SmartLook } from '@/understand/ui/SmartFilters';
 import type { PhoneBarCtx, PhoneSlots } from './phone/slots';
-import { DeckScope } from './deck';
 import './shells.css';
 
 /** Temporary, saved, folder and smart playlists open as the Songs page itself (title card, search and filters, artist bar,
@@ -90,8 +89,10 @@ const PLACE_TABS: readonly string[] = ['songs', 'artists', 'playlists', 'setting
 function placeNow() {
   const p = place.found();
   const f = (x: Record<string, string[]> | undefined): Filters => ({ ...NO_FILTERS, ...Object.fromEntries(Object.entries(x ?? {}).filter(([k]) => k in NO_FILTERS)) }) as Filters;
-  const far = p.open?.kind === 'session' || p.open?.kind === 'remote';
-  const open = p.open && (!far || willResume()) ? (p.open as ListRef) : null;
+  // (an older build's `remote` page, the host's queue, is the remote mix's page now)
+  const was = p.open?.kind === 'remote' ? { kind: 'session', id: 'songs' } : p.open;
+  const far = was?.kind === 'session';
+  const open = was && (!far || willResume()) ? (was as ListRef) : null;
   if (p.tab === 'playlists' && open) playlistsView.restore(open);
   return { tab: PLACE_TABS.includes(p.tab ?? '') ? (far && !open ? 'songs' : (p.tab as AnyTab)) : undefined, artist: p.artist, q: p.q, f: f(p.filters), list: p.list && { ...p.list, f: f(p.list.f) }, np: p.np, sentence: p.sentence };
 }
@@ -680,7 +681,7 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
       )}
       {queue && <QueueCard onClose={() => setQueue(false)} onArtist={openArtist} footer={queueFooter?.(() => setQueue(false))} saveLook={queueSave} />}
       {snd && <SoundCard variant={soundVariant} onClose={() => setSnd(false)} />}
-      {np && <DeckScope><NowPlayingOverlay onClose={() => go(() => setNp(false))} onQueue={() => go(() => (setNp(false), setQueueRaw(true), announce('queue')))} onArtist={openArtist} stageVariant={stageVariant} addon={npAddon} layer={npLayer} topExtra={npTop} /></DeckScope>}
+      {np && <NowPlayingOverlay onClose={() => go(() => setNp(false))} onQueue={() => go(() => (setNp(false), setQueueRaw(true), announce('queue')))} onArtist={openArtist} stageVariant={stageVariant} addon={npAddon} layer={npLayer} topExtra={npTop} />}
       {rootAddon}
       {playlists && <PlaylistPageHost inShell={LISTS_IN_SHELL} />}
       <SoundResultsHost look={soundLook} />

@@ -7,7 +7,7 @@ import { PlayingFromButton } from '@/collections/PlaylistsTab';
 import { usePlayingPlaylist } from '@/collections/tempPlayerLink';
 import { playlistsView } from '@/collections/playlistsView';
 import { QueueSaveHeader, QueueSaveSlip, QueueSaveStrip, type QueueSaveLook } from '@/collections/QueueSave';
-import { decks, DeckScope, useDeck, useDecks } from './deck';
+import { decks, useDecks } from './deck';
 import '@/together/ui/session/mix.css';
 import './bar.css';
 
@@ -35,28 +35,18 @@ export type BarAddon = { className?: string; top?: ReactNode; seek?: ReactNode; 
 
 /** `phone` (picker round m14r1): a board's own row for phone widths (shown under 768 px, the usual row hidden there;
  * phone/phone.css). Absent = the bar exactly as before. */
-/** The bar shows the side chosen in the Queue card (or what is heard): proto/deck.tsx. */
+/** The bar shows this device's own player; while listening together the Queue card's switch picks its side (proto/deck.tsx). */
 export function PlayerBar(p: Parameters<typeof Bar>[0]) {
-  return (
-    <DeckScope>
-      <Bar {...p} />
-    </DeckScope>
-  );
+  return <Bar {...p} />;
 }
 function Bar({ look, onOpen, onQueue, queueOpen, onSound, soundOpen, addon: addonIn, phone }: { look: BarLook; onOpen: () => void; onQueue: () => void; queueOpen: boolean; onSound: () => void; soundOpen: boolean; addon?: BarAddon; phone?: () => ReactNode }) {
   const fxOn = useSound();
   const shaped = fxOn.on && !isNeutral(fxOn);
-  const own = useTrack();
-  const deck = useDeck();
+  const t = useTrack();
   const sides = useDecks();
   const pal = useNowPalette();
-  const vars = useMemo(() => {
-    const v = paletteVars(pal) as Record<string, string>;
-    return deck?.tint ? { ...v, ...(deck.tint.accent ? { '--cv-accent': deck.tint.accent, '--cv-accent2': deck.tint.accent } : {}), ...(deck.tint.deep ? { '--cv-deep': deck.tint.deep } : {}) } : v;
-  }, [pal, deck?.tint]);
-  const t = deck ?? own;
-  // (the extra pieces, sections and the like, belong to the own player's song)
-  const addon = deck ? (addonIn && { className: addonIn.className, aside: addonIn.aside }) : addonIn;
+  const vars = useMemo(() => paletteVars(pal) as Record<string, string>, [pal]);
+  const addon = addonIn;
   if (!t) {
     // Listening together with nothing on this side: the bar stays, so the queue and its Local / Remote switch are there.
     if (!sides.connected) return null;
@@ -76,12 +66,12 @@ function Bar({ look, onOpen, onQueue, queueOpen, onSound, soundOpen, addon: addo
     <button type="button" onClick={onOpen} className="pb-now" aria-label="Open now playing">
       <NpCoverSrc>
         <span className="pb-cover">
-          <Cover coverId={t.coverId} src={deck?.cover} size={48} label={t.title} />
+          <Cover coverId={t.coverId} size={48} label={t.title} />
         </span>
       </NpCoverSrc>
       <span className="min-w-0">
         <span className="pb-title">{t.title}</span>
-        <span className="pb-artist">{deck?.kind === 'remote' ? `With ${deck.from} · ` : ''}{t.artist}</span>
+        <span className="pb-artist">{t.artist}</span>
         {addon?.under}
       </span>
     </button>
@@ -90,7 +80,7 @@ function Bar({ look, onOpen, onQueue, queueOpen, onSound, soundOpen, addon: addo
     <div className={`pb pb-${look} px-bar ${addon?.className ?? ''}`} role="region" aria-label="Player" style={vars}>
       {look === 'frost' && (
         <div className="pb-frostbg" aria-hidden>
-          <Cover coverId={t.coverId} src={deck?.cover} size={64} label="" fill />
+          <Cover coverId={t.coverId} size={64} label="" fill />
         </div>
       )}
       <Seek times={false} className="pb-seek" />
@@ -185,7 +175,7 @@ export function QueueCard({ onClose, onArtist, footer, saveLook }: { onClose: ()
         )}
         {far ? (
           <Suspense fallback={<p className="px-4 py-3 text-sm text-lilac">Loading…</p>}>
-            <RemoteQueue onArtist={onArtist} />
+            <RemoteQueue />
           </Suspense>
         ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">

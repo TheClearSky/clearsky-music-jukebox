@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { join as joinPath } from 'node:path';
-import { closePanel, device, header, join, playing, row, songs, start, together, tone, type Device } from './helpers';
+import { closePanel, device, header, join, playing, row, rulesBroken, songs, start, together, tone, type Device } from './helpers';
 
 /**
  * Listen together on two devices (two browser profiles on one machine, our own relay): the things that broke for real
@@ -15,6 +15,8 @@ test.afterEach(async () => {
   // (no page may crash along the way)
   expect(host?.errors ?? []).toEqual([]);
   expect(guest?.errors ?? []).toEqual([]);
+  // (and the screens never showed one side for long while the device was on the other: src/together/invariants.ts)
+  for (const d of [host, guest]) if (d) expect(await rulesBroken(d.page)).toEqual([]);
   await host?.page.context().close();
   await guest?.page.context().close();
 });
@@ -70,13 +72,23 @@ test('the guest hears the host’s song and pauses it for everyone; one press is
   await expect.poll(() => playing(H), { timeout: 10_000 }).toBe(true);
 
   // A guest "next" moves the mix by one song (ANALYSIS.md X1: a copy handed over twice must not skip two).
+  // 2026-12-22: under load (two tests at once) this saw two moves. The songs are 20 s long, so one can end by itself
+  // while the press is on its way: that is a second, real move. The host's log tells them apart: the press must be
+  // applied exactly once, and every move beyond one must be a song that ended by itself.
   const now = () => H.evaluate(() => (window as unknown as { __jukeboxSync?: { nowNext(): { now: string | null } } }).__jukeboxSync?.nowNext().now ?? null);
+  const hostLog = () => H.evaluate(() => (window as unknown as { __jukeboxTogether: { debugLog(): string } }).__jukeboxTogether.debugLog());
+  const count = (text: string, re: RegExp) => text.split('\n').filter((x) => re.test(x)).length;
+  const log0 = await hostLog();
   const before = await now();
   const queue = await H.evaluate(() => (window as unknown as { __jukeboxLibrary?: { list(): { rows: { src: { sid: string }[] }[] } } }).__jukeboxLibrary?.list().rows.map((r) => r.src[0].sid) ?? []);
   await G.evaluate(() => (window as unknown as { __jukeboxSync?: { request(op: string): void } }).__jukeboxSync?.request('next'));
   await expect.poll(now, { timeout: 10_000 }).not.toBe(before);
   await H.waitForTimeout(1500);
-  expect(Math.abs(queue.indexOf((await now())!) - queue.indexOf(before!))).toBeLessThanOrEqual(1);
+  const log1 = await hostLog();
+  const NEXT = /sync: guest request.*"op":"next"/;
+  expect(count(log1, NEXT) - count(log0, NEXT)).toBe(1); // the press, applied once
+  const ends = count(log1, /sync: song end/) - count(log0, /sync: song end/);
+  expect(Math.abs(queue.indexOf((await now())!) - queue.indexOf(before!))).toBeLessThanOrEqual(1 + ends);
 
   // The guest's own side stays its own: on Local its bar is empty, the mix goes on for the host.
   await G.locator('.mx-sw button', { hasText: 'Local' }).filter({ visible: true }).first().click();

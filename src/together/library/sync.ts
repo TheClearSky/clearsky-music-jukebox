@@ -6,6 +6,7 @@ import { allows, effectivePowers, leastPower, POWER_INFO, type GuestAction } fro
 import type { Modes } from '../protocol';
 import { heldPress } from '../heldPress';
 import { createOnce, kindOf, pageId } from '../once';
+import { answerKey, createAnswers, createResend } from '../resend';
 import { guestNotices } from '../remote';
 import { LOST_SETTLE_MS, runOutAt, SKIP_LEAD_MS, type Held } from './lifecycle';
 import type { LibRow, LibSource } from './protocol';
@@ -890,6 +891,12 @@ export type SyncLife = {
   retry: NonNullable<FollowerDeps['retry']>;
 };
 
+/** The epochs of one host in order: its page start (base 36, one width until the year 5188), then random. */
+export const newEpoch = (now = Date.now()) => `${now.toString(36).padStart(9, '0')}-${randomEpoch()}`;
+/** A timeline of an earlier page of this host (a late copy, ANALYSIS.md X21) while the current page is heard from. After
+ *  EPOCH_QUIET_MS without the current one any epoch counts (a host whose clock went back). */
+export const EPOCH_QUIET_MS = 3000;
+export const oldEpoch = (epoch: string, current: string, currentHeardMs: number) => epoch < current && currentHeardMs < EPOCH_QUIET_MS;
 const randomEpoch = () => {
   const a = new Uint8Array(9);
   crypto.getRandomValues(a);
@@ -922,6 +929,9 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
   const page = pageId(); // (a guest's requests carry it: the host counts each once)
   const once = createOnce(isHost ? o.life?.saved?.seen : null);
   const pendingCtl = new Map<number, CtlOp>();
+  /** Guest: requests sent again until answered; host: the answers it sent (resend.ts, ANALYSIS.md X1 drop). */
+  const resend = createResend();
+  const answers = createAnswers<SyncMsg>();
   /** Parts of a list that goes in piece by piece: no word for each. */
   const quiet = new Set<number>();
   const sent = { tl: 0, st: 0, ctl: 0, ql: 0, maxChars: 0 };
@@ -962,6 +972,8 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     });
   };
   let askedQueue = 0;
+  /** Member: when the last timeline arrived. */
+  let tlAt = 0;
   const follower = createFollower({
     player: getSessionPlayer,
     hostNow: () => (isHost ? Date.now() : (clock()?.now() ?? null)),
@@ -992,7 +1004,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
   });
 
   if (isHost) {
-    const epoch = randomEpoch();
+    const epoch = newEpoch();
     governor = createGovernor({
       now: () => Date.now(),
       me: o.me,
@@ -1043,7 +1055,14 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
         if (m.t === 'qg') return void send({ ...waiting, epoch }, from.memberId);
         if (m.t !== 'ctl') return;
         // (a copy the relay handed over again, also into this page after a reload, or a press a newer one already beat)
-        if (!once.take(from.memberId, m.e, m.id, kindOf(m.op))) return log('sync: a repeat or an older request, left out', { op: m.op, id: m.id });
+        const key = answerKey(from.memberId, m.e, m.id);
+        if (!once.take(from.memberId, m.e, m.id, kindOf(m.op))) {
+          // (its answer may be what was lost: the same answer again; an overtaken press gets none)
+          const again = answers.get(key);
+          if (again) send(again, from.memberId);
+          return log('sync: a repeat or an older request, left out', { op: m.op, id: m.id, answered: !!again });
+        }
+        const ack = (a: SyncMsg) => (answers.keep(key, a), send(a, from.memberId));
         if (m.e) o.life?.save(dump);
         // A guest's request: its powers decide (M12 tiers: the session rule, its exception wins).
         const r = hostRules.get();
@@ -1053,24 +1072,24 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
         const action = idle && adds ? 'now' : adds && (m.sids?.length ?? 0) > 1 ? 'many' : actionOfOp(m.op);
         const ok = allows(effectivePowers(r.rule, r.exceptions[from.memberId]), action);
         log('sync: guest request', { op: m.op, ok });
-        if (!ok) return void send({ t: 'ack', v: 1, id: m.id, ok: false, why: 'not-allowed', need: leastPower(action) }, from.memberId);
+        if (!ok) return void ack({ t: 'ack', v: 1, id: m.id, ok: false, why: 'not-allowed', need: leastPower(action) });
         if (LIST_OPS.has(m.op)) {
           const rows = (m.sids ?? []).map((sid) => rowWithSource(o.rows(), sid)).filter((x): x is LibRow => !!x);
-          if (!rows.length) return void send({ t: 'ack', v: 1, id: m.id, ok: false, why: 'nothing' }, from.memberId);
-          if (adds && r.rule.cap !== null && g.waitingOf(from.memberId) + rows.length > r.rule.cap) return void send({ t: 'ack', v: 1, id: m.id, ok: false, why: 'cap' }, from.memberId);
+          if (!rows.length) return void ack({ t: 'ack', v: 1, id: m.id, ok: false, why: 'nothing' });
+          if (adds && r.rule.cap !== null && g.waitingOf(from.memberId) + rows.length > r.rule.cap) return void ack({ t: 'ack', v: 1, id: m.id, ok: false, why: 'cap' });
           // The tapped song itself, not its number: a song taken back meanwhile moved the others up.
           const tapped = m.sids?.[m.index ?? 0];
           const at = tapped ? rows.findIndex((x) => x.src[0]?.sid === tapped) : 0;
-          if (at < 0) return void send({ t: 'ack', v: 1, id: m.id, ok: false, why: 'nothing' }, from.memberId);
+          if (at < 0) return void ack({ t: 'ack', v: 1, id: m.id, ok: false, why: 'nothing' });
           if (m.op === 'list') g.setQueue(rows, at, m.on);
           else g.enqueue(rows, m.op === 'nextup' ? 'next' : 'end', from.memberId);
         } else if (QUEUE_OPS.has(m.op)) {
-          if (!g.editQueue(QUEUE_OP[m.op]!, m.sids?.[0])) return void send({ t: 'ack', v: 1, id: m.id, ok: false, why: 'nothing' }, from.memberId);
+          if (!g.editQueue(QUEUE_OP[m.op]!, m.sids?.[0])) return void ack({ t: 'ack', v: 1, id: m.id, ok: false, why: 'nothing' });
         } else if (m.op === 'shuffle' || m.op === 'repeat') {
-          if (m.op === 'shuffle' ? m.on === undefined : !m.mode) return void send({ t: 'ack', v: 1, id: m.id, ok: false, why: 'bad-request' }, from.memberId);
+          if (m.op === 'shuffle' ? m.on === undefined : !m.mode) return void ack({ t: 'ack', v: 1, id: m.id, ok: false, why: 'bad-request' });
           api.setModes(m.op === 'shuffle' ? { shuffle: m.on } : { repeat: m.mode });
         } else g.request(m.op, m.sec);
-        send({ t: 'ack', v: 1, id: m.id, ok: true }, from.memberId);
+        ack({ t: 'ack', v: 1, id: m.id, ok: true });
       }),
     );
     follower.apply(g.timeline()); // the host follows its own timeline (and reports, so the gate knows it)
@@ -1080,20 +1099,23 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     offs.push(
       ch.on((m, from) => {
         if (ended || from.memberId !== hostId()) return;
-        if (m.t === 'ql') return setWaiting(m);
+        if (m.t === 'ql') return void (m.epoch === waiting.epoch && m.rev < waiting.rev ? 0 : setWaiting(m)); // (an older one, late)
         if (m.t === 'tl') {
+          const was = follower.current();
+          if (was && oldEpoch(m.epoch, was.epoch, Date.now() - tlAt)) return void log('sync: a timeline from the host’s earlier page, left out');
           // Another queue than the one held (just joined, or a message was lost): ask for it.
           if (m.qr !== undefined && (m.qr !== waiting.rev || (m.qr > 0 && m.epoch !== waiting.epoch)) && Date.now() - askedQueue > 2000) {
             askedQueue = Date.now();
             send({ t: 'qg', v: 1 }, from.memberId);
           }
-          const was = follower.current();
+          tlAt = Date.now();
           follower.apply(m);
           if (was?.sh !== m.sh || was?.rp !== m.rp) setWaiting({ ...waiting }); // (the screens draw shuffle and repeat)
           else if (was?.seq !== m.seq || was?.epoch !== m.epoch) told();
           return;
         }
         if (m.t !== 'ack') return;
+        if (!resend.answered(m.id)) return; // (a second copy of an answer: said once already)
         const op = pendingCtl.get(m.id);
         pendingCtl.delete(m.id);
         if (m.ok && op === 'list') void api.setMode('remote'); // this guest chose it: it hears it too
@@ -1116,7 +1138,13 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     const id = (ctlN = (ctlN + 1) % 0x7fffffff);
     pendingCtl.set(id, op);
     if (pendingCtl.size > 100) pendingCtl.delete(pendingCtl.keys().next().value as number);
-    return send({ t: 'ctl', v: 1, id, e: page, op, ...extra }, h);
+    const msg: SyncMsg = { t: 'ctl', v: 1, id, e: page, op, ...extra };
+    // (the same copy again until the host answers: resend.ts; the host's once.ts drops a copy it applied)
+    resend.sent(id, () => {
+      const to = hostId();
+      if (!ended && to) send(msg, to);
+    });
+    return send(msg, h);
   };
   // The player's controls in session mode: the host's go straight to the governor, a guest's are requests.
   const ask = (op: GovernorOp, sec?: number): void => {
@@ -1124,11 +1152,8 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
       const a = op === 'toggle' ? (getSessionPlayer()?.media()?.paused === false ? 'pause' : 'play') : op;
       if (a === 'play' || a === 'pause') {
         // The host is away: kept until it is back. Its library comes up a little later than its page: asked twice.
-        const later = () => {
-          sendCtl(a);
-          const id = ctlN;
-          setTimeout(() => !ended && pendingCtl.has(id) && sendCtl(a), 2500);
-        };
+        // (its library comes up a little after its page: the resend covers that, resend.ts)
+        const later = () => void sendCtl(a);
         if (heldPress.hold(a === 'play', later)) return;
       }
       sendCtl(op, sec === undefined ? {} : { sec: Math.max(0, Math.min(sec, 24 * 3600)) });
@@ -1237,6 +1262,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     end() {
       if (ended) return;
       ended = true;
+      resend.end();
       for (const t of timers) clearInterval(t);
       for (const off of offs) off();
       follower.end();

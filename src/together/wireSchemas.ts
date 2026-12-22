@@ -1,5 +1,5 @@
 import type { ZodType } from 'zod';
-import { CHANNELS, M12_CHANNELS, AckSchema, AnswerSchema, AskSchema, ControlSchema, CoverSchema, EditSchema, EnvSchema, FindSchema, FoundSchema, HelloSchema, LyricsSchema, NowSchema, PageReqSchema, QueueHeadSchema, RowsSchema, RulesSchema } from './protocol';
+import { CHANNELS, M12_CHANNELS, AckSchema, AnswerSchema, AskSchema, ControlSchema, CoverSchema, HelloSchema, LyricsSchema, NowSchema, RulesSchema } from './protocol';
 import { LIB_CHANNELS, LibDownSchema, LibSndSchema, LibUpSchema } from './library/protocol';
 import { SYNC_CHANNEL, SyncMsgSchema } from './library/timeline';
 import { ByteMessageSchema } from './bytes/protocol';
@@ -12,17 +12,10 @@ export const WIRE: Record<string, ZodType> = {
   [CHANNELS.now]: NowSchema,
   [CHANNELS.cover]: CoverSchema,
   [CHANNELS.lyrics]: LyricsSchema,
-  [CHANNELS.env]: EnvSchema,
   [CHANNELS.ack]: AckSchema,
   [CHANNELS.ctl]: ControlSchema,
   [CHANNELS.hello]: HelloSchema,
   [M12_CHANNELS.rules]: RulesSchema,
-  [M12_CHANNELS.q]: QueueHeadSchema,
-  [M12_CHANNELS.page]: PageReqSchema,
-  [M12_CHANNELS.rows]: RowsSchema,
-  [M12_CHANNELS.find]: FindSchema,
-  [M12_CHANNELS.found]: FoundSchema,
-  [M12_CHANNELS.edit]: EditSchema,
   [M12_CHANNELS.ask]: AskSchema,
   [M12_CHANNELS.answer]: AnswerSchema,
   [LIB_CHANNELS.up]: LibUpSchema,

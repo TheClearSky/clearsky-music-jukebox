@@ -3,13 +3,14 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { PROTO, VER_WAIT_MS, versionLine, versionNotes, type VerHeard } from '@/together/wire';
+import { PROTO, VER_GIVE_UP_MS, VER_RESEND_MS, VER_WAIT_MS, verAnswer, verDue, versionLine, versionNotes, type Ver, type VerHeard } from '@/together/wire';
 import { WIRE } from '@/together/wireSchemas';
 
 /** The fingerprint of every session message's shape. A new entry here = a new PROTO (2026-12-21, wire.ts). */
 const KNOWN: Record<number, string> = {
   2: '5d654e303caea81d', // 2026-12-21: the first build that says its version (builds before it say nothing = older)
   3: 'b23d3b1119e73bb5', // 2026-12-21: guest requests carry their page id (once.ts)
+  4: '02e7807852bdd108', // 2026-12-22: the stream-only session's messages are gone (option A); every state carries a rising number (newest.ts)
 };
 const fingerprint = () => {
   const shapes = Object.fromEntries(Object.entries(WIRE).sort(([a], [b]) => a.localeCompare(b)).map(([k, s]) => [k, z.toJSONSchema(s, { unrepresentable: 'any', io: 'input' })]));
@@ -37,5 +38,76 @@ describe('the version of the session messages (wire.ts)', () => {
     expect(versionLine([{ id: 'a', name: 'Pocket', reload: 'them' }])).toBe('Pocket runs an older version of the app: reload it');
     expect(versionLine([{ id: 'a', name: 'Pocket', reload: 'them' }, { id: 'b', name: 'Desk', reload: 'them' }])).toBe('2 devices run an older version of the app: reload them');
     expect(versionLine([{ id: 'b', name: 'Desk', reload: 'me' }])).toMatch(/^This page runs an older version/);
+  });
+});
+
+/**
+ * 2026-12-22: the browser test "a guest gets in quickly, both run the same version" failed once with the guest saying
+ * "Desk runs an older version": one copy of the host's version was lost to a guest still on its way in, and nobody sent
+ * it again. A small model of session.ts's handshake (refresh every second, the room may drop any message, a member that
+ * is not reachable is forgotten) checks the two rules in wire.ts end it with both sides told.
+ */
+describe('the version handshake survives a lost message (verDue / verAnswer)', () => {
+  type Side = { heard: Map<string, VerHeard>; sent: Map<string, number>; reach: boolean };
+  const me: Ver = { proto: PROTO, build: 'dev' };
+  const side = (): Side => ({ heard: new Map(), sent: new Map(), reach: false });
+  /** Runs `ms` of a session: `reachAt` = when each side starts counting the other reachable; `drop(n)` drops message n. */
+  function run(opts: { reachA: number; reachB: number; drop: (n: number) => boolean; ms?: number; oldB?: boolean }) {
+    const A = side(), B = side();
+    const ids = new Map<Side, string>([[A, 'a'], [B, 'b']]);
+    const other = (s: Side) => (s === A ? B : A);
+    const inbox: { to: Side; at: number }[] = [];
+    let n = 0;
+    const send = (from: Side, now: number) => {
+      from.sent.set(ids.get(other(from))!, now);
+      if (!drop(n++)) inbox.push({ to: other(from), at: now + 40 });
+    };
+    const { drop } = opts;
+    const receive = (s: Side, now: number) => {
+      const id = ids.get(other(s))!;
+      if (s === B && opts.oldB) return void (s.sent.has(id) || send(s, now)); // a build from before the resend rule
+      const before = s.heard.get(id)?.ver;
+      const answer = verAnswer(s.sent.get(id), before);
+      s.heard.set(id, { ver: me, since: s.heard.get(id)?.since ?? now });
+      if (answer) send(s, now);
+    };
+    const refresh = (s: Side, now: number) => {
+      const id = ids.get(other(s))!;
+      if (!s.reach) return void (s.heard.delete(id), s.sent.delete(id)); // (session.ts: one not reachable is forgotten)
+      if (!s.heard.has(id)) s.heard.set(id, { ver: null, since: now });
+      if (verDue(s.sent.get(id), s.heard.get(id)!, now)) send(s, now);
+    };
+    for (let t = 0; t <= (opts.ms ?? 12_000); t += 20) {
+      A.reach = t >= opts.reachA;
+      B.reach = t >= opts.reachB;
+      for (const m of inbox.splice(0).filter((x) => x.at <= t || (inbox.push(x), false))) receive(m.to, t);
+      if (t % 1000 === 0) (refresh(A, t), refresh(B, t));
+    }
+    const notes = (s: Side, t: number) => versionNotes([{ id: ids.get(other(s))!, name: 'x' }], s.heard, t);
+    return { A, B, n, notesA: notes(A, opts.ms ?? 12_000), notesB: notes(B, opts.ms ?? 12_000) };
+  }
+
+  it('the measured case: the host tells a guest still on its way in; the guest forgets it and tells the host again', () => {
+    // host reachable from t=0, guest counts the host only once it is in (t=3 s); nothing is dropped
+    const r = run({ reachA: 0, reachB: 3000, drop: () => false });
+    expect(r.notesB).toEqual([]); // (before: [{ name: 'x', reload: 'them' }], the false "older version")
+    expect(r.notesA).toEqual([]);
+  });
+  it('any single lost copy, in any order of arrival, ends with both told', () => {
+    for (const [reachA, reachB] of [[0, 0], [0, 3000], [3000, 0], [1000, 1000]])
+      for (let k = 0; k < 6; k++) {
+        const r = run({ reachA, reachB, drop: (n) => n === k });
+        expect({ reachA, reachB, k, a: r.notesA, b: r.notesB }).toEqual({ reachA, reachB, k, a: [], b: [] });
+      }
+  });
+  it('it stops talking once both are told (no ping-pong), and gives up on a build that never answers', () => {
+    expect(run({ reachA: 0, reachB: 3000, drop: () => false, ms: 60_000 }).n).toBeLessThanOrEqual(5);
+    const silent = run({ reachA: 0, reachB: 0, drop: (n) => n > 0, ms: 60_000 }); // only A's first copy arrives
+    expect(silent.n).toBeLessThanOrEqual(2 + Math.ceil(VER_GIVE_UP_MS / VER_RESEND_MS) * 2);
+    expect(silent.notesA).toEqual([{ id: 'b', name: 'x', reload: 'them' }]);
+  });
+  it('an older build (release 5: answers once, never again) still ends told when nothing is lost', () => {
+    const r = run({ reachA: 0, reachB: 0, drop: () => false, oldB: true });
+    expect(r.notesA).toEqual([]);
   });
 });

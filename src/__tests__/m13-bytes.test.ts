@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { BLOCK_BYTES, blockCount, blockSizeFor, blockSpan, manifestFor, MAX_BLOCKS, runsOf, sha256Hex, verifyBlock, type Manifest } from '@/together/bytes/blocks';
 import { SessionCache, type SpillStore } from '@/together/bytes/cache';
 import type { ChannelLike } from '@/together/bytes/channel';
@@ -6,7 +7,7 @@ import { CHUNK_BYTES, decodeFrame, encodeFrame, FRAME_HEADER } from '@/together/
 import { ByteHub } from '@/together/bytes/hub';
 import { encodeByteMessage, newSid, parseByteMessage } from '@/together/bytes/protocol';
 import { headFor, parseRange } from '@/together/bytes/range';
-import { sessionLibrary, sessionLibraryOn, setSessionLibrary } from '@/together/bytes/flag';
+import * as flag from '@/together/bytes/flag';
 import { isFragmentedMp4, playbackPathFor } from '@/together/bytes/swBridge';
 
 // ───────────── an in-memory data channel pair (ordered, reliable, with bufferedAmount) ─────────────
@@ -90,20 +91,11 @@ const same = (a: Uint8Array, b: Uint8Array) => a.byteLength === b.byteLength && 
 
 // ───────────── the flag ─────────────
 describe('M13 flag', () => {
-  it('is off where there is no localStorage (node), on by default in a browser, and off with the switch', () => {
-    expect(sessionLibrary.enabled).toBe(false);
-    expect(sessionLibraryOn()).toBe(false);
-    const kept = new Map<string, string>();
-    vi.stubGlobal('localStorage', { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) });
-    try {
-      expect(sessionLibraryOn()).toBe(true);
-      setSessionLibrary(false);
-      expect(sessionLibraryOn()).toBe(false);
-      setSessionLibrary(true);
-      expect(sessionLibraryOn()).toBe(true);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+  it('is gone (2026-12-22, option A): every session runs the library; only the knobs are left', () => {
+    expect(Object.keys(flag).filter((k) => /sessionLibrary|SESSION_LIBRARY|SessionSw|SW_MARK/.test(k))).toEqual([]);
+    // (the knob `sync: false` led to the stream-only session too)
+    expect(readFileSync('src/together/library/attach.ts', 'utf8')).not.toMatch(/knobs\.sync\b/);
+    expect(readFileSync('src/together/session.ts', 'utf8')).not.toMatch(/sessionLibraryOn|\.mix\b/);
   });
 });
 

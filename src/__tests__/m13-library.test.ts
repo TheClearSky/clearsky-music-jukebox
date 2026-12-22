@@ -345,7 +345,8 @@ describe('M13 WP-C deltas: a member that applies them holds the host list', () =
   it('applyRows: a newer revision from 0 replaces; an older or out-of-order page is ignored', () => {
     const c = applyRows(emptyLibCache(), { rev: 3, from: 0, total: 2, rows: [] })!;
     expect(c.rev).toBe(3);
-    expect(applyRows(c, { rev: 2, from: 0, total: 2, rows: [] })!.rev).toBe(2);
+    expect(applyRows(c, { rev: 2, from: 0, total: 2, rows: [] })).toBeNull(); // (a late answer: X16)
+    expect(applyRows(c, { rev: 4, from: 0, total: 2, rows: [] })!.rev).toBe(4);
     expect(applyRows({ rev: 3, total: 50, rows: [] }, { rev: 3, from: 40, total: 50, rows: [] })).toBeNull();
     expect(applyRows({ rev: 3, total: 50, rows: [] }, { rev: 4, from: 40, total: 50, rows: [] })).toBeNull();
   });
@@ -702,15 +703,11 @@ describe('M13 WP-C wiring (fake room): host-authoritative share, deltas, paging,
   });
 });
 
-describe('M13 WP-C flag off: nothing changes', () => {
-  it('session.ts loads the library only inside the flag branch, lazily', () => {
+describe('M13 WP-C: the library is a lazy chunk', () => {
+  it('session.ts loads it only with import(), when a session starts or is joined', () => {
     const src = readFileSync('src/together/session.ts', 'utf8');
     expect(src).not.toMatch(/^import [^t].*from '\.\/library\//m); // only `import type`
-    const i = src.indexOf("('./library/attach')");
-    expect(i).toBeGreaterThan(0);
-    const branch = src.lastIndexOf('if (sessionLibraryOn())', i);
-    expect(branch).toBeGreaterThan(0);
-    expect(i - branch).toBeLessThan(600);
+    expect(src.indexOf("import('./library/attach')")).toBeGreaterThan(0);
     expect(src.match(/jb\.lib/g)).toBeNull();
   });
 });

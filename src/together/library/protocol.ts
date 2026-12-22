@@ -29,7 +29,8 @@ import { TRACK_KEY_MAX } from '../protocol';
  *                                 rows / found           a page / a search answer
  *                                 wask / wstate / wfind  Whole: ask M / tell the asker the state / forward a search
  *   jb.lib.snd   member <-> owner get / set              the owner's sound settings snapshot for a ref (Q1/Q3)
- *                host -> owner   set (the owner's own ref) WP-D: an allowed P11 edit; the owner applies it only from
+ *                host -> owner   set (the owner's own ref) WP-D: an allowed P11 edit; the owner answers `sa`, and the host
+ *                                                        sends it again until then; the owner applies it only from
  *                                                        the host, and its version bump (sndv) reaches everyone
  *
  * Identity: a SOURCE is a `sid` (random, never a title or a path) on one owner, with a whole-file SHA-256 (`hash`);
@@ -67,7 +68,7 @@ const bytes = z.number().int().min(1).max(2 ** 40);
 
 /** The owner's sound settings for its songs: a reference (one per owner per session) and its version; a new version
  *  means "fetch the snapshot again" (jb.lib.snd). */
-export const SndRefSchema = z.object({ ref: z.string().regex(/^[A-Za-z0-9_-]{4,40}$/), ver: z.number().int().min(0).max(1e9) });
+export const SndRefSchema = z.object({ ref: z.string().regex(/^[A-Za-z0-9_-]{4,40}$/), ver: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) }); // (rises with the clock: newest.ts)
 export type SndRef = z.infer<typeof SndRefSchema>;
 /** The ref that asks a member for its sound as it is now, whatever its own ref is called. */
 export const SND_NOW = 'snd-now';
@@ -132,7 +133,8 @@ export type WholeRow = z.infer<typeof WholeRowSchema>;
 
 export const FIND_MODES = ['added', 'whole'] as const;
 export type FindMode = (typeof FIND_MODES)[number];
-export const REFUSALS = ['not-allowed', 'too-big', 'cap', 'full', 'dup', 'bad'] as const;
+/** `out`: this song was taken out of the mix (it was replaced): it is not shared again by itself. */
+export const REFUSALS = ['not-allowed', 'too-big', 'cap', 'full', 'dup', 'bad', 'out'] as const;
 export type Refusal = (typeof REFUSALS)[number];
 export const WHOLE_STATES = ['asking', 'on', 'denied', 'off'] as const;
 export type WholeState = (typeof WHOLE_STATES)[number];
@@ -150,7 +152,8 @@ const WAdd = z.object({ t: z.literal('wadd'), v: z.literal(1), member: memberStr
 const WFound = z.object({ t: z.literal('wfound'), v: z.literal(1), id: reqId, songs: z.array(WholeRowSchema).max(LIB_FIND_MAX), more: z.boolean(), err: z.enum(['denied']).optional() });
 const SndV = z.object({ t: z.literal('sndv'), v: z.literal(1), ref: SndRefSchema.shape.ref, ver: SndRefSchema.shape.ver });
 /** WP-D: change the sound of `owner`'s songs (its ref) to `sound` (P11, decided on the host; answered with `ack`). */
-const SndSet = z.object({ t: z.literal('sndset'), v: z.literal(1), id: reqId, owner: memberStr, ref: SndRefSchema.shape.ref, sound: SoundSchema });
+/** `n` (rises at its sender, newest.ts): an older edit that arrives late changes nothing. */
+const SndSet = z.object({ t: z.literal('sndset'), v: z.literal(1), id: reqId, n: rev, owner: memberStr, ref: SndRefSchema.shape.ref, sound: SoundSchema });
 /** WP-D (F2): a source this member cannot play (its format, or the bytes did not match the row). */
 export const UNP_WHY = UNPLAYABLE_WHY;
 const Unp = z.object({ t: z.literal('unp'), v: z.literal(1), sid: sidStr, why: z.enum(UNP_WHY) });
@@ -158,9 +161,10 @@ const Unp = z.object({ t: z.literal('unp'), v: z.literal(1), sid: sidStr, why: z
  *  it does not: share them again); `tap`: they wait for a permission on the owner's device; `gone` / `changed`: taken out. */
 export const SRC_STATES = ['here', 'tap', 'gone', 'changed'] as const;
 export type SrcState = (typeof SRC_STATES)[number];
-const Src = z.object({ t: z.literal('src'), v: z.literal(1), id: reqId, state: z.enum(SRC_STATES), sids: z.array(sidStr).min(1).max(UNSHARE_MAX) });
+const Src = z.object({ t: z.literal('src'), v: z.literal(1), id: reqId, n: rev, state: z.enum(SRC_STATES), sids: z.array(sidStr).min(1).max(UNSHARE_MAX) });
 /** The remote mix becomes these songs: every other one goes, whoever shared it (the host decides: "Clear" power). */
-const Only = z.object({ t: z.literal('only'), v: z.literal(1), keep: z.array(sidStr).min(1).max(400) });
+/** `rev`: the list its sender saw: a song shared after that stays (absent: every song counts). Answered by an ack. */
+const Only = z.object({ t: z.literal('only'), v: z.literal(1), id: reqId, rev: rev.optional(), keep: z.array(sidStr).min(1).max(400) });
 export const LibUpSchema = z.discriminatedUnion('t', [Share, Unshare, Page, Find, WReq, WAns, WAdd, WFound, SndV, SndSet, Unp, Src, Only]).refine(fits, 'library message too large');
 export type LibUp = z.infer<typeof LibUpSchema>;
 
@@ -168,6 +172,8 @@ export type LibUp = z.infer<typeof LibUpSchema>;
 const Head = z.object({
   t: z.literal('head'),
   v: z.literal(1),
+  /** The newest head wins; the same one is sent again every RULES_REPEAT_MS (newest.ts). */
+  n: rev.optional(),
   rev,
   total: z.number().int().min(0).max(1_000_000),
   /** This member may add songs from its device (P10, enforced on the host). */
@@ -255,7 +261,8 @@ const SlimAnalysis = z.object({
 export const LibSndSchema = z
   .discriminatedUnion('t', [
     z.object({ t: z.literal('get'), v: z.literal(1), ref: SndRefSchema.shape.ref }),
-    z.object({ t: z.literal('set'), v: z.literal(1), ref: SndRefSchema.shape.ref, ver: SndRefSchema.shape.ver, sound: SoundSchema }),
+    z.object({ t: z.literal('set'), v: z.literal(1), ref: SndRefSchema.shape.ref, ver: SndRefSchema.shape.ver, sound: SoundSchema, /** An allowed edit from the host: its number; the owner answers `sa`. */ n: rev.optional() }),
+    z.object({ t: z.literal('sa'), v: z.literal(1), n: rev }),
     // Pictures (covers.ts): "send me these" / one small picture (null: the song has none). `of`: a sid of the remote mix,
     // or "|" + the trackKey of a song the asked device has. A device from before this ignores them.
     z.object({ t: z.literal('cg'), v: z.literal(1), of: z.array(coverOf).min(1).max(20) }),

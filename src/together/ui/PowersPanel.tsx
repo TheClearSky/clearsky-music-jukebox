@@ -1,12 +1,10 @@
 import { useEffect, useState } from 'react';
 import { toast } from '@/proto/kit';
-import { playlistsView } from '@/collections/playlistsView';
-import { POPOVER_EVENT } from '@/proto/menuSkin';
 import { CAP_CHOICES, effectivePowers, fullCards, hasException, isLibPower, minimisedCards, LIB_POWERS, LIB_POWERS_OFFERED, POWER_INFO, powerInfo, POWERS, PRESET_INFO, PRESET_POWERS, PRESETS, type Power, type PresetId } from '../powers';
 import { hostEvents, hostRules, useHostEvent, useHostRules } from '../hostRules';
 import { useSessionLib } from '../sessionLib';
-import { guestNotices, remoteApi, useGuestNotice, useRemote, remoteName } from '../remote';
-import { allowPowerRequest, denyPowerRequest, useTogether, type TogetherState } from '../session';
+import { guestNotices, remoteApi, useGuestNotice } from '../remote';
+import { allowPowerRequest, denyPowerRequest, type TogetherState } from '../session';
 import { Avatar, RemoveGuest } from './parts';
 import { useM12Look } from './m12Look';
 import './remote.css';
@@ -18,7 +16,7 @@ import './remote.css';
  *   PowerRequests a guest asking for a power: "Allow for <guest>" (an exception) or "Not now"; repeats after a Not now
  *                 come in minimised, all cleared with one click.
  *   HostToasts    "<guest> added “X” · Play next [Undo]" for every guest change.
- * And on the GUEST: GuestToasts (answers, refusals with an "Ask" action) and RemoteOpenButton (the remote playlist).
+ * And on the GUEST: GuestToasts (answers, refusals with an "Ask" action).
  */
 
 const Tick = () => (
@@ -368,22 +366,9 @@ export function GuestToasts() {
   useEffect(() => {
     if (!n) return;
     const a = n.ask;
-    toast(n.text, a ? { label: 'Ask', run: () => void remoteApi().ask(a.power, a.what, a.edit) } : undefined);
+    toast(n.text, a ? { label: 'Ask', run: () => void remoteApi().ask(a.power, a.what) } : undefined);
   }, [n?.n]); // eslint-disable-line react-hooks/exhaustive-deps
   return null;
-}
-
-/** Guest: open the remote playlist (the popover and the strip). */
-export function RemoteOpenButton({ className = 'tg-btn', onOpen, label }: { className?: string; onOpen?: () => void; label?: string }) {
-  const r = useRemote();
-  const s = useTogether();
-  const lib = useSessionLib();
-  if (s.role !== 'guest' || !r.active || lib) return null; // (M13 WP-H: the session page leads to the queue instead)
-  return (
-    <button type="button" className={className} onClick={() => (playlistsView.open({ kind: 'remote', id: 'host' }), window.dispatchEvent(new CustomEvent(POPOVER_EVENT, { detail: { id: 'remote-page' } })), onOpen?.())}>
-      {label ?? `Open ${remoteName(r.host)}`}
-    </button>
-  );
 }
 
 /** Tests / boards: the events (re-exported so a board can fire samples). */

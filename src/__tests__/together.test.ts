@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { isRoomCode, parseRoomInput } from '@theclearsky/easy-peer-room';
 import { parseLrc } from '@/lyrics/lrc';
 import { chooseLyrics } from '@/lyrics/sources';
-import { AVATAR_INKS, codeKind, contrastRatio, controlDecision, deriveView, estimateDelay, heardPosition, inviteLinkFor, lyricAt, median, relayHosts, resample, shareLyrics, startCode, statsDelay, type ViewInput } from '@/together/model';
-import { AckSchema, ControlSchema, CoverSchema, EnvSchema, LYRICS_MAX_CHARS, LyricsSchema, NowSchema, type NowMessage } from '@/together/protocol';
+import { AVATAR_INKS, codeKind, contrastRatio, controlDecision, deriveView, heardPosition, inviteLinkFor, lyricAt, relayHosts, shareLyrics, startCode, type ViewInput } from '@/together/model';
+import { AckSchema, ControlSchema, CoverSchema, LYRICS_MAX_CHARS, LyricsSchema, NowSchema, type NowMessage } from '@/together/protocol';
 
 const now = (patch: Partial<NowMessage> = {}): NowMessage => ({
   v: 1,
@@ -45,11 +45,6 @@ describe('together: message schemas', () => {
     expect(CoverSchema.safeParse({ id: 'k', url: 'https://evil.example/x.png' }).success).toBe(false);
     expect(CoverSchema.safeParse({ id: 'k', url: 'data:image/svg+xml;base64,AAAA' }).success).toBe(false);
     expect(CoverSchema.safeParse({ id: 'k', url: 'data:image/jpeg;base64,' + 'A'.repeat(24_000) }).success).toBe(false);
-  });
-  it('envelope frames stay small', () => {
-    expect(EnvSchema.safeParse({ t0: 1, step: 20, v: Array(100).fill(10) }).success).toBe(true);
-    expect(EnvSchema.safeParse({ t0: 1, step: 20, v: Array(401).fill(10) }).success).toBe(false);
-    expect(JSON.stringify({ t0: Date.now(), step: 20, v: Array(105).fill(255) }).length).toBeLessThan(1000);
   });
 });
 
@@ -132,64 +127,6 @@ describe('together: progress on the guest', () => {
     expect(heardPosition({ ...now(), playing: false }, 1e12, 0)).toBe(10);
     expect(heardPosition(now(), now().at + 1e9, 0)).toBe(200);
     expect(heardPosition(now(), now().at - 60_000, 0)).toBe(0);
-  });
-});
-
-describe('together: measured stream delay', () => {
-  // A beat-like but irregular envelope, so only one lag lines up.
-  const env = (t: number) => 120 + 80 * Math.sin(t / 97) * Math.sin(t / 333) + 40 * Math.sin(t / 41 + Math.sin(t / 700));
-  const build = (delay: number, offset: number, jitter = 0) => {
-    const hostSamples = Array.from({ length: 300 }, (_, i) => {
-      const t = 10_000 + i * 25 + (jitter ? ((i * 7919) % 11) - 5 : 0);
-      return { t, v: env(t) };
-    });
-    // The guest's clock runs `offset` ms behind the host's; it hears each sound `delay` ms later.
-    const guest = Array.from({ length: 420 }, (_, i) => {
-      const local = 10_000 - offset + i * 23;
-      return { t: local, v: env(local + offset - delay) };
-    });
-    const frame = resample(hostSamples, 20)!;
-    return { frames: [frame], guest, toLocal: (h: number) => h - offset };
-  };
-  it('finds the delay through a clock offset', () => {
-    const { frames, guest, toLocal } = build(180, 3200);
-    const e = estimateDelay(frames, guest, toLocal, { maxLag: 1200, lagStep: 5 });
-    expect(e).not.toBeNull();
-    expect(Math.abs(e!.delayMs - 180)).toBeLessThanOrEqual(10);
-    expect(e!.corr).toBeGreaterThan(0.9);
-  });
-  it('works with jittery host timers', () => {
-    const { frames, guest, toLocal } = build(95, -1500, 1);
-    const e = estimateDelay(frames, guest, toLocal);
-    expect(Math.abs(e!.delayMs - 95)).toBeLessThanOrEqual(10);
-  });
-  it('says nothing on silence or with too little audio', () => {
-    const silent = [{ t0: 0, step: 20, v: Array(100).fill(0) }];
-    const g = Array.from({ length: 200 }, (_, i) => ({ t: i * 25, v: 0 }));
-    expect(estimateDelay(silent, g, (t) => t)).toBeNull();
-    expect(estimateDelay(silent, g.slice(0, 4), (t) => t)).toBeNull();
-  });
-  it('from the connection stats: running jitter buffer + half the round trip', () => {
-    const a = { jitterBufferDelay: 4800, jitterBufferEmittedCount: 96_000, jitterBufferMs: 50, roundTripTime: 0.04 };
-    // No previous sample: the whole-call average.
-    expect(statsDelay(a, null)).toEqual({ delayMs: 70, jitterMs: 50, netMs: 20 });
-    // (seconds summed per sample: 96 000 samples x 50 ms = 4800 s.) 48 000 samples later the buffer held 80 ms on average: the running figure, not the call's average.
-    const b = { jitterBufferDelay: 4800 + 3840, jitterBufferEmittedCount: 144_000, jitterBufferMs: 60, roundTripTime: 0.02 };
-    const d = statsDelay(b, a)!;
-    expect(d.jitterMs).toBeCloseTo(80, 6);
-    expect(d.delayMs).toBeCloseTo(90, 6);
-    // Nothing new left the buffer: the average again.
-    expect(statsDelay({ ...b, jitterBufferEmittedCount: 96_000, jitterBufferDelay: 4800 }, a)?.jitterMs).toBe(60);
-    // easy-peer-room #8: the library's own recent figure (asked with `since`) wins over the app's differencing.
-    expect(statsDelay({ ...b, jitterBufferMsRecent: 40 }, a)).toEqual({ delayMs: 50, jitterMs: 40, netMs: 10 });
-    expect(statsDelay({ ...b, jitterBufferMsRecent: null }, a)!.jitterMs).toBeCloseTo(80, 6);
-    // Missing fields: no figure (the loudness envelope is the fallback).
-    expect(statsDelay({ ...a, roundTripTime: null }, null)).toBeNull();
-    expect(statsDelay({ jitterBufferDelay: null, jitterBufferEmittedCount: null, jitterBufferMs: null, roundTripTime: 0.03 }, null)).toBeNull();
-  });
-  it('median of estimates', () => {
-    expect(median([300, 120, 130, 125, 900])).toBe(130);
-    expect(median([])).toBeNull();
   });
 });
 

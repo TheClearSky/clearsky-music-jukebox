@@ -1,4 +1,3 @@
-import { SW_MARK_KEY } from './flag';
 import { headFor, parseRange } from './range';
 
 /**
@@ -28,17 +27,12 @@ export type ByteProvider = {
 const swApi = () => (typeof navigator !== 'undefined' && 'serviceWorker' in navigator ? navigator.serviceWorker : null);
 const isOurs = (w: ServiceWorker | null | undefined) => !!w && new URL(w.scriptURL).pathname === `${BASE}${SW_FILE}`;
 
-/** Register the bridge (flag on only). True once it controls this page. */
+/** Register the bridge (when a session starts or is joined). True once it controls this page. */
 export async function registerSessionSw(timeoutMs = 4000): Promise<boolean> {
   const sw = swApi();
   if (!sw || !window.isSecureContext) return false;
   try {
     await sw.register(`${BASE}${SW_FILE}`, { scope: BASE });
-    try {
-      localStorage.setItem(SW_MARK_KEY, '1');
-    } catch {
-      // no storage: the flag-off cleanup then cannot know; harmless (the worker only answers /session/ URLs)
-    }
     if (isOurs(sw.controller)) return true;
     // First registration: `clients.claim()` in the worker's activate makes it control this page.
     return await new Promise<boolean>((res) => {
@@ -49,23 +43,6 @@ export async function registerSessionSw(timeoutMs = 4000): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-/** Flag off: remove the worker a former flag-on run left (only called when the mark says there is one). */
-export async function unregisterSessionSw(): Promise<number> {
-  const sw = swApi();
-  let n = 0;
-  if (sw) {
-    for (const r of await sw.getRegistrations().catch(() => [] as ServiceWorkerRegistration[])) {
-      if ([r.active, r.waiting, r.installing].some(isOurs) && (await r.unregister().catch(() => false))) n++;
-    }
-  }
-  try {
-    localStorage.removeItem(SW_MARK_KEY);
-  } catch {
-    // ignore
-  }
-  return n;
 }
 
 export const swControls = () => isOurs(swApi()?.controller);

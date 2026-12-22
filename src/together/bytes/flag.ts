@@ -1,19 +1,10 @@
 /**
- * M13 session library: THE switch. On by default since release 4 (2026-12-20); while it is off nothing in
- * `src/together/bytes` runs: no service worker is registered, no byte channel is opened, no cache is made (Listen
- * together then works as it did before M13). On, it all still waits for a session to start or be joined.
- *
- * Turn it off for one browser with Settings > Listen together > "Share songs in a session", which stores '0' under the
- * key below ('1' or no key = on). The next load unregisters the service worker it left behind.
+ * M13 session library: its knobs. The library itself is no longer a choice (2026-12-22, bug-prevention row 1, option A:
+ * every session flows through the shared mix): the Settings switch "Share songs in a session" and the stream-only
+ * session it led to are gone. A '0' that an older build stored under `clearsky-music-jukebox-session-library` is ignored.
  *
  * Knobs (all optional, one JSON object under KNOBS_KEY; every choice one switch away): see `Knobs` below.
  */
-export const sessionLibrary = { enabled: false };
-
-export const SESSION_LIBRARY_KEY = 'clearsky-music-jukebox-session-library';
-/** Set while this browser has our service worker registered, so turning the flag off can clean it up (and a browser
- *  that never turned the flag on never touches the service-worker API at all). */
-export const SW_MARK_KEY = 'clearsky-music-jukebox-session-sw';
 export const KNOBS_KEY = 'clearsky-music-jukebox-session-library-knobs';
 
 export type Knobs = {
@@ -52,9 +43,6 @@ export type Knobs = {
    *  exception still wins. */
   p11?: boolean;
   /* M13 WP-E, the sync engine */
-  /** Every device follows the host's timeline (scheduled start, ready gate, drift control). Default on; false = WP-D's
-   *  thin behaviour (each device plays session songs on its own clock). */
-  sync?: boolean;
   /** A guest follows the session by itself when the host plays session songs (default on). Its own music still wins
    *  while it plays (P5); `__jukeboxSync.leave()` stops following until `rejoin()`. */
   syncFollow?: boolean;
@@ -111,25 +99,6 @@ function readLocal(key: string): string | null {
   } catch {
     return null;
   }
-}
-
-/** Is the session library on in this browser? (Never where there is no localStorage at all: not a browser.) */
-export function sessionLibraryOn(): boolean {
-  return sessionLibrary.enabled || (typeof localStorage !== 'undefined' && readLocal(SESSION_LIBRARY_KEY) !== '0');
-}
-
-/** The Settings switch: for this browser, from the next load on. */
-export function setSessionLibrary(on: boolean) {
-  try {
-    localStorage.setItem(SESSION_LIBRARY_KEY, on ? '1' : '0');
-  } catch {
-    // private mode: it cannot be kept
-  }
-}
-
-/** Did this browser register our service worker earlier (so flag-off must clean up)? */
-export function hadSessionSw(): boolean {
-  return readLocal(SW_MARK_KEY) === '1';
 }
 
 export function readKnobs(): Knobs {

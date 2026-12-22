@@ -4,7 +4,7 @@
  * New MIT code written to the ClearSky rules (design-lessons-clearsky.md); nothing copied.
  */
 import { paletteVars, useNowPalette } from '@/theme/nowPalette';
-import { Fragment, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { canLinkFolders, pickFolder } from '@theclearsky/easy-folder-management-ui';
 import { collections, useCollections } from '@/collections/collections';
@@ -33,12 +33,13 @@ import { ChatSettings } from '@/chat/ui/ChatSettings';
 import { soundView } from '@/understand/ui/view';
 import { StageHost } from '@/stage/StageHost';
 import { openDownload } from '@/download/open';
-import { decks, useDeck, useDeckPosition, useDecks, type DeckModes } from './deck';
+import { useDecks, type DeckModes } from './deck';
 import { ByTag, GuestTag } from '@/together/ui/GuestTag';
 import { sessionLib, useRemoteKeys } from '@/together/sessionLib';
 import { SESSION_FOLDER } from '@/player/sessionTrack';
-import { sessionLibraryOn, setSessionLibrary } from '@/together/bytes/flag';
 import { RemoteEmptyLink } from '@/together/ui/RemoteCard';
+import { setRelayOn } from '@/together/relay/relay';
+import { RELAY_LABEL, RelayStale, relayWords, useRelayOn } from '@/together/relay/RelaySwitch';
 import '@/proto/variants.css';
 import './proto.css';
 
@@ -327,26 +328,20 @@ export const I = {
 /* ---------------- transport ---------------- */
 
 export function PlayButton({ size = 44, className }: { size?: number; className?: string }) {
-  const d = useDeck();
-  const ownPlaying = usePlayerSel((s) => s.playing);
-  const ownHas = usePlayerSel((s) => s.track !== null);
-  const playing = d ? d.playing : ownPlaying;
-  const has = !!d || ownHas;
+  const playing = usePlayerSel((s) => s.playing);
+  const has = usePlayerSel((s) => s.track !== null);
   return (
-    <button type="button" aria-label={playing ? 'Pause' : 'Play'} disabled={!has} onClick={() => (d ? d.act(playing ? 'pause' : 'play') : void player.toggle())} className={`px-play${d && !d.may(playing ? 'pause' : 'play') ? ' is-dim' : ''} ${className ?? ''}`} style={{ width: size, height: size }}>
+    <button type="button" aria-label={playing ? 'Pause' : 'Play'} disabled={!has} onClick={() => void player.toggle()} className={`px-play ${className ?? ''}`} style={{ width: size, height: size }}>
       {playing ? <I.pause size={size * 0.42} /> : <I.play size={size * 0.42} className="translate-x-[1px]" />}
     </button>
   );
 }
 
-/** Shuffle and repeat of the list the controls here drive: this device's own, the host's (streamed), or the remote mix's.
- * Null: not known (a host from before this). */
+/** Shuffle and repeat of the list the controls here drive: this device's own, or the remote mix's. Null: not known yet. */
 function useModes(): DeckModes | null {
   const q = useQueue();
-  const d = useDeck();
   const inSession = usePlayerSel((s) => s.sessionMode);
   const session = useDecks().modes;
-  if (d) return d.modes ?? null;
   if (inSession) return session;
   return { shuffle: q.shuffle, repeat: q.repeat, may: true, set: (m) => (m.shuffle !== undefined && player.shuffle(m.shuffle), m.repeat && player.repeat(m.repeat)) };
 }
@@ -354,10 +349,9 @@ function useModes(): DeckModes | null {
 /** `extras`: shuffle + repeat. `minimal`: play + next only (phone bars that also hold a title). */
 export function Transport({ size = 44, extras = true, minimal = false, className }: { size?: number; extras?: boolean; minimal?: boolean; className?: string }) {
   const m = useModes();
-  const d = useDeck();
-  const next = () => (d ? d.act('next') : void player.next());
-  const prev = () => (d ? d.act('prev') : void player.prev());
-  const skip = `px-ibtn${d && !d.may('next') ? ' is-dim' : ''}`; // (dimmed: a tap offers to ask the host)
+  const next = () => void player.next();
+  const prev = () => void player.prev();
+  const skip = 'px-ibtn';
   if (minimal)
     return (
       <div className={`flex items-center gap-1 ${className ?? ''}`}>
@@ -390,9 +384,8 @@ export function Transport({ size = 44, extras = true, minimal = false, className
  * a label that says the next song will loop too. A 1-song List on Repeat all reads "Repeat (1 song)". */
 export function RepeatButton() {
   const q = useQueue();
-  const deck = useDeck();
   const inSession = usePlayerSel((s) => s.sessionMode);
-  const own = !deck && !inSession;
+  const own = !inSession;
   const m = useModes();
   const repeat = m?.repeat ?? 'off';
   const one = repeat === 'one';
@@ -413,15 +406,12 @@ export function RepeatButton() {
 
 /** Seek bar: a gold fill on a night groove; the thumb appears on hover/focus. */
 export function Seek({ times = true, className }: { times?: boolean; className?: string }) {
-  const d = useDeck();
-  const at = useDeckPosition(d);
-  const own = usePlayer();
-  const p = d ? { duration: d.durationSec, position: at, track: null } : own;
-  // A drag on another device's song is sent once, on release (not at every pixel).
+  const p = usePlayer();
+  // A drag on a song of the remote mix is sent once, on release (not at every pixel): every seek there stops and
+  // starts everybody.
   const [drag, setDrag] = useState<number | null>(null);
-  // (a song of the remote mix too: every seek there stops and starts everybody)
-  const late = !!d || own.sessionMode;
-  const commit = () => late && drag !== null && (d ? d.act('seek', drag) : player.seek(drag), setDrag(null));
+  const late = p.sessionMode;
+  const commit = () => late && drag !== null && (player.seek(drag), setDrag(null));
   // Before the file loads (a restored, paused song) the element has no duration yet: use the tags'.
   const dur = p.duration || (p.track ? p.track.durationMs / 1000 : 0);
   const pos = Math.min(drag ?? p.position, dur);
@@ -429,17 +419,15 @@ export function Seek({ times = true, className }: { times?: boolean; className?:
   return (
     <div className={`flex items-center gap-2 text-[11px] tabular-nums text-lilac ${className ?? ''}`}>
       {times && <span className="w-9 text-right">{formatDuration(p.position * 1000)}</span>}
-      <input type="range" aria-label="Seek" min={0} max={dur} step={0.5} value={pos} disabled={!!d && !d.may('seek')} onChange={(e) => (late ? setDrag(Number(e.target.value)) : player.seek(Number(e.target.value)))} onPointerUp={commit} onKeyUp={commit} onBlur={commit} className="px-seek flex-1" style={{ ['--pct' as string]: `${pct}%` }} />
+      <input type="range" aria-label="Seek" min={0} max={dur} step={0.5} value={pos} onChange={(e) => (late ? setDrag(Number(e.target.value)) : player.seek(Number(e.target.value)))} onPointerUp={commit} onKeyUp={commit} onBlur={commit} className="px-seek flex-1" style={{ ['--pct' as string]: `${pct}%` }} />
       {times && <span className="w-9">{formatDuration(dur * 1000)}</span>}
     </div>
   );
 }
 
 export function Volume({ className }: { className?: string }) {
-  const d = useDeck();
-  const own = usePlayerSel((s) => (s.muted ? 0 : s.volume));
-  const volume = d?.volume ?? own;
-  return <input type="range" aria-label="Volume" min={0} max={1} step={0.01} value={volume} onChange={(e) => (d?.setVolume ? d.setVolume(Number(e.target.value)) : player.setVolume(Number(e.target.value)))} className={`px-seek w-24 ${className ?? ''}`} style={{ ['--pct' as string]: `${volume * 100}%` }} />;
+  const volume = usePlayerSel((s) => (s.muted ? 0 : s.volume));
+  return <input type="range" aria-label="Volume" min={0} max={1} step={0.01} value={volume} onChange={(e) => player.setVolume(Number(e.target.value))} className={`px-seek w-24 ${className ?? ''}`} style={{ ['--pct' as string]: `${volume * 100}%` }} />;
 }
 
 export function LikeToggle({ t, size = 18 }: { t: Track; size?: number }) {
@@ -702,8 +690,7 @@ export function QueuePanel({ onArtist, compact, from, bare }: { onArtist?: (name
   const title = (id: string | null) => (id && byId.get(id)?.title) || 'This song';
   const repeatWord = v.repeat === 'one' ? 'Repeat one' : v.repeat === 'all' ? 'Repeat all' : 'Repeat off';
   const jump = async (k: number) =>
-    // (a guest that plays its own list stops following the session first)
-    void (await decks.get().local?.back?.(), player.jumpTo(k)).then((skipped) => {
+    void player.jumpTo(k).then((skipped) => {
       if (skipped.length) toast(`Skipped ${skipped.length}`, { label: 'Undo', run: () => player.unskip(skipped) });
     });
   const remove = (r: QueueRow, k: number) => {
@@ -949,30 +936,12 @@ export function FolderButtons({ className }: { className?: string }) {
   );
 }
 
-/** M13 WP-H: the session library, on by default since release 4. */
-function SessionSwitch() {
-  const [on, setOn] = useState(() => sessionLibraryOn());
-  const was = useRef(on);
-  return (
-    <>
-      <Toggle
-        label="Share songs in a session"
-        hint="In Listen together, everyone can share songs from their own device, and each device plays the real file. Only songs you share are sent, straight to the people in your session. Off: guests just hear what the host plays. Change it on every device; it takes effect after a reload."
-        value={on}
-        onChange={(v) => (setSessionLibrary(v), setOn(v))}
-      />
-      {on !== was.current && (
-        <button type="button" className="px-pill" onClick={() => location.reload()}>
-          Reload now
-        </button>
-      )}
-    </>
-  );
-}
+const RelaySection = lazy(() => import('@/together/relay/RelaySection'));
 
 export function PrefsPanel() {
   const [removing, setRemoving] = useState<string | null>(null);
   const p = usePrefs();
+  const relay = useRelayOn();
   const lib = useLibrary();
   const set = (patch: Partial<Prefs>) => prefs.set(patch);
   return (
@@ -1013,8 +982,16 @@ export function PrefsPanel() {
         <ChatSettings />
       </section>
       <section>
-        <h3 className="px-cap">Listen together</h3>
-        <SessionSwitch />
+        <h3 className="px-cap">Relay server</h3>
+        {/* 2026-12-22: a relay (TURN) server of one's own for Listen together; the same switch and form as
+            in the session popup. */}
+        <Toggle label={RELAY_LABEL} hint={relayWords(relay)} value={relay} onChange={setRelayOn} />
+        {relay && (
+          <Suspense fallback={<p className="text-xs text-lilac">Loading…</p>}>
+            <RelaySection />
+          </Suspense>
+        )}
+        <RelayStale className="text-xs leading-snug text-lilac" keyClass="underline" />
       </section>
       <section>
         <h3 className="px-cap">Music folders</h3>
@@ -1200,8 +1177,7 @@ export function FlowSongs({ tracks, source, onArtist }: { tracks: readonly Track
  * `layer` (M4 lyrics): drawn over the stage, under the top bar; `topExtra`: buttons beside Queue in the top bar. */
 export function NowPlayingOverlay({ onClose, onQueue, onArtist, stageVariant, addon, layer, topExtra }: { onClose: () => void; onQueue?: () => void; onArtist?: (name: string) => void; stageVariant?: StageVariant; addon?: ReactNode; layer?: ReactNode; topExtra?: ReactNode }) {
   const own = useTrack();
-  const d = useDeck();
-  const t = d ?? own;
+  const t = own;
   const pal = useNowPalette();
   useLayoutEffect(() => {
     document.documentElement.dataset.npOpen = '';
@@ -1216,14 +1192,14 @@ export function NowPlayingOverlay({ onClose, onQueue, onArtist, stageVariant, ad
     <div className="px-np" role="dialog" aria-label="Now playing" style={{ ...paletteVars(pal), ['--px-seek-fill' as string]: 'var(--cv-accent)' }}>
       <Stage className="absolute inset-0" variant={stageVariant} />
       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black via-black/85 to-transparent" />
-      {!d && layer}
+      {layer}
       <div className="absolute inset-x-0 top-0 z-[2] flex items-center justify-between p-3">
         <button type="button" aria-label="Close now playing" onClick={onClose} className="px-ibtn bg-black/50">
           <I.chevronDown size={22} />
         </button>
-        {(onQueue || (topExtra && !d)) && (
+        {(onQueue || topExtra) && (
           <span className="flex items-center gap-2">
-            {!d && topExtra}
+            {topExtra}
             {onQueue && (
               <button type="button" onClick={onQueue} className="px-pill bg-black/50">
                 <I.queue size={16} /> Queue
@@ -1237,16 +1213,16 @@ export function NowPlayingOverlay({ onClose, onQueue, onArtist, stageVariant, ad
           <>
             <div className="flex items-end gap-4">
               <div style={{ viewTransitionName: 'px-np-cover' }} className="shrink-0">
-                <Cover coverId={t.coverId} src={d?.cover} size={72} label={t.title} className="ring-1 ring-gold-500/60 shadow-[0_10px_30px_rgb(0_0_0/.6)]" />
+                <Cover coverId={t.coverId} size={72} label={t.title} className="ring-1 ring-gold-500/60 shadow-[0_10px_30px_rgb(0_0_0/.6)]" />
               </div>
               <div className="min-w-0 flex-1">
-                <p className="px-cap px-now">{d?.kind === 'remote' ? `Now playing · with ${d.from}` : 'Now playing'}</p>
+                <p className="px-cap px-now">Now playing</p>
                 <p className="truncate font-[Cormorant_Garamond,serif] text-3xl font-semibold leading-tight text-gold-100 @3xl:text-4xl">{t.title}</p>
-                {d || !own ? <p className="block max-w-full truncate text-left text-sm text-paper/85">{t.artist}</p> : <ArtistLinks t={own} onArtist={onArtist} className="block max-w-full truncate text-left text-sm text-paper/85" />}
+                {!own ? <p className="block max-w-full truncate text-left text-sm text-paper/85">{t.artist}</p> : <ArtistLinks t={own} onArtist={onArtist} className="block max-w-full truncate text-left text-sm text-paper/85" />}
               </div>
-              {!d && own && <><RemoteAdd t={own} size={22} /><LikeToggle t={own} size={22} /></>}
+              {own && <><RemoteAdd t={own} size={22} /><LikeToggle t={own} size={22} /></>}
             </div>
-            {!d && addon}
+            {addon}
             <Seek className="mt-4" />
             <Transport size={56} className="mt-2 justify-center" />
           </>

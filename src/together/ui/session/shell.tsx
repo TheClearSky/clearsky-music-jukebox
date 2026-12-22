@@ -47,13 +47,13 @@ export function SessionKicker() {
     </>
   );
 }
-/** Opens the shared list: the remote mix, or (no session library) the host's queue page. */
-export const openRemote = () => (sessionLib.get() ? openSession() : playlistsView.open({ kind: 'remote', id: 'host' }));
+/** Opens the shared list: the remote mix. */
+export const openRemote = () => openSession();
 /** In the title card while listening together (2026-12-20: "make a toggle on the banner when connected remotely for
  *  quickly toggling between local songs and remote playlist"). */
 export function useMixSwitch() {
   const lib = useSyncExternalStore(sessionLib.subscribe, () => sessionLib.get() !== null);
-  const r = useSyncExternalStore(remote.subscribe, () => remote.get().active && !remote.get().demo);
+  const r = useSyncExternalStore(remote.subscribe, () => remote.get().active);
   return lib || r;
 }
 /** `on`: the remote mix's page is open. With the session library the switch changes this device over (proto/deck.tsx);
@@ -65,7 +65,7 @@ export function MixSwitch({ on, onLocal }: { on: boolean; onLocal: () => void })
   const far = on;
   const go = (side: 'local' | 'remote') => {
     // (a press does what is not so yet: the side this device hears, and the page)
-    if (d.choose && d.side !== side) decks.setSide(side);
+    if (d.via === 'mix' && d.side !== side) decks.setSide(side);
     if (side === 'remote') !on && openRemote();
     else if (on) onLocal();
   };

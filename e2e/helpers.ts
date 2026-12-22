@@ -145,3 +145,8 @@ export const header = (p: Page) =>
   });
 
 export const row = (p: Page, title: string) => p.locator('.px-row', { hasText: title }).filter({ visible: true }).first();
+
+/** The rules of src/together/invariants.ts that stayed broken on this device (the screens showed one side while the
+ *  device was on the other, or the like). Every test ends by expecting none. */
+export const rulesBroken = (p: Page) =>
+  p.evaluate(() => (window as unknown as { __jukeboxRules?: { kept(): { rule: string; forMs: number }[] } }).__jukeboxRules?.kept() ?? [{ rule: 'the rules watcher is not running', forMs: 0 }]);

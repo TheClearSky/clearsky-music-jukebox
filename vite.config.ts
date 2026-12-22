@@ -80,6 +80,8 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), bundledLicenses()],
   // 2026-12-21: which build this page runs, so devices of a session can tell an older one (together/wire.ts).
   define: { 'import.meta.env.VITE_BUILD': JSON.stringify(new Date().toISOString().slice(0, 16)) },
+  // (the browser tests write their traces while they run, .html files among them: each one reloaded the page under test)
+  server: { watch: { ignored: ['**/e2e/.out/**'] } },
   // Workers (scanner, analysis) are ES modules.
   worker: { format: 'es' },
   // The browser tests (e2e/, playwright.config.ts) look through every source file for packages before the first page,

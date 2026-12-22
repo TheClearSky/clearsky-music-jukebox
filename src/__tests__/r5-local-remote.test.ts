@@ -97,8 +97,8 @@ describe('sections and lyrics from the device that has the song', () => {
     expect(lyricsOf({ id: 'x', kind: 'plain', lines: [], plain: 'Words' })).toEqual({ kind: 'plain', source: 'sidecar', text: 'Words' });
   });
   it('the two new messages of "Replace the remote mix"', () => {
-    expect(LibUpSchema.safeParse({ t: 'only', v: 1, keep: ['s0001'] }).success).toBe(true);
-    expect(LibUpSchema.safeParse({ t: 'only', v: 1, keep: [] }).success).toBe(false); // (never "take everything out")
+    expect(LibUpSchema.safeParse({ t: 'only', v: 1, id: 1, rev: 3, keep: ['s0001'] }).success).toBe(true);
+    expect(LibUpSchema.safeParse({ t: 'only', v: 1, id: 1, keep: [] }).success).toBe(false); // (never "take everything out")
     expect(LibDownSchema.safeParse({ t: 'out', v: 1, sids: ['s0001'] }).success).toBe(true);
   });
 });
