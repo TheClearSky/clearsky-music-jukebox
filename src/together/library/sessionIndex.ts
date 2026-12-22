@@ -29,6 +29,8 @@ export type Source = LibSource & {
   /** WP-G: its owner is not reachable / waits for a tap to read its files (both can be true; `away` on the wire). */
   drop?: boolean;
   tap?: boolean;
+  /** The revision that brought it into the list (a member that saw an older list has not seen it). */
+  since?: number;
 };
 /** WP-G: the index as plain data (what a host reload brings back). */
 export type IndexDump = { rev: number; entries: Entry[] };
@@ -149,6 +151,7 @@ export class SessionIndex {
         ...(r.album ? { album: r.album } : {}),
         ms: r.ms,
         played: false,
+        since: this.rev + 1,
       };
       if (e) {
         e.src.push(s);
@@ -194,12 +197,12 @@ export class SessionIndex {
     return this.unshare(owner, 'all');
   }
 
-  /** The owner's sound settings changed: every source with that ref gets the new version. */
+  /** The owner's sound settings changed: every source with that ref gets the new version (an older one changes nothing). */
   setSound(owner: string, ref: string, ver: number): number {
     let n = 0;
     for (const e of this.entries.values()) {
       let hit = false;
-      for (const s of e.src) if (s.owner === owner && s.snd.ref === ref && s.snd.ver !== ver) (s.snd = { ref, ver }), (hit = true), n++;
+      for (const s of e.src) if (s.owner === owner && s.snd.ref === ref && s.snd.ver < ver) (s.snd = { ref, ver }), (hit = true), n++;
       if (hit) this.touch(e.key);
     }
     return n;
@@ -229,6 +232,11 @@ export class SessionIndex {
   }
   dump(): IndexDump {
     return { rev: this.rev, entries: [...this.entries.values()] };
+  }
+  /** The first revision (the clock: a host page never uses a number an earlier page of it used, also after a crash that
+   *  lost its last changes, ANALYSIS.md X15). */
+  startAt(rev: number) {
+    this.rev = Math.max(this.rev, Math.floor(rev));
   }
   /** Bring a dump back (a host reload). The revision moves on, so a member's old copy can never look current. False =
    *  it does not read like an index: nothing is taken. */
@@ -367,9 +375,9 @@ export function applyDelta(c: LibCache, d: DeltaMsg): LibCache | null {
 }
 
 /** Apply a page answer: it extends the loaded prefix when it starts at its end and has the same revision; a newer
- *  revision from 0 replaces it; anything else is ignored (null: ask again from 0). */
+ *  revision from 0 replaces it; an older one (a late answer, X16) and anything else is ignored (null: ask again from 0). */
 export function applyRows(c: LibCache, m: { rev: number; from: number; total: number; rows: readonly LibRow[] }): LibCache | null {
-  if (m.from === 0 && m.rev !== c.rev) return { rev: m.rev, total: m.total, rows: [...m.rows] };
+  if (m.from === 0 && m.rev > c.rev) return { rev: m.rev, total: m.total, rows: [...m.rows] };
   if (m.rev !== c.rev) return null;
   if (m.from !== c.rows.length) return m.from < c.rows.length ? c : null;
   return { rev: m.rev, total: m.total, rows: [...c.rows, ...m.rows] };

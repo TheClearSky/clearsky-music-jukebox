@@ -8,7 +8,6 @@ import { useLibrary } from '@/library/store';
 import { VirtualList } from '@/library/ui/VirtualList';
 import { useTrack } from '@/player/player';
 import { viewTrack } from '@/player/sessionTrack';
-import { useDecks } from '@/proto/deck';
 import { ArtistBar } from '@/proto/filters/ArtistBar';
 import { PlayAll, SongRow, toast, type Track } from '@/proto/kit';
 import type { FoundMsg, WholeRow, WholeState } from '../../library/protocol';
@@ -47,7 +46,6 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
   const [picked, setPicked] = useState<readonly string[]>([]);
   const own = useLibrary();
   const seed = useMixSeed();
-  const deck = useDecks().remote;
   const playing = useTrack();
   const [, beat] = useState('');
   useEffect(() => {
@@ -100,7 +98,7 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
     if (some.length) playSessionNow(some, 0, some.length === 1 ? (playable.find((v) => v.src.sid === some[0])?.row.title ?? 'This song') : `${some.length} songs`, some, shuffle);
   };
   // The host's own playlist, streamed: its song is marked too when it is in the mix.
-  const isOn = (v: RowView) => (!now && (deck ? deck.title === v.row.title && deck.artist === v.row.artist : lib.isHost && playing?.trackKey === v.row.key)) || undefined;
+  const isOn = (v: RowView) => (!now && lib.isHost && playing?.trackKey === v.row.key) || undefined;
   const part = (v: RowView) => hereOf(lib, v.row);
   const words = (v: RowView) =>
     (v.state === 'away' ? ' · away' : v.state === 'cant' ? ' · can’t play here' : v.src.sid === next && next !== now ? ' · plays next' : '') + (v.state === 'away' ? '' : part(v) === 1 ? ' · on this device' : v.src.sid === now || v.src.sid === next || (part(v) ?? 0) > 0 ? arrivedWords(part(v)) : '');

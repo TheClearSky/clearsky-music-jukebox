@@ -6,7 +6,7 @@ import { useLyricsOpen, lyricsUi } from '@/lyrics/ui';
 import { AlikeIcon, openMoreLike, useSeed } from '@/understand/ui/entries';
 import { soundView } from '@/understand/ui/view';
 import { Cover, I, NpCoverSrc, PlayButton, useData, type Track } from '../kit';
-import { useDeck, useDecks } from '../deck';
+import { useDecks } from '../deck';
 import { useSessionLib } from '@/together/sessionLib';
 import type { PhoneBarCtx, PhoneCardCtx, PhoneSlots } from './slots';
 import './phone.css';
@@ -147,18 +147,16 @@ export function MenuList({ items, close, className = '' }: { items: Item[]; clos
 
 /** a · ⋯ overflow menu. `transport` (the app): Previous and Next in the bar beside Play, not in the menu. */
 export function BarMenu({ transport = false, ...c }: PhoneBarCtx & { transport?: boolean }) {
-  const own = useTrack();
-  const deck = useDeck();
-  const t = deck ? { title: deck.title, artist: deck.kind === 'remote' ? `With ${deck.from} · ${deck.artist}` : deck.artist, coverId: deck.coverId } : own;
-  const skip = (a: 'next' | 'prev') => (deck ? deck.act(a) : void (a === 'next' ? player.next() : player.prev()));
-  const dim = deck && !deck.may('next') ? ' is-dim' : '';
+  const t = useTrack();
+  const skip = (a: 'next' | 'prev') => void (a === 'next' ? player.next() : player.prev());
+  const dim = '';
   const all = useBarItems(c);
   const items = transport ? all.filter((x) => x.id !== 'next' && x.id !== 'prev') : all;
   const p = usePopup();
   if (!t) return null;
   return (
     <div className={`ph-row ph-a ${transport ? 'ph-a-tp' : ''}`}>
-      <NowLine t={t} src={deck?.cover} onOpen={c.onOpen} />
+      <NowLine t={t} onOpen={c.onOpen} />
       {transport && (
         <button type="button" className={`ph-key ph-tp${dim}`} aria-label="Previous" onClick={() => skip('prev')}>
           <I.prev size={20} />

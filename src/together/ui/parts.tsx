@@ -3,15 +3,16 @@ import { playerStore } from '@/player/player';
 import { usePrefs } from '@/prefs/prefs';
 import { HoverTip } from '@/proto/HoverTip';
 import { I, toast } from '@/proto/kit';
+import { commitRelay, relayInUse } from '../relay/relay';
+import { RELAY_LABEL, RelayCheck } from '../relay/RelaySwitch';
 import { avatarInk, clockText, guestsSummary, initialOf, lyricAt, type GuestsSummary, type GuestLink, type TogetherView } from '../model';
 import {
-  approveGuest, backToSession, bootTogether, clearError, debugLogText, endSession, guestMay, hostResumeAudio, reconnectNow, joinSession, parseInvite, prepareTogether, rejectGuest, sendControl, setGuestControl, setSessionVolume, setTogetherName, sharedPosition, startSession,
-  removeGuest, unblockAudio, useThisTab, useTogether, wakeSessionSound, type TogetherState,
+  approveGuest, backToSession, bootTogether, clearError, debugLogText, endSession, guestMay, reconnectNow, joinSession, parseInvite, prepareTogether, rejectGuest, sendControl, setGuestControl, setTogetherName, sharedPosition, startSession,
+  removeGuest, useThisTab, useTogether, wakeSessionSound, type TogetherState,
 } from '../session';
 import { keepSharing, useSessionNotes } from '../sessionNotes';
-import { sessionLibraryOn } from '../bytes/flag';
 import '../together.css';
-import { PowerRequests, PowersPanel, RemoteOpenButton } from './PowersPanel';
+import { PowerRequests, PowersPanel } from './PowersPanel';
 import { guestNotices, useRemote } from '../remote';
 import { ByTag } from './GuestTag';
 import { byParts, type ByPart } from '../library/sessionRows';
@@ -135,6 +136,13 @@ export function NameField({ label = 'Your name' }: { label?: string }) {
 
 /** Start a session (host). A readable code by default (feedback on m10r1-c: "keep readable name rooms default"); a long
  *  random one is the opt-in. */
+/** Saves a relay server typed in the form; a mistake in it gets the focus, and the session does not start yet. */
+function relayReady(form: HTMLFormElement): boolean {
+  const wrong = commitRelay();
+  if (wrong) form.querySelector<HTMLInputElement>(`[name="${wrong}"]`)?.focus();
+  return !wrong;
+}
+
 export function StartForm({ cta = 'Start a session' }: { cta?: string }) {
   const s = useTogether();
   const [long, setLong] = useState(false);
@@ -143,7 +151,7 @@ export function StartForm({ cta = 'Start a session' }: { cta?: string }) {
       className="tg-form"
       onSubmit={(e) => {
         e.preventDefault();
-        void startSession({ long });
+        if (relayReady(e.currentTarget)) void startSession({ long });
       }}
     >
       <NameField />
@@ -154,6 +162,7 @@ export function StartForm({ cta = 'Start a session' }: { cta?: string }) {
           <small>{long ? 'A long random code in the link: more private on public relays, but not one to read out.' : 'Off: a readable code like amber-otter-4821, easy to read out or type.'}</small>
         </span>
       </label>
+      <RelayCheck start />
       <button type="submit" className="tg-btn is-main" disabled={s.busy}>
         {s.busy ? 'Starting…' : cta}
       </button>
@@ -174,7 +183,7 @@ export function JoinForm({ cta = 'Join' }: { cta?: string }) {
       className="tg-form"
       onSubmit={(e) => {
         e.preventDefault();
-        void joinSession(text);
+        if (relayReady(e.currentTarget)) void joinSession(text);
       }}
     >
       <NameField />
@@ -182,6 +191,7 @@ export function JoinForm({ cta = 'Join' }: { cta?: string }) {
         <span>Link or code</span>
         <input value={text} onChange={(e) => (setText(e.target.value), s.error && clearError())} placeholder="Paste the link, or type the code" autoComplete="off" spellCheck={false} />
       </label>
+      <RelayCheck start />
       {s.error && <p className="tg-note is-err">{s.error}</p>}
       <button type="submit" className="tg-btn is-main" disabled={s.busy || !parsed}>
         {s.busy ? 'Joining…' : cta}
@@ -287,14 +297,20 @@ export const mixMode = () => {
   const lib = sessionLib.get();
   return lib && (lib.isHost || lib.head()) ? lib.mode() : null;
 };
+/** How the link to a member goes, in words (relay/linkWay.ts, read from the connection every 5 s). */
+export function linkWords(s: TogetherState, id: string | undefined, name: string): string {
+  const w = id ? s.ways[id] : undefined;
+  return w === 'my-relay' ? 'Through your relay server' : w === 'their-relay' ? `Through a relay on ${name}’s side` : 'Direct connection';
+}
+/** No direct link: a relay server of one's own helps (said only while this device has none). */
+const RELAY_HINT = ` A relay server of your own can help: Session settings, ${RELAY_LABEL}.`;
+const relayHint = () => (relayInUse() ? '' : RELAY_HINT);
 function manyCopy(s: TogetherState, m: GuestsSummary): StateCopy {
   const n = m.guests.length;
-  if (m.trouble) return { glyph: m.glyph, title: m.direct ? `${m.direct} of ${n} guests connected` : `${n} guests, none connected`, line: `${cap(m.trouble)}. It keeps trying by itself.` };
-  if (mixMode()) return { glyph: 'live', title: `${n} guests are listening`, line: 'All connected directly. Every device plays the remote mix, in step.' };
-  if (s.sending) return { glyph: 'live', title: `${n} guests are listening`, line: 'All connected directly. They hear your music with your sound settings.' };
-  return s.resumed
-    ? { glyph: 'wait', title: `${n} guests are waiting for your music`, line: 'The page reloaded, and the browser needs one tap before it can send sound again.' }
-    : { glyph: 'live', title: `${n} guests are listening`, line: 'All connected directly. Press Play to send your music.' };
+  if (m.trouble) return { glyph: m.glyph, title: m.direct ? `${m.direct} of ${n} guests connected` : `${n} guests, none connected`, line: `${cap(m.trouble)}. It keeps trying by itself.${relayHint()}` };
+  const relayed = m.guests.filter((g) => s.ways[g.id] === 'my-relay' || s.ways[g.id] === 'their-relay').length;
+  const how = relayed ? `All connected (${relayed} through a relay).` : 'All connected directly.';
+  return { glyph: 'live', title: `${n} guests are listening`, line: mixMode() ? `${how} Every device plays the remote mix, in step.` : `${how} Opening the remote mix…` };
 }
 const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 const LINK_COPY: Record<GuestLink, { glyph: StateCopy['glyph']; text: string }> = {
@@ -333,7 +349,7 @@ export function stateCopy(s: TogetherState): StateCopy {
     case 'starting':
       return { glyph: 'wait', title: 'Opening the session…', line: 'Connecting to the relays.' };
     case 'waiting':
-      return { glyph: 'wait', title: 'Waiting for your guest', line: s.sending ? 'Send them the link. They knock, you let them in.' : s.resumed ? 'The page reloaded. Send them the link, and tap Play below so your music can be sent again.' : 'Send them the link. Press Play once so your music can be sent.' };
+      return { glyph: 'wait', title: 'Waiting for your guest', line: 'Send them the link. They knock, you let them in.' };
     case 'joining':
       return { glyph: 'wait', title: 'Looking for the session…', line: v.unreachable ? 'Found the host’s device, but no direct path yet. Still trying.' : 'Finding the host through the relays.' };
     case 'asking':
@@ -341,32 +357,19 @@ export function stateCopy(s: TogetherState): StateCopy {
     case 'live':
       if (v.direct) {
         const mix = mixMode();
-        if (mix && !s.stream.blocked)
-          return {
-            glyph: 'live',
-            title: host ? `${name} is listening` : `Listening with ${name}`,
-            line: mix === 'local' ? 'Direct connection. You are on Local; the remote mix goes on without you.' : 'Direct connection. Each device plays the remote mix, in step.',
-          };
-        if (host)
-          return s.sending
-            ? { glyph: 'live', title: `${name} is listening`, line: 'Direct connection. They hear your music with your sound settings.' }
-            : s.resumed
-              ? { glyph: 'wait', title: `${name} is waiting for your music`, line: 'The page reloaded, and the browser needs one tap before it can send sound again.' }
-              : { glyph: 'live', title: `${name} is listening`, line: 'Direct connection. Press Play to send your music.' };
-        // The host's music is not being sent yet: after its reload (it has to tap once), or before its first Play.
-        if (s.now?.sending === false)
-          return s.now.reloaded
-            ? { glyph: 'wait', title: `Waiting for ${name}`, line: `${name}’s page reloaded. The music comes back as soon as they tap Play.` }
-            : { glyph: 'wait', title: `Waiting for ${name}`, line: `${name}’s music starts when they press Play.` };
-        if (s.stream.blocked) return { glyph: 'wait', title: `Listening with ${name}`, line: 'Their music is here. The browser waits for one tap before it plays sound.' };
-        return { glyph: 'live', title: `Listening with ${name}`, line: s.stream.live ? 'Direct connection. You hear their music with their sound settings.' : 'Direct connection. Waiting for their music to arrive…' };
+        const how = linkWords(s, v.peer?.id, name);
+        return {
+          glyph: 'live',
+          title: host ? `${name} is listening` : `Listening with ${name}`,
+          line: !mix ? `${how}. Opening the remote mix…` : mix === 'local' ? `${how}. You are on Local; the remote mix goes on without you.` : `${how}. Each device plays the remote mix, in step.`,
+        };
       }
       // M12: the library may be trying a direct path right now (its rescue): say so; "Reconnect now" sits below.
       if (s.linkStatus?.state === 'trying')
         return { glyph: 'half', title: host ? `${name} is connected` : `Connected to ${name}`, line: 'Trying to find a path for the audio. Controls still work.' };
       return host
-        ? { glyph: 'half', title: `${name} is connected`, line: `Audio can’t reach ${name}’s device right now. Controls still work.` }
-        : { glyph: 'half', title: `Connected to ${name}`, line: 'Audio can’t reach this device right now. Controls still work.' };
+        ? { glyph: 'half', title: `${name} is connected`, line: `Audio can’t reach ${name}’s device right now. Controls still work.${relayHint()}` }
+        : { glyph: 'half', title: `Connected to ${name}`, line: `Audio can’t reach this device right now. Controls still work.${relayHint()}` };
     case 'reconnecting':
       return host
         ? { glyph: 'drop', title: `Reconnecting to ${name || 'your guest'}…`, line: 'Their connection dropped. It comes back by itself when they are online.' }
@@ -530,16 +533,10 @@ export function EndButton({ s, className = '' }: { s: TogetherState; className?:
   );
 }
 
-/** The measured delay, said plainly (guest). */
+/** The round trip to the host, said plainly (guest). */
 export function DelayNote({ s }: { s: TogetherState }) {
-  if (s.role !== 'guest' || s.view.kind !== 'live' || !s.view.direct) return null;
-  const d = s.delay.ms;
-  return (
-    <p className="tg-note">
-      {d !== null ? `You hear it about ${Math.round(d)} ms after the host (measured)` : 'Measuring the delay…'}
-      {s.delay.rttMs !== null ? ` · round trip ${Math.round(s.delay.rttMs)} ms` : ''}
-    </p>
-  );
+  if (s.role !== 'guest' || s.view.kind !== 'live' || !s.view.direct || s.rttMs === null) return null;
+  return <p className="tg-note">Round trip to the host: {Math.round(s.rttMs)} ms</p>;
 }
 
 /** Where the song everyone hears comes from: the remote mix (and by whom), or the host's own playlist. */
@@ -609,10 +606,6 @@ export function SharedSong({ s, size = 'card', upNext = 3, keys = true }: { /** 
             <button type="button" className={`tg-cbtn${canSkip ? '' : ' is-dim'}`} aria-label={canSkip ? `Next (asks ${n.host})` : `Next: ${n.host} hasn’t allowed it. Ask for it`} disabled={!live} onClick={() => ask('next')}>
               <I.next size={18} />
             </button>
-            <label className="tg-vol">
-              <span className="sr-only">Session volume (this device)</span>
-              <input type="range" min={0} max={1} step={0.01} value={s.volume} onChange={(e) => setSessionVolume(Number(e.target.value))} aria-label="Session volume (this device)" style={{ ['--pct' as string]: `${s.volume * 100}%` }} className="tg-seek" />
-            </label>
           </div>
         )}
         {guest && keys && !canAsk && !canSkip && <p className="tg-note">{n.host} keeps play and skip to themselves. The dimmed keys ask for them.</p>}
@@ -661,29 +654,21 @@ function SharedSeek({ pos, dur, enabled, label, onSeek }: { pos: number; dur: nu
   );
 }
 
-/** Guest-only notes that need an action: sound blocked by the browser, own music playing over the session. */
+/** Guest-only note that needs an action: on Local, the remote mix goes on without this device. (The session library's
+ *  own "Tap to listen" is LibraryNotes.) */
 export function GuestNotes({ s }: { s: TogetherState }) {
   const lib = useSessionLib();
-  const own = useSessionNotes().sound; // M13 WP-G: the session library's own "Tap to listen" does both
-  if (s.role !== 'guest') return null;
-  const out: ReactNode[] = [];
-  if (s.stream.blocked && !own)
-    out.push(
-      <button key="b" type="button" className="tg-btn is-main tg-wide" onClick={unblockAudio}>
-        Tap to listen (the browser waits for a tap)
-      </button>,
-    );
-  // (M13: a session song plays on this device's own player: that is the session, not "your own music".)
-  if (lib ? lib.mode() === 'local' : s.ownMusic && !playerStore.get().sessionMode)
-    out.push(
-      <p key="o" className="tg-note">
-        {lib ? 'You are on Local: the remote mix goes on without you.' : 'Your own music is playing, so the session is muted.'}{' '}
+  if (s.role !== 'guest' || lib?.mode() !== 'local') return null;
+  return (
+    <div className="tg-notes">
+      <p className="tg-note">
+        You are on Local: the remote mix goes on without you.{' '}
         <button type="button" className="tg-link-btn" onClick={backToSession}>
-          {lib ? 'Back to Remote' : 'Pause yours and listen together'}
+          Back to Remote
         </button>
-      </p>,
-    );
-  return out.length ? <div className="tg-notes">{out}</div> : null;
+      </p>
+    </div>
+  );
 }
 
 /* ---------------- M13 WP-G: the session library's own notes (nothing with the flag off: the store stays empty) ---------------- */
@@ -742,10 +727,9 @@ export function OtherTabNote() {
   );
 }
 
-/** Host: remove a guest (asked twice: the second tap does it). Only with the session library. */
+/** Host: remove a guest (asked twice: the second tap does it). */
 export function RemoveGuest({ id, name }: { id: string; name: string }) {
   const [sure, setSure] = useState(false);
-  if (!sessionLibraryOn()) return null;
   if (!sure)
     return (
       <button type="button" className="tg-link-btn" onClick={() => setSure(true)}>
@@ -780,21 +764,6 @@ export function RefusedToast() {
   return null;
 }
 
-/**
- * Host: the one tap that (re)starts sending. After a reload the session is back but browsers make no sound without a
- * tap, so this is the big button until the music flows; before a first Play it is the same Play.
- */
-export function HostResume({ s, className = '' }: { s: TogetherState; className?: string }) {
-  if (s.role !== 'host' || s.sending || !s.now?.track || s.view.kind === 'starting' || s.view.kind === 'ended') return null;
-  const who = manyGuests(s) ? 'everyone' : s.view.kind === 'live' || s.view.kind === 'reconnecting' ? (s.view.peer?.name ?? 'everyone') : 'everyone';
-  return (
-    <button type="button" className={`tg-btn is-main tg-wide tg-resume ${className}`} onClick={hostResumeAudio}>
-      <I.play size={16} />
-      {s.resumed ? `Tap to keep ${who} listening` : 'Play and start sending'}
-    </button>
-  );
-}
-
 /** M13 WP-H: the session library's part of the popover, loaded only while one is open. */
 const SessionSection = lazy(() => import('./session/SessionSection'));
 const SessionFoot = lazy(() => import('./session/SessionSection').then((m) => ({ default: m.SessionFoot })));
@@ -812,7 +781,6 @@ export function HostBody({ s, qrSize = 132 }: { s: TogetherState; qrSize?: numbe
   return (
     <>
       <StateLine s={s} />
-      <HostResume s={s} />
       <LibraryNotes />
       <Knocks view={s.view} />
       <PowerRequests />
@@ -823,6 +791,7 @@ export function HostBody({ s, qrSize = 132 }: { s: TogetherState; qrSize?: numbe
       <details className="tg-more tg-all">
         <summary>Session settings</summary>
         <PowersPanel s={s} />
+        <RelayCheck />
         {!waiting && (
           <details className="tg-more">
             <summary>Invite link</summary>
@@ -877,7 +846,6 @@ export function SharedLyrics({ s }: { s: TogetherState }) {
 
 export function GuestBody({ s, upNext = 0 }: { s: TogetherState; upNext?: number }) {
   const over = s.view.kind === 'host-left' || s.view.kind === 'ended';
-  const lib = useSessionLibOpen();
   return (
     <>
       <StateLine s={s} />
@@ -885,10 +853,10 @@ export function GuestBody({ s, upNext = 0 }: { s: TogetherState; upNext?: number
       {!over && <LibraryNotes />}
       {!over && (s.view.kind === 'live' || s.now) && <SharedSong s={s} upNext={upNext} keys={false} />}
       {!over && <SessionPart />}
-      {!over && !lib && <RemoteOpenButton className="tg-btn tg-wide" />}
       <details className="tg-more tg-all">
         <summary>Session settings</summary>
         {!over && s.view.kind === 'live' && <SharedLyrics s={s} />}
+        <RelayCheck />
         {!over && <SessionPart foot />}
         <DelayNote s={s} />
         <CopyLogButton small />

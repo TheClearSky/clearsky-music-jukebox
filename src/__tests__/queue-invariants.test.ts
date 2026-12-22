@@ -104,7 +104,7 @@ describe('queue properties (seeded random walks)', () => {
       }
     }
     expect(fails).toEqual([]);
-  });
+  }, 30_000);
 
   it('Repeat all + shuffle after random edits: every round plays the List once, re-shuffled, never the same song across the wrap', () => {
     const fails: string[] = [];

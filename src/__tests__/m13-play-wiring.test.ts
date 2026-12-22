@@ -25,10 +25,8 @@ const { SessionIndex } = await import('@/together/library/sessionIndex');
 const { attachSessionLibrary } = await import('@/together/library/attach');
 const { sessionTrackOf } = await import('@/together/library/remotePlay');
 const { hasP11, P11, P11_PRESETS, POWERS, PRESET_POWERS, soundEditDecision } = await import('@/together/powers');
-const { RowSchema, QueueHeadSchema, REMOTE_MAX_CHARS, TRACK_KEY_MAX, PAGE_ROWS } = await import('@/together/protocol');
-const { pageOf, remoteRows, findRows } = await import('@/together/remoteQueue');
+const { TRACK_KEY_MAX } = await import('@/together/protocol');
 const { trackKeyOf } = await import('@/library/identity');
-const { emptyQueue, playFrom } = await import('@/player/queue');
 const { createCollections } = await import('@/collections/collections');
 const { openLibraryDb } = await import('@/library/db');
 const { setSessionKeys } = await import('@/player/sessionTrack');
@@ -142,8 +140,8 @@ describe('M13 WP-D: P11 "change the sound" (enforced on the host, out of the pre
     expect(soundEditDecision({ ...ctx, p11: true, ownerKnown: false })).toEqual({ ok: false, reason: 'not-found' });
   });
   it('protocol: sndset / unp up, need P11 on an ack, p11 on a head; bad values dropped', () => {
-    expect(LibUpSchema.safeParse({ t: 'sndset', v: 1, id: 1, owner: 'm1', ref: 'snd-abc1', sound: presetValues('slowed') }).success).toBe(true);
-    expect(LibUpSchema.safeParse({ t: 'sndset', v: 1, id: 1, owner: 'm1', ref: 'snd-abc1', sound: { speed: 9 } }).success).toBe(false);
+    expect(LibUpSchema.safeParse({ t: 'sndset', v: 1, id: 1, n: 1, owner: 'm1', ref: 'snd-abc1', sound: presetValues('slowed') }).success).toBe(true);
+    expect(LibUpSchema.safeParse({ t: 'sndset', v: 1, id: 1, n: 1, owner: 'm1', ref: 'snd-abc1', sound: { speed: 9 } }).success).toBe(false);
     expect(LibUpSchema.safeParse({ t: 'unp', v: 1, sid: 'sid0000001', why: 'format' }).success).toBe(true);
     expect(LibUpSchema.safeParse({ t: 'unp', v: 1, sid: 'sid0000001', why: 'bored' }).success).toBe(false);
     expect(LibDownSchema.safeParse({ t: 'ack', v: 1, id: 4, ok: false, took: [], refused: [], need: 'P11' }).success).toBe(true);
@@ -273,29 +271,11 @@ describe('M13 WP-D: P11 "change the sound" (enforced on the host, out of the pre
 
 /* ───────────────────────── M12: long trackKeys ───────────────────────── */
 describe('M12 fix: a trackKey can be ~3 000 characters (RowSchema capped it at 200)', () => {
-  const longKey = trackKeyOf('Ensemble & '.repeat(30).slice(0, 300), ('Very long made-up title & ' as string).repeat(12).slice(0, 300), 200_000);
-  it('a real long key is far over 200 characters and passes the row schema; over the cap does not', () => {
-    const huge = 'w'.repeat(2900);
+  it('a real long key is far over 200 characters; the session library carries keys up to the same cap', () => {
+    const longKey = trackKeyOf('Ensemble & '.repeat(30).slice(0, 300), ('Very long made-up title & ' as string).repeat(12).slice(0, 300), 200_000);
     expect(longKey.length).toBeGreaterThan(200);
-    const row = { key: huge, title: 'T', artist: 'A', dur: 100, part: 'list' as const };
-    expect(RowSchema.safeParse(row).success).toBe(true);
-    expect(RowSchema.safeParse({ ...row, key: 'w'.repeat(TRACK_KEY_MAX + 1) }).success).toBe(false);
+    expect(longKey.length).toBeLessThanOrEqual(TRACK_KEY_MAX);
     expect(TRACK_KEY_MAX).toBe(KEY_MAX);
-  });
-  it('rows keep the key verbatim (no cut), and pages / heads / search answers stay under the cap', () => {
-    const ids = Array.from({ length: 60 }, (_, i) => `f\u0000${i}.opus`);
-    const keyOf = (i: number) => `${'k'.repeat(2990)}|${i}`;
-    const info = (id: string) => ({ key: keyOf(Number(id.split('\u0000')[1].split('.')[0])), title: 'x'.repeat(300), artist: 'y'.repeat(300), dur: 100 });
-    const q = playFrom(emptyQueue(), ids, 0);
-    const rows = remoteRows(q, info);
-    expect(rows[0].key).toBe(keyOf(0));
-    const head = pageOf(rows, 0, PAGE_ROWS, REMOTE_MAX_CHARS - 400, 400);
-    expect(head.length).toBeGreaterThan(0);
-    expect(QueueHeadSchema.safeParse({ rev: 1, total: rows.length, label: 'L', counts: { now: 1, again: 0, added: 0, list: 59 }, head }).success).toBe(true);
-    const found = findRows(ids, info, new Set());
-    expect(found.songs.length).toBeLessThan(30);
-    expect(found.more).toBe(true);
-    expect(JSON.stringify(found).length).toBeLessThan(REMOTE_MAX_CHARS);
   });
 });
 

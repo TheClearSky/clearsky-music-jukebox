@@ -54,6 +54,8 @@ turn on or start one of these:
   to the people you let in, browser to browser and encrypted; names, song titles, covers and the queue go with them.
   Public relay servers help the browsers find each other and carry small encrypted messages, never your music. What you
   received is deleted when the session ends, unless you keep a copy.
+  If you turn on a relay server of your own (for networks that block a direct link), the music may pass through that
+  server, still encrypted; its address and password are kept in this browser only.
 - **Online lyrics** (a switch in Settings): the song's title, artist, album and length go to lrclib.net.
 - **Optional models** (below): files are downloaded to your browser; nothing is sent back.
 

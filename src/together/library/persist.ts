@@ -18,7 +18,7 @@ export const PERSIST_KEYS = { mine: `${PREFIX}mine-v1`, host: `${PREFIX}host-v1`
 export type FileRef = { folderId: string; fileKey: string };
 export type SavedShare = { row: ShareRow; key: string; manifest: Manifest; ref: FileRef | null; mod: number };
 export type SavedMine = { snd: SndRef; sound: string; items: SavedShare[] };
-export type SavedHost = { index: IndexDump; p10: [string, boolean][]; p11: [string, boolean][]; p11Session: boolean | null; p10Rule: { p10: boolean | null; songMaxBytes: number | null; waitingMax: number | null } };
+export type SavedHost = { /** Songs taken out when the mix was replaced (not shared again by themselves). */ out?: string[]; index: IndexDump; p10: [string, boolean][]; p11: [string, boolean][]; p11Session: boolean | null; p10Rule: { p10: boolean | null; songMaxBytes: number | null; waitingMax: number | null } };
 type Slots = { mine: SavedMine; host: SavedHost; tl: GovernorDump };
 export type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 

@@ -12,7 +12,7 @@ import { RECENT_MAX, tempPlaylists, useTempPlaylists, type TempKind, type TempPl
 import { applyPreset, filterPresets, smartPlaylists, useFilterPresets } from './filterPresets';
 import { usePresetRunner, removeFromPreset, usePresetTools } from './FilterSave';
 import { MissingFilter } from '@/proto/filters/MissingFilter';
-import { closeRemote, RemotePageHost, RemoteSection } from '@/together/ui/RemoteCard';
+import { RemoteSection } from '@/together/ui/RemoteCard';
 import '@/understand/ui/sound.css';
 import './playlists.css';
 
@@ -555,7 +555,7 @@ export function PlaylistsTab({ look = 'deck', folderPlace = 'after' }: { look?: 
   if (m.ready) body = look === 'index' ? <IndexLook m={m} place={place} /> : look === 'shelf' ? <ShelfLook m={m} place={place} /> : <DeckLook m={m} place={place} />;
   return (
     <div className={`pl-root pl-${look}`}>
-      {/* M12 WP4: a Listen together guest's remote playlist (the host's queue), on top while a session runs. */}
+      {/* The remote mix, on top while a session runs. */}
       <RemoteSection />
       {m.ready && place === 'strip' && <FolderStrip m={m} />}
       {body}
@@ -809,7 +809,6 @@ export function PlaylistPageHost({ inShell }: { inShell?: boolean }) {
   return (
     <>
       {data && <PlaylistPage key={`${v.open?.kind}:${v.open?.id}`} data={data} onClose={() => playlistsView.close()} />}
-      {v.open?.kind === 'remote' && <RemotePageHost onClose={closeRemote} />}
     </>
   );
 }

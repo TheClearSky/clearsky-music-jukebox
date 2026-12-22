@@ -5,7 +5,7 @@ import { usePlayerSel } from '@/player/player';
 import { I, useEscape } from '@/proto/kit';
 import { POPOVER_EVENT } from '@/proto/menuSkin';
 import { clockText } from '../model';
-import { guestMay, hostResumeAudio, reconnectNow, sendControl, sharedPosition, unblockAudio, useThisTab, useTogether, type TogetherState } from '../session';
+import { guestMay, hostResumeAudio, reconnectNow, sendControl, sharedPosition, useThisTab, useTogether, type TogetherState } from '../session';
 import { HoverTip } from '@/proto/HoverTip';
 import { useSessionNotes } from '../sessionNotes';
 import { versionLine } from '../wire';
@@ -148,9 +148,9 @@ export function SharedStrip() {
       <LibraryStrip />
     );
   if (s.role === 'host') {
-    // After a reload the music waits for one tap: the strip carries that tap (the popover has the same button).
-    const silent = s.sending && playsSilently && !v.requests.length; // (the guests hear it already, this device not yet)
-    const tap = silent || (!s.sending && s.resumed && !!n?.track && !v.requests.length);
+    // After a reload this device's sound waits for one tap: the strip carries that tap.
+    const silent = playsSilently && !v.requests.length; // (the guests hear it already, this device not yet)
+    const tap = silent;
     const many = manyGuests(s);
     return (
       <div className={`tg-strip-ink${tap ? ' is-tap' : ''}`} role="status">
@@ -167,7 +167,7 @@ export function SharedStrip() {
               ? `Page reloaded · ${many ? `${many.guests.length} guests wait` : `${v.peer?.name} waits`} for your music`
               : 'Page reloaded · your music is not being sent'
             : v.kind === 'live'
-              ? `${v.peer?.name} is listening · ${v.direct ? 'direct' : 'no audio path'}`
+              ? `${v.peer?.name} is listening · ${v.direct ? (v.peer && (s.ways[v.peer.id] === 'my-relay' || s.ways[v.peer.id] === 'their-relay') ? 'through a relay' : 'direct') : 'no audio path'}`
               : v.kind === 'reconnecting'
                 ? `${v.peer?.name} dropped · reconnecting`
                 : 'Session open · waiting for a guest'}
@@ -187,18 +187,12 @@ export function SharedStrip() {
       </div>
     );
   }
-  // The browser blocked the sound (autoplay rules, e.g. after a reload): the strip carries the tap.
-  const tapToListen = s.stream.blocked && v.kind === 'live' ? (
-    <button type="button" className="tg-strip-btn is-main" onClick={unblockAudio}>
-      Tap to listen
-    </button>
-  ) : null;
   // 2026-12-20: the player bar now shows the session's song with its controls, so the strip is one line like the host's
   // (STRIP_SONG: true = the song in the strip as well, as before). Anything that needs a word keeps the long strip.
-  if (!STRIP_SONG && deck && v.kind === 'live' && n?.track && v.direct && n.sending !== false && !s.stream.blocked && !s.reconnect.busy)
+  if (!STRIP_SONG && deck && v.kind === 'live' && n?.track && v.direct && !s.reconnect.busy)
     return (
       <div className="tg-strip-ink" role="status">
-        <span className="tg-strip-k">{mix === 'local' ? `On Local · with ${n.host}` : `With ${n.host} · ${mix || s.stream.live ? 'live' : 'audio arriving…'}`}</span>
+        <span className="tg-strip-k">{mix === 'local' ? `On Local · with ${n.host}` : `With ${n.host} · ${mix ? 'live' : 'opening the remote mix…'}`}</span>
         <button type="button" className="tg-strip-btn" onClick={() => store.set(true)}>
           Session
         </button>
@@ -208,11 +202,11 @@ export function SharedStrip() {
     return (
       <div className="tg-strip-ink" role="status">
         <span className="tg-strip-k">{v.kind === 'host-left' ? `${v.peer?.name ?? 'The host'} ended the session` : v.kind === 'reconnecting' ? `${v.peer?.name ?? 'The host'} is reconnecting · please wait` : v.kind === 'live' ? (mix === 'local' ? `On Local · with ${v.peer?.name}` : `With ${v.peer?.name} · nothing playing`) : 'Joining…'}</span>
-        {tapToListen ?? (canReconnect(s) || s.reconnect.busy ? <StripReconnect s={s} /> : (
+        {canReconnect(s) || s.reconnect.busy ? <StripReconnect s={s} /> : (
           <button type="button" className="tg-strip-btn" onClick={() => store.set(true)}>
             Session
           </button>
-        ))}
+        )}
       </div>
     );
   const pos = sharedPosition();
@@ -222,13 +216,13 @@ export function SharedStrip() {
   const canSkip = guestMay('next');
   const offer = (p: 'P1' | 'P2') => guestNotices.push(`${n.host} hasn’t allowed ${POWER_INFO[p].name.toLowerCase()}`, { power: p, what: POWER_INFO[p].name.toLowerCase() });
   // M12: phones hide the strip's status words, so a lost audio path gets the second row (beside the Reconnect button).
-  const alert = !v.direct ? (s.reconnect.busy ? 'Reconnecting the audio…' : 'No audio path right now') : n.sending === false ? (n.reloaded ? `${n.host} reloaded · waiting` : `Waiting for ${n.host}’s Play`) : null;
+  const alert = !v.direct ? (s.reconnect.busy ? 'Reconnecting the audio…' : 'No audio path right now') : null;
   return (
     <div className="tg-strip-ink is-song" role="group" aria-label={`Listening with ${n.host}`}>
       <span className="tg-strip-cover">{s.cover ? <img src={s.cover} alt="" width={40} height={40} /> : <I.songs size={18} />}</span>
       <span className="tg-strip-main">
         <span className="tg-strip-k">
-          With {n.host} · {!v.direct ? (s.reconnect.busy ? 'reconnecting…' : 'no audio path') : alert ? (n.reloaded ? 'host reloaded · waiting for them' : 'waiting for their Play') : s.stream.blocked ? 'tap to hear it' : s.stream.live ? 'live' : 'audio arriving…'}
+          With {n.host} · {!v.direct ? (s.reconnect.busy ? 'reconnecting…' : 'no audio path') : mix === 'local' ? 'on Local' : mix ? 'live' : 'opening the remote mix…'}
         </span>
         <span className="tg-strip-t">
           {n.track.title} <span>— {n.track.artist}</span>
@@ -249,11 +243,11 @@ export function SharedStrip() {
       <button type="button" className={`tg-strip-c${canSkip ? '' : ' is-dim'}`} aria-label={canSkip ? `Next (asks ${n.host})` : `Next: ${n.host} hasn’t allowed it. Ask for it`} onClick={() => (canSkip ? sendControl('next') : offer('P2'))}>
         <I.next size={16} />
       </button>
-      {tapToListen ?? (!v.direct || s.reconnect.busy ? <StripReconnect s={s} /> : (
+      {!v.direct || s.reconnect.busy ? <StripReconnect s={s} /> : (
         <button type="button" className="tg-strip-btn" onClick={() => store.set(true)}>
           More
         </button>
-      ))}
+      )}
       {/* phones: the strip is too narrow for these beside the buttons, so they get a full-width second row */}
       {(alert || lyric) && (
         <span className={`tg-strip-row2${alert ? ' is-alert' : ''}`} aria-hidden>

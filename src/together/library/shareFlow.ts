@@ -23,6 +23,7 @@ export const SHARE_WHY: Record<ShareWhy, string> = {
   'too-big': 'the file is over the host’s size limit',
   cap: 'too many of your songs are waiting already',
   full: 'the session has as many songs as it can hold',
+  out: 'taken out of the mix',
   dup: 'already shared',
   bad: 'it has no title the session can show',
   empty: 'the file is empty',

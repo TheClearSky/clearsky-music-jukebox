@@ -42,9 +42,17 @@
 /* forms */
 .tg-form { display: flex; flex-direction: column; gap: 12px; }
 .tg-field { display: flex; flex-direction: column; gap: 4px; }
-.tg-field > span { font: 700 12px/1.2 'Barlow Condensed', 'Arial Narrow', sans-serif; letter-spacing: .22em; text-transform: uppercase; color: var(--tg-fg2); }
+.tg-field > :is(span, label) { font: 700 12px/1.2 'Barlow Condensed', 'Arial Narrow', sans-serif; letter-spacing: .22em; text-transform: uppercase; color: var(--tg-fg2); }
 .tg-field input { width: 100%; padding: 6px 2px; background: transparent; border: 0; border-bottom: 1.5px solid var(--tg-line); border-radius: 0; font-size: 16px; color: var(--tg-fg); }
 .tg-field input::placeholder { color: var(--tg-fg2); opacity: 1; }
+/* "Use a relay server" (2026-12-23): the checkbox opens these, in line with its words. */
+.tg-relay { display: flex; flex-direction: column; gap: 10px; }
+.tg-all > .tg-relay { margin: 14px 0; }
+.tg-relay > .tg-note { padding-left: 26px; }
+.tg-relay-f { display: flex; flex-direction: column; gap: 12px; padding-left: 26px; }
+.tg-relay-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; }
+.tg-relay-f .tg-note:empty { display: none; }
+.tg-relay-ok { color: var(--tg-fg); font-weight: 600; }
 /* No focus highlight on text fields (feedback on m10r1-c: "remove highlights around inputs"): the app's one global rule
    (index.css) covers them; nothing here adds one back. */
 .tg-check { display: flex; gap: 10px; align-items: flex-start; font-size: 14.5px; color: var(--tg-fg); cursor: pointer; }

@@ -10,16 +10,35 @@ import { z } from 'zod';
  *
  * Every device sends { proto, build } to each member once it reaches it, and answers one it has not told yet. A member
  * that stays reachable for VER_WAIT_MS without a word runs a build from before this message: older.
+ *
+ * One copy can be lost (2026-12-22, a false "Desk runs an older version" in the browser tests: the host told a guest that
+ * was still knocking, the guest forgot it on the way in, told the host again, and the host, which had sent its own
+ * already, never answered). So a device sends its version again every VER_RESEND_MS while it has not heard the other's
+ * (for VER_GIVE_UP_MS at most: a build from before the handshake never answers), and a member that says its version
+ * AGAIN has not heard this page's: it gets an answer.
  */
-export const PROTO = 3; // 3 (2026-12-21): guest requests carry their page id `e` (once.ts)
+export const PROTO = 4; // 3 (2026-12-21): guest requests carry their page id `e` (once.ts). 4 (2026-12-22): the stream-only session's messages are gone (jb.env, jb.q, page, rows, find, found, edit; asks carry no edit); every state message carries a rising number (newest.ts)
 export const VER_CHANNEL = 'jb.ver';
 export const VER_WAIT_MS = 8000;
+export const VER_RESEND_MS = 2000;
+export const VER_GIVE_UP_MS = 30_000;
 export const BUILD: string = (import.meta.env?.VITE_BUILD as string | undefined) ?? 'dev';
 export const VerSchema = z.object({ proto: z.number().int().min(0).max(1e6), build: z.string().max(40) });
 export type Ver = z.infer<typeof VerSchema>;
 
 /** What a member said, or since when it was reachable without saying anything. */
 export type VerHeard = { ver: Ver | null; since: number };
+/** Send this page's version to a reachable member now? Never sent to it; or its version is still unheard VER_RESEND_MS
+ *  after the last copy, until VER_GIVE_UP_MS after it became reachable. `sentAt`: when the last copy went. */
+export function verDue(sentAt: number | undefined, h: VerHeard, now: number): boolean {
+  if (sentAt === undefined) return true;
+  return !h.ver && now - sentAt >= VER_RESEND_MS && now - h.since < VER_GIVE_UP_MS;
+}
+
+/** A member's version arrived: answer it? When this page has not sent its own yet, or when the member repeats itself
+ *  (it sends again only while it has not heard this page's). `before`: what this page had heard from it until now. */
+export const verAnswer = (sentAt: number | undefined, before: Ver | null | undefined): boolean => sentAt === undefined || !!before;
+
 /** One line per member that does not speak this page's version: who should reload. */
 export type VersionNote = { id: string; name: string; reload: 'them' | 'me' };
 

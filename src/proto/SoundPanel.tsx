@@ -1,5 +1,4 @@
 import { lazy, Suspense, useMemo, useState, type ReactNode } from 'react';
-import { useDecks } from './deck';
 import '@/together/ui/session/mix.css';
 import { createFx } from '@/player/fx';
 import { EQ_FREQS, EQ_MAX_DB, HIGHCUT, LOWCUT, PITCH_MAX, PRESETS, fmtHz, fmtPitch, fromFreq, isNeutral, sound, toFreq, useSound, type Sound } from '@/player/sound';
@@ -187,13 +186,11 @@ export function SoundCard({ onClose, variant = 'classic' }: { onClose: () => voi
   const Panel = PANELS[variant];
   // M13 (Q1/Q3): a song from another device plays with its owner's sound: this panel shows and (P11) edits that one.
   const owner = usePlayerSel((s) => s.ownerSound);
-  const ownPlays = usePlayerSel((s) => s.playing && !s.session);
-  const decks = useDecks();
   // Somebody else's effects are what is heard: the switch (2026-12-20: "the effects popover has a remote/local toggle when
   // it's using someone else's effects ... local is unused when they are controlling it, it should say unused").
-  const theirs = !!owner || (!!decks.remote && !ownPlays);
+  const theirs = !!owner;
   const [side, setSide] = useState<'remote' | 'local'>('remote');
-  const name = owner?.name || decks.remote?.from || 'The host';
+  const name = owner?.name || 'The host';
   return (
     <>
       <div className="pb-scrim" onClick={onClose} aria-hidden />

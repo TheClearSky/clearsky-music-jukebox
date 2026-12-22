@@ -8,7 +8,7 @@ import { useFolderPlaylists } from './folderPlaylists';
 import { useFilterPresets } from './filterPresets';
 import type { ListRef } from './playlistsView';
 import { playingTemp, tempPlaylists, useTempPlaylists, type TempPlaylists } from './tempPlaylists';
-import { remoteName, useRemote } from '@/together/remote';
+import { useRemote } from '@/together/remote';
 
 /**
  * Ties temporary playlists to the player: every queue change is checked (`reconcile`): the List changed or finished =
@@ -55,12 +55,11 @@ export function usePlayingPlaylist(): PlayingPlaylist | null {
   const { playlists } = useCollections();
   const folders = useFolderPlaylists();
   const presets = useFilterPresets();
-  // M12 WP4 (D1): a Listen together guest hearing the session plays from the host's remote playlist.
+  // M12 WP4 (D1): a Listen together guest hearing the session plays from the remote mix.
   const rm = useRemote();
-  const remoteOn = rm.active && rm.heard && !rm.demo;
-  const remoteHost = rm.host;
+  const remoteOn = rm.active && rm.heard;
   return useMemo(() => {
-    if (remoteOn) return { ref: { kind: 'remote', id: 'host' }, name: remoteName(remoteHost), temporary: true };
+    if (remoteOn) return { ref: { kind: 'session', id: 'songs' }, name: 'Remote mix', temporary: true };
     const active = q.current !== null;
     const t = playingTemp(temps, { active, label: q.label, origin: q.origin });
     if (t) return t.savedAs ? { ref: { kind: 'saved', id: t.savedAs.id }, name: t.savedAs.name, temporary: false } : { ref: { kind: 'temp', id: t.id }, name: t.name, temporary: true };
@@ -73,5 +72,5 @@ export function usePlayingPlaylist(): PlayingPlaylist | null {
     // M11b: a smart playlist (saved filters shown in Playlists) plays under its name.
     const sp = presets.presets.find((x) => x.show && x.name === q.label);
     return sp ? { ref: { kind: 'smart', id: sp.id }, name: sp.name, temporary: false } : null;
-  }, [q, temps, playlists, folders, presets, remoteOn, remoteHost]);
+  }, [q, temps, playlists, folders, presets, remoteOn]);
 }

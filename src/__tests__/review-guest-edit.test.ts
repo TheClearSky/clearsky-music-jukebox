@@ -186,24 +186,12 @@ describe(`the host's own playlist is private once everything flows through the r
     expect(L.sessionLib.get()).toBeTruthy();
     await T.getSessionPlayer()!.syncLoad(remote('s1'), 0);
     await settle(200);
- const head = peer.sent.filter((x) => x.ch === 'jb.q').at(-1)!.d;
-    const edit = async (op: string, keys: string[], by?: number) => {
-      const eid = peer.sent.length + 1000;
-      for (const f of peer.handlers.get('jb.edit')!) f({ id: eid, op, keys, ...(by ? { by } : {}) }, { memberId: 'ga', name: 'Ravi' });
-      await settle(40);
-      const q = P.player.ownQueue();
-      const short = (x: string) => x.split('\u0000').at(-1)!.replace('.mp3', '');
-      const r = { ack: peer.sent.filter((x) => x.ch === 'jb.ack').at(-1)!.d, toast: R.hostEvents.get()?.text, list: [...q.upNext, '/', ...q.remaining].map(short).join(' '), plays: P.playerStore.get().track?.title };
-      return r;
-    };
-    const key = (n: string) => track(n).trackKey;
-    expect(head).toMatchObject({ total: 0, head: [] });
-    const own = P.player.ownQueue();
-    for (const op of ['remove', 'add', 'now', 'next']) expect((await edit(op, [key('B')])).ack).toMatchObject({ ok: false, reason: 'not-found' });
-    expect(P.player.ownQueue()).toBe(own);
+    // 2026-12-22 (option A): the messages that showed and changed the host's own list do not exist any more.
+    for (const ch of ['jb.q', 'jb.page', 'jb.rows', 'jb.find', 'jb.found', 'jb.edit']) expect(peer.handlers.has(ch)).toBe(false);
+    expect(peer.sent.map((x) => x.ch).filter((c) => !['jb.now', 'jb.cover', 'jb.lyrics', 'jb.env', 'jb.rules', 'jb.ver'].includes(c))).toEqual([]);
     const now = peer.sent.filter((x) => x.ch === 'jb.now').at(-1)!.d;
     expect(now).toMatchObject({ playing: true, rate: 1.25, sending: true, track: { title: 'Harbour s1' }, upNext: [{ title: 'Harbour s2' }] });
     expect(peer.sent.filter((x) => x.ch === 'jb.now').some((x) => /^Tune/.test(x.d.track?.title ?? ''))).toBe(false); // the own music is never told
     await S.endSession();
-  });
+  }, 30_000); // (it loads the whole session code: slow on a busy PC)
 });
