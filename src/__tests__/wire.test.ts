@@ -11,6 +11,7 @@ const KNOWN: Record<number, string> = {
   2: '5d654e303caea81d', // 2026-12-21: the first build that says its version (builds before it say nothing = older)
   3: 'b23d3b1119e73bb5', // 2026-12-21: guest requests carry their page id (once.ts)
   4: '02e7807852bdd108', // 2026-12-22: the stream-only session's messages are gone (option A); every state carries a rising number (newest.ts)
+  5: '7bcfcbef055c30ed', // 2026-12-23: `soon`, the songs somebody is about to play (ahead.ts)
 };
 const fingerprint = () => {
   const shapes = Object.fromEntries(Object.entries(WIRE).sort(([a], [b]) => a.localeCompare(b)).map(([k, s]) => [k, z.toJSONSchema(s, { unrepresentable: 'any', io: 'input' })]));

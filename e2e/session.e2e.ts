@@ -71,6 +71,24 @@ test('the guest hears the host’s song and pauses it for everyone; one press is
   await G.locator('.pb-transport .px-play').first().click();
   await expect.poll(() => playing(H), { timeout: 10_000 }).toBe(true);
 
+  // 2026-12-23 (a long pause after every skip): the song that comes next is on the guest before its turn.
+  const nextIsHere = () =>
+    G.evaluate(() => {
+      const w = window as unknown as { __jukeboxSync?: { mode(): string; coming(): { next: string[] }; nowNext(): { now: string | null; next: string | null } }; __jukeboxBytes?: { fetchStats(sid: string): { complete: boolean; running: unknown; failed: unknown; held: number } | null; me(): string }; __jukeboxLibrary?: { list(): { rows: { title: string; src: { sid: string; owner: string }[] }[] } } };
+      const nn = w.__jukeboxSync?.nowNext();
+      const src = (sid?: string | null) => w.__jukeboxLibrary?.list().rows.find((r) => r.src[0].sid === sid);
+      const next = nn?.next ?? null;
+      const own = src(next)?.src[0].owner === w.__jukeboxBytes?.me();
+      const st = next ? w.__jukeboxBytes?.fetchStats(next) ?? null : null;
+      return { here: !!next && (own || !!st?.complete), now: src(nn?.now)?.title, next: src(next)?.title, own, mode: w.__jukeboxSync?.mode(), st: JSON.stringify(st) };
+    });
+  await G.evaluate(() => {
+    const w = window as unknown as { __jukeboxSync: { nowNext(): { now: string | null }; enqueue(sids: string[], where: 'next'): boolean }; __jukeboxLibrary: { list(): { rows: { src: { sid: string; owner: string }[] }[] }; me(): string } };
+    const other = w.__jukeboxLibrary.list().rows.map((r) => r.src[0]).find((x) => x.sid !== w.__jukeboxSync.nowNext().now && x.owner !== w.__jukeboxLibrary.me());
+    w.__jukeboxSync.enqueue([other!.sid], 'next'); // the guest's "Play next"
+  });
+  await expect.poll(async () => { const s = await nextIsHere(); return s.here && !s.own ? 'here' : s; }, { timeout: 15_000 }).toBe('here'); // (else: what the guest has)
+
   // A guest "next" moves the mix by one song (ANALYSIS.md X1: a copy handed over twice must not skip two).
   // 2026-12-22: under load (two tests at once) this saw two moves. The songs are 20 s long, so one can end by itself
   // while the press is on its way: that is a second, real move. The host's log tells them apart: the press must be

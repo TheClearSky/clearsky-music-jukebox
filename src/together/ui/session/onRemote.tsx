@@ -103,6 +103,8 @@ function start(x: OwnStart) {
   const what = one ? `“${one.title}”` : x.label ? `“${x.label}”` : `these ${songs.length} songs`;
   const go = () => void replaceMix(lib, songs, x.shuffle === true, what);
   if (!lib.line() && lib.list().total === 0) return go();
+  const there = sidsOf(lib, [songs[0]]).get(songs[0].trackKey);
+  if (there) lib.soon([there]); // (its start comes to every device while the question is open)
   askFirst({
     title: 'Replace the remote mix?',
     text: (
