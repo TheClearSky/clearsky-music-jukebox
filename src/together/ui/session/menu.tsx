@@ -85,6 +85,18 @@ export function addToRemote(songs: readonly Track[], then: null | 'next' | 'end'
 }
 const openMix = () => void import('./shell').then((m) => m.openSession());
 
+/** A pointer that rests on a song, a finger down on it, or the keyboard on it: it may be played next (library/ahead.ts). */
+let rest: ReturnType<typeof setTimeout> | undefined;
+export function soonProps(sid: string) {
+  const say = () => sessionLib.get()?.soon([sid]);
+  return {
+    onPointerEnter: (e: { pointerType: string }) => void (clearTimeout(rest), e.pointerType === 'mouse' && (rest = setTimeout(say, 150))),
+    onPointerLeave: () => clearTimeout(rest),
+    onPointerDown: say,
+    onFocus: say,
+  };
+}
+
 /** `title`: the song's, or "12 songs". */
 export function enqueueSession(sids: readonly string[], title: string, where: 'next' | 'end') {
   const lib = sessionLib.get();
@@ -104,6 +116,7 @@ export function playSessionNow(sids: readonly string[], index: number, title: st
   const run = () => void lib.play.play(sids, index, shuffled);
   if (!lib.replaces(sids)) return run();
   const many = only.length > 1;
+  lib.soon([sids[index]]); // (its start comes to every device while the question is open)
   askFirst({
     title: 'Replace the queue?',
     text: (

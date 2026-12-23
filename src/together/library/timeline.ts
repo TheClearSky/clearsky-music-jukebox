@@ -75,6 +75,8 @@ const Tl = z.object({
   rp: z.enum(REPEATS).optional(),
   /** The remote queue's revision: a member that holds another one asks for it (`qg`). */
   qr: z.number().int().min(0).optional(),
+  /** Songs somebody in the room is about to play: every device fetches their start (ahead.ts). */
+  soon: z.array(sidStr).max(3).optional(),
 });
 /** One song that waits in the remote queue: enough to draw its row without the library page it is on. */
 const QRow = z.object({ sid: sidStr, ti: z.string().max(QROW_CHARS), ar: z.string().max(QROW_CHARS), ms: z.number().min(0), ow: z.string().min(1).max(64), /** Who queued it (its effects play). */ by: z.string().min(1).max(64).optional() });
@@ -111,6 +113,8 @@ const St = z.object({
    *  host needs them when the owner is gone). */
   ahead: z.number().min(0).max(24 * 3600).optional(),
   toEnd: z.boolean().optional(),
+  /** Songs this device's user is about to play. */
+  soon: z.array(sidStr).max(3).optional(),
 });
 /** member -> host: a playback request (the host's powers decide: P1 play/pause/seek, P2 next/prev, P5 play now). */
 const Ctl = z.object({

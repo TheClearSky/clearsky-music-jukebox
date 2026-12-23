@@ -15,11 +15,12 @@ import { mediaUrlFor, serveToServiceWorker, swControls, type ByteProvider, type 
  * call `offer` / `open` / `mediaUrl`. Until then the e2e drives it through `window.__jukeboxBytes`.
  *
  * Byte channel: easy-peer-room 0.0.3 has no per-member data-channel API (library ask #19), so, like watch-together's
- * `downloads.ts openChannel`, a NEGOTIATED RTCDataChannel (id 1100, ordered) is opened on the library's own
+ * `downloads.ts openChannel`, a NEGOTIATED RTCDataChannel (id 1000, ordered) is opened on the library's own
  * RTCPeerConnection for each direct peer (`transportRoom.media.getPeers()`). The library's rescued links use id 0.
  * Both sides open it when the peer turns `active` + direct, and again on every new connection (restart, rescue).
  */
-export const BYTES_CHANNEL_ID = 1100;
+/** Below 1024: Chromium 147 refuses any higher id (159 takes them), and that device then got no song at all (2026-12-23). */
+export const BYTES_CHANNEL_ID = 1000;
 export const BYTES_CHANNEL_LABEL = 'jb-bytes';
 export const PING = 'jb.bping';
 export const PingSchema = z.object({ t: z.enum(['ping', 'pong']), n: z.number().int().min(0).max(1e9), at: z.number() });

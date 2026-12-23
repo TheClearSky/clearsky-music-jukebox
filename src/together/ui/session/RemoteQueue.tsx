@@ -4,6 +4,7 @@ import { useLibrary } from '@/library/store';
 import { usePlayerSel } from '@/player/player';
 import { Cover, formatDuration, I } from '@/proto/kit';
 import { adderOf } from '../../library/remotePlay';
+import { soonProps } from './menu';
 import { ByTag } from '../GuestTag';
 import { arrivedWords, byParts, type ByPart } from '../../library/sessionRows';
 import type { QRow } from '../../library/timeline';
@@ -25,8 +26,8 @@ import './mix.css';
  *
  * Host: everything is allowed. Guest: each key needs its permission; a key that is not allowed is dim and offers to ask.
  */
-type RowP = { title: string; artist: string; ms: number; coverId: string | null; by: ByPart[]; here: number | null; onPlay?: () => void; keys?: ReactNode; i: number };
-function Row({ title, artist, ms, coverId, by, here, onPlay, keys, i }: RowP) {
+type RowP = { title: string; artist: string; ms: number; coverId: string | null; by: ByPart[]; here: number | null; onPlay?: () => void; keys?: ReactNode; i: number; /** A song that waits: its start is fetched when somebody is about to tap it. */ sid?: string };
+function Row({ title, artist, ms, coverId, by, here, onPlay, keys, i, sid }: RowP) {
   const main = (
     <>
       <Cover coverId={coverId} size={36} label={title} />
@@ -41,7 +42,7 @@ function Row({ title, artist, ms, coverId, by, here, onPlay, keys, i }: RowP) {
     </>
   );
   return (
-    <li className="px-q-row relative" style={{ ['--i' as string]: Math.min(i, 12) }}>
+    <li {...(sid ? soonProps(sid) : {})} className="px-q-row relative" style={{ ['--i' as string]: Math.min(i, 12) }}>
       {onPlay ? (
         <button type="button" onClick={onPlay} className="flex min-w-0 flex-1 items-center gap-3 text-left" aria-label={`Play ${title} now`}>
           {main}
@@ -96,6 +97,7 @@ export default function RemoteQueue() {
     return (
       <Row
         key={x.sid}
+        sid={x.sid}
         i={i}
         title={x.ti}
         artist={x.ar}

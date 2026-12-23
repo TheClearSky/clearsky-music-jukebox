@@ -79,6 +79,9 @@ type Download = {
   tries: Map<number, number>;
   failed: string | null;
   fillOn: boolean;
+  /** Fetching ahead (library/ahead.ts): fill up to this byte only (null: all), at this priority. */
+  upTo: number | null;
+  fillPrio: number;
   fillBlocked: boolean;
   /** The block the last read was in (the play position, for fill order). */
   at: number;
@@ -164,6 +167,8 @@ export class ByteFetcher {
         tries: new Map(),
         failed: null,
         fillOn: this.fill,
+        upTo: null,
+        fillPrio: 2,
         fillBlocked: false,
         at: 0,
         stats: { bytes: 0, badBlocks: 0, refetches: 0, runs: 0, cancels: 0, resumes: 0, salvagedBlocks: 0, firstByteAt: null, startedAt: performance.now() },
@@ -177,6 +182,51 @@ export class ByteFetcher {
     this.askMeta(d);
     this.startWatchdog();
     return p;
+  }
+
+  /**
+   * The one song to fetch before its turn (null: none), next to `now`, the playing one. Every other song stops, unless
+   * somebody reads it: it must not take the link from these two.
+   */
+  ahead(now: string | null, item: { sid: string; source: string; bytes: number | null; prio: number } | null) {
+    if (!this.fill) return;
+    for (const dl of this.downloads.values()) {
+      if (dl.sid === item?.sid) continue;
+      if (dl.sid === now) {
+        this.wholeNow(dl);
+        continue;
+      }
+      if (!dl.fillOn) continue;
+      dl.fillOn = false;
+      if (dl.run && !dl.waiters.size) this.cancelRun(dl, 'yield');
+    }
+    if (!item) return;
+    const had = this.downloads.get(item.sid);
+    if (!had || had.failed) void this.open(item.sid, item.source).catch(() => {}); // (it is asked again when it plays)
+    const dl = this.downloads.get(item.sid);
+    if (!dl || dl.sid === this.playing) return;
+    const same = dl.fillOn && dl.upTo === item.bytes && dl.fillPrio === item.prio;
+    dl.fillOn = true;
+    dl.upTo = item.bytes;
+    dl.fillPrio = item.prio;
+    if (same) return;
+    if (dl.run && !dl.waiters.size && dl.run.prio !== item.prio) this.cancelRun(dl, 'yield');
+    this.continueRun(dl);
+  }
+  /** Its turn has come: all of it, ahead of anything fetched for later. */
+  private wholeNow(dl: Download) {
+    if (dl.fillOn && dl.upTo === null && dl.fillPrio === 2) return;
+    dl.fillOn = this.fill;
+    dl.upTo = null;
+    dl.fillPrio = 2;
+    this.continueRun(dl);
+  }
+  /** Bytes here from the start on, without a gap. */
+  headHere(sid: string): number {
+    const m = this.downloads.get(sid)?.manifest;
+    if (!m) return 0;
+    const i = this.cache.nextMissing(sid, 0);
+    return i < 0 ? m.size : i * m.block;
   }
 
   /** M13 WP-G: from now on fetch `sid` from `source` (which calls it `wire`); every verified block stays. */
@@ -265,6 +315,7 @@ export class ByteFetcher {
     this.cache.setPlayhead(sid, offset);
     const [a] = blockSpan(i, m.size, m.block);
     this.yieldOthers(dl);
+    this.wholeNow(dl);
     if (i !== dl.at) {
       dl.at = i;
       // The play position moved to another block: a fill the cache refused may fit now.
@@ -285,6 +336,7 @@ export class ByteFetcher {
     this.playing = dl.sid;
     for (const other of this.downloads.values()) {
       if (other === dl || !other.run || other.run.prio >= 2 || other.waiters.size) continue;
+      other.fillPrio = 3;
       this.cancelRun(other, 'yield');
       setTimeout(() => this.continueRun(other), 0);
     }
@@ -333,7 +385,7 @@ export class ByteFetcher {
     if (r) {
       const at = blockOf(r.next, dl.manifest!.block);
       // The running fetch reaches it within a block: let it come.
-      if (i >= at && i < r.endBlock && i - at <= 1) {
+      if (i >= at && i < r.endBlock && i - at <= 1 && !(r.prio > 2 && prio === 0)) {
         if (prio < r.prio) r.prio = prio; // (the owner keeps the old prio for this run; the next run gets the new one)
         return;
       }
@@ -342,14 +394,15 @@ export class ByteFetcher {
     this.startRun(dl, i, prio);
   }
 
-  private startRun(dl: Download, from: number, prio: number) {
+  private startRun(dl: Download, from: number, prio: number, limit = Infinity) {
     if (dl.local) return void this.pumpLocal(dl);
     if (dl.lostAt !== null) return; // the watchdog asks again
     const m = dl.manifest!;
     const first = this.cache.nextMissing(dl.sid, from);
     if (first < 0 || first >= blockCount(m.size, m.block)) return;
     if (!this.link.isOpen(dl.source)) return; // resumes on onLinkUp
-    const endBlock = this.cache.nextPresent(dl.sid, first + 1);
+    const endBlock = Math.min(limit, this.cache.nextPresent(dl.sid, first + 1));
+    if (first >= endBlock) return;
     const req = this.reqSeq++;
     const start = first * m.block;
     const end = Math.min(m.size, endBlock * m.block);
@@ -385,10 +438,12 @@ export class ByteFetcher {
     if (!dl.fillOn || !this.fill || dl.fillBlocked) return;
     // Fill: from the play position onwards first, then from the start.
     const m = dl.manifest;
+    const limit = dl.upTo === null ? Infinity : Math.ceil(dl.upTo / m.block);
     let next = this.cache.nextMissing(dl.sid, dl.at);
-    if (next < 0) next = this.cache.nextMissing(dl.sid, 0);
+    if (next < 0 || next >= limit) next = this.cache.nextMissing(dl.sid, 0);
+    if (next >= limit) return;
     if (next < 0) return this.log('bytes: complete', { sid: dl.sid.slice(0, 6), ms: Math.round(performance.now() - dl.stats.startedAt), bytes: m.size });
-    this.startRun(dl, next, 2);
+    this.startRun(dl, next, dl.fillPrio, limit);
   }
   /** A text message from `member` (already schema-checked). */
   onMessage(member: string, m: ByteMessage, key?: string) {
@@ -662,6 +717,8 @@ export class ByteFetcher {
       complete: this.cache.complete(sid),
       failed: dl.failed,
       lost: dl.lostAt !== null,
+      /** The cache takes no more of it. */
+      full: dl.fillBlocked,
       source: dl.source,
       local: dl.local !== null,
       running: dl.run ? { prio: dl.run.prio, next: dl.run.next, endBlock: dl.run.endBlock } : null,

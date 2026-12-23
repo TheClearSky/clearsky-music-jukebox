@@ -15,7 +15,7 @@ import { sessionTrackOf } from '../../library/remotePlay';
 import { arrivedWords, matchRows, PLAY_MAX, playWindow, viewOf, type RowView } from '../../library/sessionRows';
 import type { SessionLibrary } from '../../library/attach';
 import { sessionLib, useSessionLib, useSessionQuery } from '../../sessionLib';
-import { addToRemote, enqueueSession, openShare, playSessionNow } from './menu';
+import { addToRemote, enqueueSession, openShare, playSessionNow, soonProps } from './menu';
 import { mb, useMixSeed, useOwnPlaylist } from './seed';
 import { askToAdd, wholeTrack } from './whole';
 import './session.css';
@@ -171,7 +171,11 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
           rowHeight={56}
           className="min-h-0 flex-1"
           itemKey={(v) => v.row.key}
-          render={(v, i) => <SongRow t={trackOf(v)} index={i} onPlay={() => play(v)} onArtist={go(v.row.artist)} extra={keys(v)} current={isOn(v)} lead={<ByTag parts={v.parts} />} tail={words(v)} />}
+          render={(v, i) => (
+            <div className="contents" {...soonProps(v.src.sid)}>
+              <SongRow t={trackOf(v)} index={i} onPlay={() => play(v)} onArtist={go(v.row.artist)} extra={keys(v)} current={isOn(v)} lead={<ByTag parts={v.parts} />} tail={words(v)} />
+            </div>
+          )}
         />
       )}
     </>

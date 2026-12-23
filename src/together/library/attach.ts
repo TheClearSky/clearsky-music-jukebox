@@ -25,6 +25,7 @@ import { allows, canSearch, DEFAULT_SHARE_RULE, effectivePowers, hasP10, hasP11,
 import { coverThumb } from '../coverThumb';
 import { COVER_MAX, COVER_PX, createCovers } from './covers';
 import { createSongInfo } from './songInfo';
+import { planAhead, type AheadHave } from './ahead';
 import { attachRemotePlay, type RemotePlay } from './remotePlay';
 import { attachSessionSync, rowWithSource, type SessionSync, type SourceState, type SyncLife } from './sync';
 import type { QueueMsg } from './timeline';
@@ -91,6 +92,8 @@ export type SessionLibrary = {
   editQueue(op: 'now' | 'next' | 'out' | 'clear', sid?: string): boolean;
   /** The session song playing (or loading) now, and the next one where it is known (the host). */
   nowNext(): { now: string | null; next: string | null };
+  /** The user is about to play these (a pointer rests on one, a question is open): every device fetches their start. */
+  soon(sids: readonly string[]): void;
   /** Shuffle and repeat of what everyone hears; null: not known (an older host). Changing them needs P2. */
   modes(): Modes | null;
   setModes(m: Partial<Modes>): void;
@@ -1321,6 +1324,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     queue: () => sync?.queue() ?? null,
     editQueue: (op, sid) => sync?.editQueue(op, sid) ?? false,
     nowNext: () => sync?.nowNext() ?? { now: play.current(), next: null },
+    soon: (sids) => sync?.soon(sids),
     replaces: (sids) => sync?.replaces(sids) ?? false,
     mode: () => sync?.mode() ?? 'remote',
     setMode: async (m, resume) => sync?.setMode(m, resume),
@@ -1540,6 +1544,47 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     offs.push(sync.onQueue(() => (look(), notify())), () => info.end());
   }
   const play: RemotePlay = attachRemotePlay({ lib: api, bytes, me, nameOf, log, sync });
+  // ── fetching ahead (ahead.ts) ──
+  if (sync && bytes) {
+    let nowSid: string | null = null;
+    let last: string | null = null;
+    const tried = new Map<string, number>();
+    const have = (sid: string): AheadHave => {
+      const src = rowWithSource(api.list().rows, sid)?.src[0];
+      const none = { size: 0, here: 0, over: true };
+      if (!src || src.away || src.owner === me() || api.ownBlob(sid, src.hash) || play.blocked(src)) return none;
+      const st = bytes.hub.fetcher.stats(sid);
+      if (st?.failed && Date.now() - (tried.get(sid) ?? 0) < 15_000) return none;
+      return { size: src.size, here: bytes.hub.fetcher.headHere(sid), over: !!st && (st.complete || st.lost || st.full) };
+    };
+    const look = () => {
+      if (ended) return;
+      const line = sync.mode() === 'remote' ? sync.line() : null;
+      const src = line?.row.src[0];
+      if (src && src.sid !== nowSid) ((last = nowSid), (nowSid = src.sid));
+      if (sync.mode() !== 'remote') return bytes.hub.fetcher.ahead(null, null);
+      const { next, soon } = sync.coming();
+      const mine = !!src && have(src.sid).over && !bytes.hub.fetcher.stats(src.sid);
+      const now = src ? { sid: src.sid, ...(mine ? { ahead: 0, toEnd: true } : bytes.held(src.sid, line.position, line.row.ms / 1000)) } : null;
+      const item = planAhead({ now, next: line ? next : [], soon, last, have, save: (navigator as { connection?: { saveData?: boolean } }).connection?.saveData === true });
+      const from = item && rowWithSource(api.list().rows, item.sid)?.src[0];
+      if (from && !tried.has(from.sid)) void api.soundOf(from.by ?? from.owner, SND_NOW); // (the adder's effects are asked for too)
+      if (from) tried.set(from.sid, bytes.hub.fetcher.stats(from.sid)?.failed ? Date.now() : (tried.get(from.sid) ?? Date.now()));
+      bytes.hub.fetcher.ahead(src?.sid ?? null, item && from ? { ...item, source: from.owner } : null);
+    };
+    // (help only: whatever goes wrong in it never reaches the queue or the player)
+    let failed = false;
+    const safely = () => {
+      try {
+        look();
+      } catch (e) {
+        if (!failed) log('ahead: failed', { error: e instanceof Error ? e.message.slice(0, 120) : String(e) });
+        failed = true;
+      }
+    };
+    timers.push(setInterval(safely, 500));
+    offs.push(sync.onQueue(safely));
+  }
   const w = window as unknown as Record<string, unknown>;
   w.__jukeboxLibrary = api;
   log('library: attached', { role });

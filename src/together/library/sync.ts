@@ -10,6 +10,7 @@ import { answerKey, createAnswers, createResend } from '../resend';
 import { guestNotices } from '../remote';
 import { LOST_SETTLE_MS, runOutAt, SKIP_LEAD_MS, type Held } from './lifecycle';
 import type { LibRow, LibSource } from './protocol';
+import { createSoon } from './ahead';
 import { sessionTrackOf } from './remotePlay';
 import {
   TimelineSchema, type GovernorDump, QROW_CHARS, QUEUE_OPS, queueMsg, type QRow, type QueueMsg, decide, END_MARGIN_S, expectedPos, GATE_MS, latencySec, LEAD_MIN_MS, leadMs, LIST_OPS, ReadyGate, SeekLead, SYNC_CHANNEL, SyncMsgSchema, tuningFor,
@@ -39,6 +40,8 @@ type Knobs = Record<string, unknown>;
 const num = (x: unknown, lo: number, hi: number, d: number) => (typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi ? x : d);
 
 export const TICK_MS = 250;
+/** ... and while a song is loading for everyone. */
+export const GATE_TICK_MS = 50;
 export const HEARTBEAT_MS = 1000;
 export const REPORT_MS = 2000;
 /** A member's report older than this: it is not waited for at the gate. */
@@ -480,7 +483,21 @@ export function createGovernor(d: GovernorDeps) {
     d.life?.changed();
     d.queued?.();
   }
-  const nextSid = (): string | undefined => (tl.phase === 'idle' ? undefined : queue[index + 1]?.row.src[0].sid);
+  const nextSid = (): string | undefined => (tl.phase === 'idle' ? undefined : (queue[index + 1] ?? (modes.repeat === 'all' ? wrapped()[0] : undefined))?.row.src[0].sid);
+  /** Repeat all: the list for the next round, decided before its first song is needed (every device fetches it ahead). A
+   *  new order when shuffled, not with the song that just ended first. */
+  let wrap: { of: QItem[]; index: number; shuffle: boolean; list: QItem[] } | null = null;
+  function wrapped(): QItem[] {
+    if (wrap?.of === queue && wrap.index === index && wrap.shuffle === modes.shuffle) return wrap.list;
+    let list = queue;
+    if (modes.shuffle && queue.length > 2) {
+      const last = queue[index];
+      list = reorder(queue, true);
+      if (list[0] === last) list = [...list.slice(1), last];
+    }
+    wrap = { of: queue, index, shuffle: modes.shuffle, list };
+    return list;
+  }
   const sts = new Map<string, { st: Omit<StMsg, 't' | 'v'>; at: number }>();
   const gates: GateRecord[] = [];
 
@@ -739,12 +756,7 @@ export function createGovernor(d: GovernorDeps) {
         case 'next': {
           if (index + 1 < queue.length) return startSong(index + 1, 0, 'play');
           if (modes.repeat !== 'all' || !queue.length) return toIdle();
-          // Repeat all: the whole list again, in a new order when shuffled (not with the song that just ended).
-          if (modes.shuffle && queue.length > 2) {
-            const last = queue[index];
-            queue = reorder(queue, true);
-            if (queue[0] === last) queue = [...queue.slice(1), last];
-          }
+          queue = wrapped(); // (Repeat all: the whole list again)
           return startSong(0, 0, 'play');
         }
         case 'prev':
@@ -856,6 +868,10 @@ export type SessionSync = {
   setLatencyMs(ms: number): void;
   /** WP-H: the session song on the timeline now; the next one (the host knows its queue, a guest does not). */
   nowNext(): { now: string | null; next: string | null };
+  /** The user is about to play these: every device fetches their start (ahead.ts). */
+  soon(sids: readonly string[]): void;
+  /** What to fetch ahead: the songs that wait, and what anybody is about to play. */
+  coming(): { next: string[]; soon: string[] };
   /** Would playing `sids` now take the rest of the remote queue away? */
   replaces(sids: readonly string[]): boolean;
   /** Local (this device's own queue) or Remote (the mix), for this device only; the mix goes on either way. */
@@ -972,6 +988,19 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     });
   };
   let askedQueue = 0;
+  /** Songs somebody is about to play: the host collects them and says them to all; a member keeps its own too. */
+  const soon = createSoon();
+  let hostSoon: readonly string[] = [];
+  let lastSt: Omit<StMsg, 't' | 'v'> | null = null;
+  const sendSt = () => {
+    const h = hostId();
+    const mine = soon.list();
+    if (h && lastSt) send({ t: 'st', v: 1, ...lastSt, ...(mine.length ? { soon: mine } : {}) }, h);
+  };
+  const sayTl = (tl: Timeline) => {
+    const all = soon.list();
+    return send({ ...tl, qr: waiting.rev, ...(all.length ? { soon: all } : {}) });
+  };
   /** Member: when the last timeline arrived. */
   let tlAt = 0;
   const follower = createFollower({
@@ -991,8 +1020,8 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     trackOf: (row) => sessionTrackOf(row, row.src[0], o.nameOf(row.src[0].owner) || 'Someone'),
     report(st) {
       if (isHost) return governor?.onSt(o.me(), st);
-      const h = hostId();
-      if (h) send({ t: 'st', v: 1, ...st }, h);
+      lastSt = st;
+      sendSt();
     },
     rtt: () => (isHost ? 0 : (clock()?.rtt ?? null)),
     latencyMs: readLatencyMs,
@@ -1014,11 +1043,11 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
       },
       rowOf: (sid) => rowWithSource(o.rows(), sid),
       publish(tl) {
-        send({ ...tl, qr: waiting.rev });
+        sayTl(tl);
         follower.apply(tl);
         told();
       },
-      beat: (tl) => void send({ ...tl, qr: waiting.rev }),
+      beat: (tl) => void sayTl(tl),
       queued() {
         if (!governor) return;
         const m = queueMsg(epoch, waiting.rev + 1, governor.queueView());
@@ -1051,7 +1080,10 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     offs.push(
       ch.on((m, from) => {
         if (ended || from.memberId === o.me() || !room.getSnapshot().room?.members[from.memberId]) return;
-        if (m.t === 'st') return g.onSt(from.memberId, m);
+        if (m.t === 'st') {
+          if (m.soon?.length && allows(effectivePowers(hostRules.get().rule, hostRules.get().exceptions[from.memberId]), 'now') && soon.add(m.soon.filter((sid) => rowWithSource(o.rows(), sid)))) g.heartbeat();
+          return g.onSt(from.memberId, m);
+        }
         if (m.t === 'qg') return void send({ ...waiting, epoch }, from.memberId);
         if (m.t !== 'ctl') return;
         // (a copy the relay handed over again, also into this page after a reload, or a press a newer one already beat)
@@ -1109,6 +1141,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
             send({ t: 'qg', v: 1 }, from.memberId);
           }
           tlAt = Date.now();
+          hostSoon = m.soon ?? [];
           follower.apply(m);
           if (was?.sh !== m.sh || was?.rp !== m.rp) setWaiting({ ...waiting }); // (the screens draw shuffle and repeat)
           else if (was?.seq !== m.seq || was?.epoch !== m.epoch) told();
@@ -1130,7 +1163,9 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
       }),
     );
   }
-  timers.push(setInterval(() => !ended && follower.tick(), TICK_MS));
+  // (while everybody waits for a song to be ready, often: each look late is silence)
+  let looks = 0;
+  timers.push(setInterval(() => !ended && (++looks % (TICK_MS / GATE_TICK_MS) === 0 || follower.current()?.phase === 'gate') && follower.tick(), GATE_TICK_MS));
 
   const sendCtl = (op: CtlOp, extra: Partial<CtlMsg> = {}): boolean => {
     const h = hostId();
@@ -1234,6 +1269,16 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
       const tl = governor?.timeline() ?? follower.current();
       const now = tl && tl.phase !== 'idle' ? (tl.row?.src[0]?.sid ?? null) : null;
       return { now, next: tl?.nx ?? null };
+    },
+    soon(sids) {
+      if (ended || !soon.add(sids)) return;
+      if (governor) governor.heartbeat();
+      else sendSt();
+    },
+    coming() {
+      const next = [...waiting.next, ...waiting.song, ...waiting.end].slice(0, 5).map((r) => r.sid);
+      const nx = api.nowNext().next;
+      return { next: nx ? [nx, ...next] : next, soon: [...new Set([...soon.list(), ...hostSoon])] };
     },
     replaces(sids) {
       const tl = governor?.timeline() ?? follower.current();
