@@ -1,3 +1,4 @@
+import { PAGE, useBack } from '@/lib/back';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { formatLibraryLength } from '@/lib/format';
 import { FACET_LABEL, NO_FILTERS, activeCount, filtersLabel, filtersOrigin, toggle, type FacetKind, type Filters, type Suggestion } from '@/library/filters';
@@ -274,6 +275,13 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
       setNp(false), setQueueRaw(false), setSndRaw(false), setSheet(false), setMenu(null), setTab('playlists'), setArtistKey(null);
     });
   }, [playlists]);
+  // Back (a phone's key or swipe): the open card, then the search words, the artist or list, the tab, back to Songs.
+  useBack(queue, () => setQueue(false));
+  useBack(snd, () => setSnd(false));
+  useBack(tab !== 'songs', () => pick('songs'), PAGE);
+  useBack(tab === 'artists' && artist !== null, () => go(() => setArtistKey(null)), PAGE);
+  useBack(tab === 'playlists' && plOpen !== null && (LISTS_IN_SHELL || plOpen.kind === 'session'), () => go(() => playlistsView.close()), PAGE);
+  useBack(query !== '' && (tab === 'songs' || !!list), () => setQuery(''), PAGE);
   useEscape(queue && !np, () => setQueue(false));
   useEscape(snd && !np, () => setSnd(false));
   useEscape(!queue && !snd && !np && !menu && !sheet && !palette && (artist !== null || query !== ''), () => (query ? setQuery('') : go(() => setArtistKey(null))));
@@ -292,6 +300,7 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
   const ses = tab === 'playlists' && plOpen?.kind === 'session';
   const sesHead = useSessionTitle();
   const mixOn = useMixSwitch();
+  useBack(ses && sesHead.query !== '', sesHead.clear, PAGE);
   // "Local" goes back to the tab that was open before.
   const localTab = useRef<AnyTab>('songs');
   // (2026-12-21: not while the mix page opens: the tab turns to Playlists a moment before it, and Local went to the
@@ -775,6 +784,7 @@ function StillPlaying({ shown, label, origin }: { shown: readonly Track[]; label
   const q = useQueue();
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
+  useBack(open, () => setOpen(false));
   useEffect(() => {
     if (!open) return;
     const close = (e: Event) => !wrap.current?.contains(e.target as Node) && setOpen(false);

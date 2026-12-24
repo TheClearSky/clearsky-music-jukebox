@@ -1,3 +1,4 @@
+import { PAGE, useBack } from '@/lib/back';
 import { place } from '@/lib/place';
 import { whereNow } from './shell';
 import { ByTag } from '../GuestTag';
@@ -14,6 +15,7 @@ import type { FoundMsg, WholeRow, WholeState } from '../../library/protocol';
 import { sessionTrackOf } from '../../library/remotePlay';
 import { arrivedWords, matchRows, PLAY_MAX, playWindow, viewOf, type RowView } from '../../library/sessionRows';
 import type { SessionLibrary } from '../../library/attach';
+import { SEE_MAX } from '../../library/timeline';
 import { sessionLib, useSessionLib, useSessionQuery } from '../../sessionLib';
 import { addToRemote, enqueueSession, openShare, playSessionNow, soonProps } from './menu';
 import { mb, useMixSeed, useOwnPlaylist } from './seed';
@@ -34,6 +36,7 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
   // null = the mix, else a member id (in sessionLib, so the title card's title and search say whose library it is)
   const where = useSyncExternalStore(sessionLib.subscribe, whereNow);
   const setWhere = sessionLib.setWhere;
+  useBack(!!where, () => setWhere(null), PAGE); // (a member's library: back to the mix)
   useEffect(() => void (sessionLib.where() === undefined && sessionLib.setWhere(whereNow())), []); // (a reload: the same library)
   // (a reload comes back to the same library and search words)
   const typed = useRef(place.get().mixQ ?? '');
@@ -56,7 +59,7 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
       const n = lib.nowNext();
       const l = lib.list();
       const d = lib.traffic();
-      beat(`${n.now}|${n.next}|${mb(d.in)}|${mb(d.out)}|${l.rows.map((r) => Math.floor(100 * (hereOf(lib, r) ?? -0.01))).join()}`);
+      beat(`${n.now}|${n.next}|${mb(d.in)}|${mb(d.out)}|${lib.loading()}|${l.rows.map((r) => Math.floor(100 * (hereOf(lib, r) ?? -0.01))).join()}`);
       if (l.rows.length < l.total) void lib.loadAll();
     };
     const t = setInterval(look, 1000);
@@ -101,13 +104,13 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
   const isOn = (v: RowView) => (!now && lib.isHost && playing?.trackKey === v.row.key) || undefined;
   const part = (v: RowView) => hereOf(lib, v.row);
   const words = (v: RowView) =>
-    (v.state === 'away' ? ' · away' : v.state === 'cant' ? ' · can’t play here' : v.src.sid === next && next !== now ? ' · plays next' : '') + (v.state === 'away' ? '' : part(v) === 1 ? ' · on this device' : v.src.sid === now || v.src.sid === next || (part(v) ?? 0) > 0 ? arrivedWords(part(v)) : '');
+    (v.state === 'away' ? ' · away' : v.state === 'cant' ? ' · can’t play here' : v.src.sid === next && next !== now ? ' · plays next' : '') + (v.state === 'away' ? '' : part(v) === 1 ? ' · on this device' : v.src.sid === now || v.src.sid === next ? arrivedWords(part(v)) : '') + (v.state !== 'away' && v.src.away && v.src.held && v.src.held.share < 1 ? ` · only the first ${Math.floor(v.src.held.share * 100)} %` : '');
   // The two ways to add without stopping anything, always in sight (a narrow row asks them when it is tapped; "..." has them).
   const keys = (v: RowView) => {
     const p = part(v);
     return (
       <>
-        {p !== null && p < 1 && (
+        {p !== null && p < 1 && (v.src.sid === now || v.src.sid === next) && (
           <span className="ss-data" role="progressbar" aria-label={`${v.row.title}: here on this device`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.floor(p * 100)}>
             <i style={{ transform: `scaleX(${p})` }} />
           </span>
@@ -127,6 +130,8 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
   };
   const d = lib.traffic();
   const others = people.filter((p) => !p.me);
+  const waits = lib.loading().map((id) => (id === lib.me() ? 'you' : lib.nameOf(id) || 'someone'));
+  const dead = all.filter((v) => v.state === 'away').length;
 
   return (
     <>
@@ -141,6 +146,11 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
             <button type="button" className="px-pill shrink-0" onClick={(e) => openShare(null, e.currentTarget)}>
               Add songs…
             </button>
+            {dead > 0 && (
+              <button type="button" className="px-pill shrink-0" onClick={() => void removeUnavailable()} title="Songs whose device is gone and that nobody here can play">
+                Remove {dead} unavailable
+              </button>
+            )}
             {others.map((p) => (
               <button key={p.id} type="button" className={`px-pill shrink-0${where === p.id ? ' is-in' : ''}`} aria-pressed={where === p.id} onClick={() => setWhere(where === p.id ? null : p.id)}>
                 {p.name}’s library
@@ -150,9 +160,18 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
           </>
         }
       />
-      {(seed || d.in > 1e5 || d.out > 1e5) && (
-        <p className="pl-basis" role={seed ? 'status' : undefined}>
+      {(seed || d.in > 1e5 || d.out > 1e5 || waits.length > 0) && (
+        <p className={`pl-basis${waits.length ? ' ss-wait' : ''}`} role={seed ? 'status' : undefined}>
           {seed ? `Adding your playlist · ${seed.done} of ${seed.total}` : `Song data this session: ${mb(d.in)} received · ${mb(d.out)} sent`}
+          {waits.length > 0 && (
+            <>
+              {' · '}
+              <span className="ss-wait-w">
+                being downloaded by <b>{waits.length > 2 ? `${waits.slice(0, 2).join(', ')} and ${waits.length - 2} more` : waits.join(' and ')}</b>
+              </span>
+              <i className="ss-wait-b" aria-hidden />
+            </>
+          )}
         </p>
       )}
       {target ? (
@@ -171,6 +190,12 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
           rowHeight={56}
           className="min-h-0 flex-1"
           itemKey={(v) => v.row.key}
+          onRest={(first, last) => {
+            // The top of the list (or of what a search found), else the middle of the screen: the likeliest songs first.
+            const rows = shown.slice(first, last).filter((v) => v.state === 'ok').map((v) => v.src.sid);
+            const mid = first === 0 ? 0 : Math.max(0, (rows.length - SEE_MAX) >> 1);
+            if (rows.length) lib.see(rows.slice(mid, mid + SEE_MAX));
+          }}
           render={(v, i) => (
             <div className="contents" {...soonProps(v.src.sid)}>
               <SongRow t={trackOf(v)} index={i} onPlay={() => play(v)} onArtist={go(v.row.artist)} extra={keys(v)} current={isOn(v)} lead={<ByTag parts={v.parts} />} tail={words(v)} />
@@ -183,6 +208,12 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
 }
 /** How much of a song is on this device (0..1): the best of its sources; null = nothing yet, or this device's own. */
 const hereOf = (lib: SessionLibrary, row: { src: readonly { sid: string }[] }) => row.src.reduce<number | null>((m, s) => { const a = lib.arrived(s.sid); return a === null ? m : Math.max(m ?? 0, a); }, null);
+
+async function removeUnavailable() {
+  const n = await sessionLib.get()?.tidy();
+  if (n) toast(n === 1 ? '1 unavailable song is out of the remote mix' : `${n} unavailable songs are out of the remote mix`);
+  else if (n === null) toast('Only the host, or somebody the host allows to clear, can remove songs of others');
+}
 
 /** Nothing in the mix yet: the playlist this device is playing is one tap away (the host's usual start). */
 function EmptyMix() {

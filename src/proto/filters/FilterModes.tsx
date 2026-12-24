@@ -1,3 +1,4 @@
+import { useBack } from '@/lib/back';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { FACET_LABEL, activeCount, suggestFilters, type FacetKind, type Filters, type Suggestion } from '@/library/filters';
 import { SMART_KINDS, type SmartKind } from '@/understand/smart';
@@ -242,6 +243,7 @@ export function FilterSheet({ m, filters, onToggle, onClear, onClose, count, top
     leaving.current = window.setTimeout(onClose, SHEET_OUT_MS);
   };
   const doClose = () => close.current();
+  useBack(!out, doClose);
   useEffect(() => () => void (leaving.current !== null && clearTimeout(leaving.current)), []);
   useEffect(() => {
     // preventScroll (m3r5 frames): the sheet mounts while its slide-in still holds it off-screen; a plain focus() scrolled
@@ -457,6 +459,7 @@ export function FilterPalette({ m, filters, onToggle, onClear, onClose, onSearch
   );
   if (q.trim()) rows.push({ id: 'all', run: () => onSearchAll(q.trim()), el: <span className="fx-prow"><span className="fx-prow-kind"><I.search size={12} /> Search</span><span className="fx-prow-l">Show all {res.songs.length} songs for “{q.trim()}”</span></span> });
   const [active, setActive] = useState(0);
+  useBack(true, onClose);
   useEffect(() => setActive(0), [q]);
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') return (e.preventDefault(), e.stopPropagation(), onClose());

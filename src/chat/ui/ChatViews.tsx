@@ -1,3 +1,4 @@
+import { useBack } from '@/lib/back';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { usePrefs } from '@/prefs/prefs';
 import { useModelStatus } from '@/models/manager';
@@ -299,6 +300,7 @@ export function Composer({ onEscape, autoFocus = false, placeholder = 'Ask the j
 }
 
 function useEsc(active: boolean, fn: () => void) {
+  useBack(active, fn);
   useEffect(() => {
     if (!active) return;
     const k = (e: KeyboardEvent) => e.key === 'Escape' && !e.defaultPrevented && (e.preventDefault(), fn());

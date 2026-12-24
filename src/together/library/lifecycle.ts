@@ -4,9 +4,10 @@ import { blockOf, blockSpan } from '../bytes/blocks';
  * M13 WP-G, the lifecycle rules of the session library (pure: no DOM, no network; the clock is handed in, so the tests
  * drive everything with made-up times). Who decides: the HOST, always.
  *
- *   left     the member is no longer in the room (it pressed Leave, or the host removed it) -> its songs go at once
+ *   left     the member is no longer in the room (it pressed Leave) -> its songs stay listed as `left`; what the host holds
+ *            of them still plays (attach.ts). Removed by the host -> its songs go at once
  *   dropped  the member is still in the room but nothing reaches it (a reload, a Wi-Fi blip, a frozen phone)
- *            -> its songs stay listed as `away` for DROP_GRACE_MS, then they go
+ *            -> its songs stay listed as `away` for DROP_GRACE_MS, then they count as `left`
  *   back     it is reachable again inside the grace period -> its songs are available again, the same sids
  *
  * A song whose owner is gone while it plays: another owner with the same bytes takes over, else every device plays what
@@ -14,7 +15,7 @@ import { blockOf, blockSpan } from '../bytes/blocks';
  */
 
 /**
- * How long a dropped member's songs stay listed. 30 s: longer than what a normal return takes (a reload comes back in
+ * How long a dropped member's songs count as `away`, not `left`. 30 s: longer than what a normal return takes (a reload comes back in
  * 1-5 s, a Wi-Fi blip of 5-10 s plus a new connection in 10-20 s), and equal to the time easy-peer-room itself needs to give up
  * on a silent member, so "away" never outlives the library's own doubt by much. It costs no silence: playback decides
  * on the bytes held, not on this clock. A member that returns later re-announces its songs by itself. Knob `dropGraceMs`.

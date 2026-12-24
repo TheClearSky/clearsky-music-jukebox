@@ -30,7 +30,8 @@ export type ServerOptions = {
   log?: (event: string, data?: Record<string, unknown>) => void;
 };
 
-type Offer = { blob: Blob; manifest: Manifest };
+/** `part`: only some of its blocks are here (a song its owner left behind): the others are "not here", not a read error. */
+type Offer = { blob: Blob; manifest: Manifest; part?: boolean };
 type Job = { req: number; sid: string; next: number; end: number; prio: number; seq: number; buf: { start: number; bytes: Uint8Array } | null; at: number; sentFirst: boolean };
 type Bucket = { rate: number; tokens: number; last: number; cap: number };
 type PeerOut = {
@@ -98,11 +99,14 @@ export class ByteServer {
     return manifest;
   }
   /** Offer with a manifest made elsewhere (tests: a lying manifest; later WP-C may hash once at share time). */
-  offerWith(blob: Blob, manifest: Manifest) {
-    this.offers.set(manifest.sid, { blob, manifest });
+  offerWith(blob: Blob, manifest: Manifest, part = false) {
+    this.offers.set(manifest.sid, { blob, manifest, part });
   }
   manifest(sid: string): Manifest | null {
     return this.offers.get(sid)?.manifest ?? null;
+  }
+  isPart(sid: string): boolean {
+    return !!this.offers.get(sid)?.part;
   }
   withdraw(sid: string) {
     this.offers.delete(sid);
@@ -263,7 +267,7 @@ export class ByteServer {
       }
       return true;
     } catch {
-      this.opts.onBad?.(job.sid, 'read');
+      if (!o.part) this.opts.onBad?.(job.sid, 'read');
       return false;
     }
   }
@@ -277,6 +281,8 @@ export class ByteServer {
         if (!active.length) return;
         let sent = false;
         let minWait = Infinity;
+        // Songs for later (prio 3) wait while anybody still needs one that plays or comes next: the uplink is one.
+        const urgent = active.some((p) => p.chan.readyState === 'open' && p.jobs.some((j) => j.prio < 3));
         for (let k = 0; k < active.length; k++) {
           const p = active[(this.rr + k) % active.length];
           if (!this.peers.has(p.key) || !p.jobs.length) continue;
@@ -287,10 +293,11 @@ export class ByteServer {
           this.adapt(p);
           if (p.chan.bufferedAmount > p.high) continue; // bufferedamountlow wakes us
           const job = this.pick(p);
+          if (urgent && job.prio >= 3) continue;
           if (!job.buf || job.next >= job.buf.start + job.buf.bytes.byteLength || job.next < job.buf.start) {
             if (!(await this.loadBlock(job))) {
               p.jobs = p.jobs.filter((j) => j !== job);
-              this.send(p, { t: 'err', v: 1, req: job.req, sid: job.sid, why: this.offers.has(job.sid) ? 'read-failed' : 'withdrawn' });
+              this.send(p, { t: 'err', v: 1, req: job.req, sid: job.sid, why: this.offers.has(job.sid) && !this.offers.get(job.sid)!.part ? 'read-failed' : 'withdrawn' });
               continue;
             }
             if (!p.jobs.includes(job)) continue; // cancelled while reading

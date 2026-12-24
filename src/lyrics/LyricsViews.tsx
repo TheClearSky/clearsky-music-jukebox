@@ -1,3 +1,4 @@
+import { useBack } from '@/lib/back';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { formatDuration } from '@/lib/format';
 import { player, useTrack } from '@/player/player';
@@ -496,6 +497,7 @@ function SheetInner({ skin, pop = false, leaving = false }: { skin: SheetSkin; p
   const sheet = useRef<HTMLElement>(null);
   const barH = useBarHeight(sheet);
   const pal = useNowPalette();
+  useBack(!leaving, () => lyricsUi.set(false));
   useEffect(() => {
     sheet.current?.focus({ preventScroll: true });
     const k = (e: KeyboardEvent) => e.key === 'Escape' && !document.documentElement.hasAttribute('data-np-open') && lyricsUi.set(false);

@@ -25,13 +25,13 @@ import { allows, canSearch, DEFAULT_SHARE_RULE, effectivePowers, hasP10, hasP11,
 import { coverThumb } from '../coverThumb';
 import { COVER_MAX, COVER_PX, createCovers } from './covers';
 import { createSongInfo } from './songInfo';
-import { planAhead, type AheadHave } from './ahead';
+import { headBytes, planAhead, SEEN_BUDGET, soundStart, type AheadHave } from './ahead';
 import { attachRemotePlay, type RemotePlay } from './remotePlay';
 import { attachSessionSync, rowWithSource, type SessionSync, type SourceState, type SyncLife } from './sync';
-import type { QueueMsg } from './timeline';
+import type { QueueEdit, QueueMsg, QueueSpot } from './timeline';
 import {
-  KEY_MAX, LIB_CHANNELS, LIB_FIND_MAX, LIB_MAX_CHARS, LIB_PAGE, LibDownSchema, LibSndSchema, LibUpSchema, SHARE_BATCH, SND_NOW, sizeOf, UNSHARE_MAX,
-  type AckMsg, type FindMode, type FoundMsg, type HeadMsg, type LibDown, type LibRow, type LibSnd, type LibUp, type Refusal, type ShareRow, type SndRef, type SrcState, type WholeRow, type WholeState,
+  heldPlays, KEY_MAX, LIB_CHANNELS, LIB_FIND_MAX, LIB_MAX_CHARS, LIB_PAGE, LibDownSchema, LibSndSchema, LibUpSchema, SHARE_BATCH, SND_NOW, sizeOf, UNSHARE_MAX,
+  type AckMsg, type FindMode, type FoundMsg, type HeadMsg, type LibDown, type LibRow, type LibSource, type LibSnd, type LibUp, type Refusal, type ShareRow, type SndRef, type SrcState, type WholeRow, type WholeState,
 } from './protocol';
 import { prepareShare, type ShareInput } from './share';
 import { applyDelta, applyRows, emptyLibCache, keyOfRow, SessionIndex, type LibCache, type Source } from './sessionIndex';
@@ -89,11 +89,17 @@ export type SessionLibrary = {
   enqueue(sids: readonly string[], where: 'next' | 'end'): boolean;
   /** The songs waiting in the remote queue, in three runs (see timeline.ts `Ql`); changes to it (a guest asks the host). */
   queue(): QueueMsg | null;
-  editQueue(op: 'now' | 'next' | 'out' | 'clear', sid?: string): boolean;
+  editQueue(op: QueueEdit, sid?: string, spot?: QueueSpot): boolean;
   /** The session song playing (or loading) now, and the next one where it is known (the host). */
   nowNext(): { now: string | null; next: string | null };
   /** The user is about to play these (a pointer rests on one, a question is open): every device fetches their start. */
   soon(sids: readonly string[]): void;
+  /** Songs at rest on this device's screen: every device fetches their start, when nothing surer needs the link. */
+  see(sids: readonly string[]): void;
+  /** Members whose device still waits for bytes of the playing song. */
+  loading(): readonly string[];
+  /** Take every song out of the mix that nobody can play now. How many went; null: not allowed, or no answer. */
+  tidy(): Promise<number | null>;
   /** Shuffle and repeat of what everyone hears; null: not known (an older host). Changing them needs P2. */
   modes(): Modes | null;
   setModes(m: Partial<Modes>): void;
@@ -109,6 +115,8 @@ export type SessionLibrary = {
   request(op: 'play' | 'pause' | 'toggle' | 'seek' | 'next' | 'prev', sec?: number): void;
   /** More songs of the list that plays. */
   append(sids: readonly string[]): void;
+  /** The host removed this member: its songs go with it (those of one that leaves stay). */
+  forget(member: string): void;
   /** The mix becomes these songs: the others go, whoever shared them. */
   only(keep: readonly string[]): void;
   /** Host: members whose device plays the mix itself (the others need the audio stream). */
@@ -286,7 +294,14 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
   const me = () => room.getSnapshot().me.memberId;
   const hostId = () => (isHost ? me() : (room.getSnapshot().room?.owner ?? null));
   const members = () => Object.keys(room.getSnapshot().room?.members ?? {});
-  const nameOf = (id: string) => room.getSnapshot().room?.members[id]?.name ?? '';
+  /** Names of members that went: their songs may still be in the list. */
+  const names = new Map<string, string>();
+  let listNow: () => readonly LibRow[] = () => [];
+  const nameOf = (id: string) => {
+    const n = room.getSnapshot().room?.members[id]?.name;
+    if (n) names.set(id, n);
+    return n || names.get(id) || listNow().flatMap((r) => r.src).find((s) => s.owner === id && s.was)?.was || '';
+  };
   const isMember = (id: string) => id !== me() && !!room.getSnapshot().room?.members[id];
 
   // ── message sizes (the e2e checks them against the relays' 64 KiB) ──
@@ -784,7 +799,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
   let strayAt = -1e9;
   function takeBackStrays() {
     if (isHost || restoring || announcing || !canTell() || !head || head.rev !== cache.rev || head.shared <= mine.size || now() - strayAt < 5000) return;
-    const sids = cache.rows.flatMap((r) => r.src).filter((s) => s.owner === me() && !mine.has(s.sid) && !farewell.some((f) => f.sid === s.sid)).map((s) => s.sid);
+    const sids = cache.rows.flatMap((r) => r.src).filter((s) => s.owner === me() && s.away !== 'left' && !mine.has(s.sid) && !farewell.some((f) => f.sid === s.sid)).map((s) => s.sid);
     if (!sids.length) return;
     strayAt = now();
     log('library: took back songs the list still had', { n: sids.length });
@@ -960,7 +975,10 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         return toMember({ t: 'ack', v: 1, id: m.id, ok: true, took: [], refused: [] }, who);
       }
       case 'unshare': {
-        const gone = index.unshare(who, m.all ? 'all' : m.sids);
+        // `all` with no names: a page that came back and knows nothing of them (a phone closed it). Nobody took them back:
+        // they stay in the list, and play as far as the host holds them.
+        const gone = m.all && !m.sids.length ? [] : index.unshare(who, m.all ? 'all' : m.sids);
+        if (m.all && !m.sids.length) log('library: its owner has them no more', { n: index.setLost(who, nameOf(who)) });
         log('library: unshared', { gone: gone.length, entries: index.total });
         flush();
         return toMember({ t: 'ack', v: 1, id: m.id, ok: true, took: [], refused: [], gone: gone.length }, who);
@@ -1074,21 +1092,33 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         const news = own.filter((sid) => m.n >= (srcN.get(sid) ?? 0));
         for (const sid of news) (srcN.delete(sid), srcN.set(sid, m.n));
         while (srcN.size > 5000) srcN.delete(srcN.keys().next().value!);
-        if (m.state === 'here') index.setAway(who, 'tap', false, news);
+        if (m.state === 'here') (index.setAway(who, 'tap', false, news), index.found(who, news));
         else if (m.state === 'tap') index.setAway(who, 'tap', true, news);
         else {
           const titles = own.map((sid) => index.source(sid)?.title ?? '');
-          index.unshare(who, own);
+          if (m.state === 'gone') index.setLost(who, nameOf(who), own); // (it stays listed, and plays as far as the host holds it)
+          else index.unshare(who, own);
           if (titles.length) {
             const what = titles.length === 1 ? `“${titles[0]}”` : `${titles.length} songs`;
             const whose = self ? 'on this device' : `on ${nameOf(who) || 'a guest'}’s device`;
-            hostEvents.push(m.state === 'changed' ? `${what} changed ${whose}: taken out of the session` : `${what} can’t be read ${whose} any more: taken out of the session`);
+            hostEvents.push(m.state === 'changed' ? `${what} changed ${whose}: taken out of the session` : `${what} can’t be read ${whose} any more`);
           }
         }
         log('library: source state', { state: m.state, n: own.length, unknown: m.sids.length - own.length });
         flush();
         const known = new Set(own);
         return toMember({ t: 'ack', v: 1, id: m.id, ok: true, took: own, refused: m.sids.filter((s) => !known.has(s)).map((sid) => ({ sid, why: putOut.has(sid) ? ('out' as const) : ('bad' as const) })) }, who);
+      }
+      case 'tidy': {
+        const r = hostRules.get();
+        if (!self && !allows(effectivePowers(r.rule, r.exceptions[who]), 'clear')) return toMember({ t: 'ack', v: 1, id: m.id, ok: false, took: [], refused: [] }, who);
+        const playing = sync?.nowNext().now;
+        const out = [...index.sweep((s) => s.sid !== playing && !!(s.drop || s.tap || s.lost) && !heldPlays(s, s.ms) && !index!.sourcesFor(s.hash).some((x) => !x.drop && !x.tap && !x.lost)).values()].flat();
+        for (const sid of out) (putOut.add(sid), sync?.editQueue('out', sid));
+        while (putOut.size > OUT_MAX) putOut.delete(putOut.values().next().value!);
+        log('library: songs nobody can play went out', { n: out.length, entries: index.total });
+        flush();
+        return toMember({ t: 'ack', v: 1, id: m.id, ok: true, took: [], refused: [], gone: out.length }, who);
       }
       case 'unp': {
         if (!index.source(m.sid)) return;
@@ -1110,12 +1140,18 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       const snap = room.getSnapshot();
       if (snap.status.kind !== 'in-room' || !snap.room) return;
       const inRoom = new Set(Object.keys(snap.room.members));
-      // WP-G: left (or removed) = its songs go at once; dropped = listed as away for the grace period, then they go.
+      // Left, removed or dropped: its songs stay in the list, marked away, and play as far as the host holds them ("Remove
+      // unavailable songs" takes the others out).
       const step = presence.step(now(), [...index.owners()].filter((o) => o !== me()), inRoom, snap.online);
       let changed = false;
       for (const o of step.away) if (index.setAway(o, 'drop', true)) (log('library: owner away', { graceMs: presence.graceMs }), (changed = true));
-      for (const o of step.back) if (index.setAway(o, 'drop', false)) (log('library: owner back'), (changed = true));
-      for (const o of [...step.left, ...step.expired]) (log('library: owner gone, songs dropped', { left: step.left.includes(o), n: index.dropOwner(o).length }), (changed = true));
+      for (const o of index.owners()) if (o !== me() && inRoom.has(o) && snap.online.has(o) && index.setAway(o, 'drop', false)) (log('library: owner back'), (changed = true));
+      for (const id of inRoom) nameOf(id); // (remembered for when it is gone)
+      for (const o of step.left) {
+        const n = index.setLost(o, nameOf(o));
+        if (n) (log('library: owner left, its songs stay', { n }), (changed = true));
+      }
+      if (index.setHeld((s) => heldOf(s))) changed = true;
       for (const ids of [p10Ex, p11Ex]) for (const id of [...ids.keys()]) if (!inRoom.has(id)) ids.delete(id);
       for (const per of unplayable.values()) for (const id of [...per.keys()]) if (!inRoom.has(id)) per.delete(id);
       for (const id of [...headSent.keys()]) {
@@ -1314,7 +1350,8 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       const src = row.src[0];
       const own = ownCopy(sid, src.hash)?.blob ?? null;
       const st = bytes?.hub.fetcher.stats(sid);
-      if (!own && src.away && !st?.complete) throw new KeepError('away');
+      if (!own && src.away && src.held?.share !== 1 && !st?.complete) throw new KeepError('away');
+      wayTo(src);
       const f = await originalFile(row, src, { own, bytes, onProgress });
       log('library: kept a copy', { own: !!own, bytes: f.blob.size });
       return f;
@@ -1322,9 +1359,15 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     traffic: () => ({ in: bytes?.hub.fetcher.bytesIn ?? 0, out: [...(bytes?.hub.server.sentBy.values() ?? [])].reduce((a, b) => a + b, 0) }),
     enqueue: (sids, where) => sync?.enqueue(sids, where) ?? false,
     queue: () => sync?.queue() ?? null,
-    editQueue: (op, sid) => sync?.editQueue(op, sid) ?? false,
+    editQueue: (op, sid, spot) => sync?.editQueue(op, sid, spot) ?? false,
     nowNext: () => sync?.nowNext() ?? { now: play.current(), next: null },
     soon: (sids) => sync?.soon(sids),
+    see: (sids) => sync?.see(sids),
+    loading: () => sync?.loading() ?? [],
+    async tidy() {
+      const a = await ask({ t: 'tidy', v: 1, id: nextId() });
+      return a?.t === 'ack' && a.ok ? (a.gone ?? 0) : null;
+    },
     replaces: (sids) => sync?.replaces(sids) ?? false,
     mode: () => sync?.mode() ?? 'remote',
     setMode: async (m, resume) => sync?.setMode(m, resume),
@@ -1332,6 +1375,9 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     request: (op, sec) => sync?.request(op, sec),
     append: (sids) => sync?.append(sids),
     synced: () => sync?.synced() ?? new Set(),
+    forget(member) {
+      if (index?.dropOwner(member).length) flush();
+    },
     only(keep) {
       if (!keep.length) return;
       // (the host's own list is the newest there is)
@@ -1502,10 +1548,29 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     chan.set(owner, t);
     return now() - t < 1000;
   };
+  /** Host: songs it received whole, served by it under another id while their owner cannot (id -> the song). */
+  const keptAs = new Map<string, string>();
+  const keep = (sid: string, part = false): string | null => {
+    // Only what is in the list: one that was taken back is not served on.
+    if (!isHost || !bytes || !index?.source(sid)) return null;
+    const wire = [...keptAs].find(([, s]) => s === sid)?.[0] ?? newSid();
+    if (!bytes.hub.keep?.(sid, wire, part)) return null;
+    keptAs.set(wire, sid);
+    return wire;
+  };
+  /** What this host holds of a song from its start on (null: not enough to be of use). */
+  function heldOf(s: { sid: string; hash: string; size: number; ms: number }): LibSource['held'] | null {
+    if (!bytes || !(s.size > 0)) return null;
+    const share = Math.min(1, bytes.hub.fetcher.headHere(s.sid) / s.size);
+    const h = { sid: '', owner: me(), share: share >= 1 ? 1 : Math.floor(share * 100) / 100 };
+    if (!heldPlays({ held: h }, s.ms)) return null;
+    const wire = keep(s.sid, true);
+    return wire ? { ...h, sid: wire } : null;
+  }
   const stateOf = (sid: string): SourceState => {
     const s = index?.source(sid);
-    if (!s) return 'gone';
-    return s.drop || s.tap ? 'away' : reach(s.owner) ? 'here' : 'linking';
+    if (!s) return keptAs.has(sid) && keep(keptAs.get(sid)!) ? 'here' : 'gone';
+    return s.lost ? 'left' : s.drop || s.tap ? 'away' : reach(s.owner) ? 'here' : 'linking';
   };
   const life: SyncLife = {
     state: stateOf,
@@ -1514,6 +1579,16 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       const s = all.find((x) => x.mh === src.mh) ?? all[0];
       return s ? rowWithSource(index!.rows(), s.sid) : null;
     },
+    kept(src) {
+      const wire = keep(src.sid);
+      return wire ? { sid: wire, owner: me() } : null;
+    },
+    part(src) {
+      const s = index?.source(src.sid);
+      const h = s && heldOf(s);
+      return h ? { sid: h.sid, owner: h.owner } : null;
+    },
+    waiting: (row) => hostEvents.push(`“${row.title}” waits for ${nameOf(row.src[0].owner) || 'the device that has it'} to connect again`),
     skipped: (row, why) => hostEvents.push(why === 'playing' ? `Went on from “${row.title}”: the device that has it is gone` : `Skipped “${row.title}”: the device that has it is not here`),
     save: (make) => persist.write('tl', make),
     saved: savedTl,
@@ -1543,31 +1618,57 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     };
     offs.push(sync.onQueue(() => (look(), notify())), () => info.end());
   }
+  listNow = () => api.list().rows;
+  /** Where the bytes of a song that is fetched before its turn come from: its owner, or the host's copy while that is away
+   *  (the playing song's way is the timeline's, sync.ts). */
+  const wayTo = (src: LibSource) => {
+    if (!bytes || src.owner === me() || src.sid === sync?.nowNext().now) return;
+    if (src.away && src.held) src.held.owner !== me() && bytes.route(src.sid, src.held.owner, src.held.sid);
+    else if (bytes.hub.fetcher.routed(src.sid)) bytes.route(src.sid, src.owner, src.sid);
+  };
   const play: RemotePlay = attachRemotePlay({ lib: api, bytes, me, nameOf, log, sync });
   // ── fetching ahead (ahead.ts) ──
   if (sync && bytes) {
-    let nowSid: string | null = null;
-    let last: string | null = null;
+    const heads = new Map<string, number | null>(); // where a song's sound begins (null: not known, or being read)
+    /** Starts that do not come (an owner that says nothing): the others go on meanwhile. */
+    let on: { sid: string; bytes: number; at: number } | null = null;
+    const stuck = new Map<string, number>();
+    let spent: { at: number; n: number }[] = [];
     const tried = new Map<string, number>();
     const have = (sid: string): AheadHave => {
       const src = rowWithSource(api.list().rows, sid)?.src[0];
       const none = { size: 0, here: 0, over: true };
-      if (!src || src.away || src.owner === me() || api.ownBlob(sid, src.hash) || play.blocked(src)) return none;
+      if (!src || (src.away && src.held?.share !== 1) || src.held?.owner === me() || (stuck.get(sid) ?? 0) > Date.now() || src.owner === me() || api.ownBlob(sid, src.hash) || play.blocked(src)) return none;
       const st = bytes.hub.fetcher.stats(sid);
       if (st?.failed && Date.now() - (tried.get(sid) ?? 0) < 15_000) return none;
-      return { size: src.size, here: bytes.hub.fetcher.headHere(sid), over: !!st && (st.complete || st.lost || st.full) };
+      const here = bytes.hub.fetcher.headHere(sid);
+      if (here > 0 && !heads.has(sid)) {
+        heads.set(sid, null);
+        void bytes.hub.cache.get(sid, 0).then((b) => b && heads.set(sid, soundStart(b)), () => {});
+      }
+      const row = rowWithSource(api.list().rows, sid)!;
+      return { size: src.size, here, head: headBytes(src.size, row.ms, heads.get(sid) ?? null, speedOf(row) ?? 1), over: !!st && (st.complete || st.lost || st.full) };
     };
     const look = () => {
       if (ended) return;
       const line = sync.mode() === 'remote' ? sync.line() : null;
       const src = line?.row.src[0];
-      if (src && src.sid !== nowSid) ((last = nowSid), (nowSid = src.sid));
       if (sync.mode() !== 'remote') return bytes.hub.fetcher.ahead(null, null);
-      const { next, soon } = sync.coming();
+      const { next, soon, seen } = sync.coming();
       const mine = !!src && have(src.sid).over && !bytes.hub.fetcher.stats(src.sid);
-      const now = src ? { sid: src.sid, ...(mine ? { ahead: 0, toEnd: true } : bytes.held(src.sid, line.position, line.row.ms / 1000)) } : null;
-      const item = planAhead({ now, next: line ? next : [], soon, last, have, save: (navigator as { connection?: { saveData?: boolean } }).connection?.saveData === true });
+      const now = src ? { sid: src.sid, ...(mine ? { ahead: 0, toEnd: true } : bytes.held(src.sid, line.position, line.row.ms / 1000)), left: Math.max(0, line.row.ms / 1000 - line.position), lost: !!src.away } : null;
+      spent = spent.filter((x) => Date.now() - x.at < 600_000);
+      const item = planAhead({ now, next: line ? next : [], soon, seen, budget: SEEN_BUDGET - spent.reduce((a, x) => a + x.n, 0), have, save: (navigator as { connection?: { saveData?: boolean } }).connection?.saveData === true });
       const from = item && rowWithSource(api.list().rows, item.sid)?.src[0];
+      if (item && from) {
+        const n = bytes.hub.fetcher.stats(item.sid)?.bytes ?? 0;
+        if (on?.sid !== item.sid) {
+          on = { sid: item.sid, bytes: n, at: Date.now() };
+          if (item.prio === 3 && !next.includes(item.sid)) spent.push({ at: Date.now(), n: item.bytes ?? 0 });
+        } else if (n !== on.bytes) on = { ...on, bytes: n, at: Date.now() };
+        else if (Date.now() - on.at > 5000) stuck.set(item.sid, Date.now() + 15_000);
+        wayTo(from);
+      } else on = null;
       if (from && !tried.has(from.sid)) void api.soundOf(from.by ?? from.owner, SND_NOW); // (the adder's effects are asked for too)
       if (from) tried.set(from.sid, bytes.hub.fetcher.stats(from.sid)?.failed ? Date.now() : (tried.get(from.sid) ?? Date.now()));
       bytes.hub.fetcher.ahead(src?.sid ?? null, item && from ? { ...item, source: from.owner } : null);

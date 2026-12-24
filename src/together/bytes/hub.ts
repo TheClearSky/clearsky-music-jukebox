@@ -1,3 +1,4 @@
+import { blockOf } from './blocks';
 import { SessionCache } from './cache';
 import type { ChannelLike } from './channel';
 import { ByteFetcher, type FetcherOptions } from './fetcher';
@@ -123,6 +124,28 @@ export class ByteHub {
     this.peers.delete(key);
     this.server.detach(key);
     this.fetcher.onLinkDown(key);
+  }
+
+  /**
+   * Serve a song this device received under another id (`wire`): its owner lost it. The blocks are read from the session
+   * cache when they are asked for (nothing is copied). False: not every block is here (any more); with `part` the blocks
+   * that are here are served all the same.
+   */
+  keep(sid: string, wire: string, part = false): boolean {
+    const m = this.fetcher.manifest(sid);
+    const whole = !!m && this.cache.complete(sid);
+    if (!m || (!whole && (!part || !this.cache.has(sid, 0)))) return (this.server.withdraw(wire), false);
+    if (this.server.manifest(wire) && this.server.isPart(wire) === !whole) return true;
+    const slice = (from = 0) => ({
+      arrayBuffer: async () => {
+        const b = await this.cache.get(sid, blockOf(from, m.block));
+        if (!b) throw new Error('the block is not here any more');
+        return b;
+      },
+    });
+    // (the server reads whole blocks, one at a time)
+    this.server.offerWith({ size: m.size, type: m.mime, slice } as unknown as Blob, { ...m, sid: wire }, !whole);
+    return true;
   }
 
   peerList() {

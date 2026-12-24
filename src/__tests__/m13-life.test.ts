@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DROP_GRACE_MS, heldAhead, HOLD_MARGIN_S, HOST_AWAY_END_MS, Presence, runOutAt, sameFile } from '@/together/library/lifecycle';
 import { createPersist, PERSIST_KEYS, wipePersisted } from '@/together/library/persist';
-import { createFollower, createGovernor, rowWithSource, type FollowerDeps, type GovernorDeps } from '@/together/library/sync';
+import { createFollower, createGovernor, HOLD_MS, rowWithSource, type FollowerDeps, type GovernorDeps } from '@/together/library/sync';
 import type { LibRow, LibSource } from '@/together/library/protocol';
 import { SyncMsgSchema, type GovernorDump, type Timeline } from '@/together/library/timeline';
 import { claimTab, takeTab, type TabDeps } from '@/together/tabs';
@@ -73,20 +73,27 @@ function world(knobs: Record<string, unknown> = {}, resume?: { dump: GovernorDum
   const sent: Timeline[] = [];
   const skipped: string[] = [];
   const gone = new Set<string>(); // owners that are away
+  const left = new Set<string>(); // owners that left: their songs stay listed
+  const part = new Map<string, string>(); // songs the host holds the start of
+  const media = { sid: '', duration: 0 };
   const linking = new Set<string>(); // in the room, no direct link yet
+  const kept = new Map<string, string>(); // songs the host holds whole: sid -> what it serves them as
   const rows = [row('Tin Harbour', src('song-a-1', 'ga'), src('song-b-1', 'gb')), row('Moth Lantern', src('song-a-2', 'ga', { hash: 'c'.repeat(64) })), row('Salt Wire', src('song-h-3', 'host', { hash: 'd'.repeat(64) }))];
   const devs = new Map<string, { d: Dev; fol: ReturnType<typeof createFollower> }>();
   let saves = 0;
   let up = true;
   const life: NonNullable<GovernorDeps['life']> = {
     state(sid) {
+      if ([...kept.values()].includes(sid)) return 'here';
       const s = rows.flatMap((r) => r.src).find((x) => x.sid === sid);
-      return !s ? 'gone' : gone.has(s.owner) ? 'away' : linking.has(s.owner) ? 'linking' : 'here';
+      return !s ? 'gone' : left.has(s.owner) ? 'left' : gone.has(s.owner) ? 'away' : linking.has(s.owner) ? 'linking' : 'here';
     },
     other(s) {
-      const a = rows.flatMap((r) => r.src).find((x) => x.hash === s.hash && x.sid !== s.sid && !gone.has(x.owner) && !linking.has(x.owner));
+      const a = rows.flatMap((r) => r.src).find((x) => x.hash === s.hash && x.sid !== s.sid && !gone.has(x.owner) && !left.has(x.owner) && !linking.has(x.owner));
       return a ? rowWithSource(rows, a.sid) : null;
     },
+    kept: (s) => (kept.has(s.sid) ? { sid: kept.get(s.sid)!, owner: 'host' } : null),
+    part: (s) => (part.has(s.sid) ? { sid: part.get(s.sid)!, owner: 'host' } : null),
     skipped: (r, why) => void skipped.push(`${r.title}:${why}`),
     ready: () => up,
     changed: () => void saves++,
@@ -104,7 +111,7 @@ function world(knobs: Record<string, unknown> = {}, resume?: { dump: GovernorDum
     beat(t) {
       for (const x of devs.values()) x.fol.apply(t);
     },
-    media: () => null,
+    media: () => (media.sid ? ({ ...media, t: 0, rate: 1 } as unknown as SessionMedia) : null),
     knobs,
     log: () => {},
     epoch: resume ? 'ep02' : 'ep01',
@@ -163,7 +170,7 @@ function world(knobs: Record<string, unknown> = {}, resume?: { dump: GovernorDum
   };
   const entry = (sid: string) => rowWithSource(rows, sid)!;
   const each = (f: (d: Dev, id: string) => void) => devs.forEach((x, id) => f(x.d, id));
-  return { clock, sent, skipped, gone, linking, rows, gov, devs, run, entry, each, saves: () => saves, down: (v: boolean) => (up = !v) };
+  return { clock, sent, skipped, gone, left, part, media, kept, linking, rows, gov, devs, run, entry, each, saves: () => saves, down: (v: boolean) => (up = !v) };
 }
 const now = (w: ReturnType<typeof world>) => w.gov.timeline();
 
@@ -189,13 +196,40 @@ describe('M13 WP-G rule 2: the owner goes while its song plays (fake clock)', ()
     w.each((d) => expect(d.routes.at(-1)).toBe('song-a-1<ga:song-a-1'));
     expect(w.skipped).toEqual([]);
   });
+  it('the host holds the whole song: it serves it from then on, now, after a pause and when it is played again', async () => {
+    const w = world();
+    w.gov.setQueue([w.entry('song-a-2'), w.entry('song-h-3')], 0);
+    await w.run(3000);
+    w.kept.set('song-a-2', 'keep-a-2');
+    w.gone.add('ga');
+    await w.run(1500);
+    const via = { sid: 'keep-a-2', owner: 'host' };
+    expect(now(w)).toMatchObject({ phase: 'play', i: 0, via });
+    w.each((d) => expect(d.routes.at(-1)).toBe('song-a-2<host:keep-a-2'));
+    w.gov.request('pause');
+    await w.run(500);
+    w.gov.request('play');
+    await w.run(1500);
+    expect(now(w)).toMatchObject({ phase: 'play', i: 0, via });
+    w.gov.request('next');
+    await w.run(1500);
+    expect(now(w).via).toBeUndefined();
+    w.gov.request('prev');
+    await w.run(1500);
+    expect(now(w)).toMatchObject({ phase: 'play', i: 0, via });
+    expect(w.skipped).toEqual([]);
+    // the owner is back: nothing changes while this copy serves
+    w.gone.delete('ga');
+    await w.run(500);
+    expect(now(w).via).toEqual(via);
+  });
   it('nobody else has it: the room plays on and goes to the next song before the first device runs dry', async () => {
     const w = world();
     w.gov.setQueue([w.entry('song-a-2'), w.entry('song-h-3')], 0);
     await w.run(3000);
     w.each((d, id) => Object.assign(d, { toEnd: false, ahead: id === 'gb' ? 12 : 40 }));
     const t0 = w.clock.now;
-    w.gone.add('ga');
+    w.left.add('ga');
     await w.run(9000);
     expect(now(w)).toMatchObject({ phase: 'play', i: 0 });
     while (now(w).i === 0 && w.clock.now - t0 < 60_000) await w.run(250);
@@ -206,6 +240,89 @@ describe('M13 WP-G rule 2: the owner goes while its song plays (fake clock)', ()
     expect(w.skipped).toEqual(['Moth Lantern:playing']);
     await w.run(1000);
     expect(now(w)).toMatchObject({ phase: 'play', i: 1, row: { title: 'Salt Wire' } });
+  });
+  it('the owner is only gone for a moment (a link that blinks): the song waits where it is and goes on, it is not skipped', async () => {
+    for (const how of ['linking', 'gone'] as const) {
+      const w = world();
+      w.gov.setQueue([w.entry('song-a-2'), w.entry('song-h-3')], 0);
+      await w.run(3000);
+      w.each((d) => Object.assign(d, { toEnd: false, ahead: 6 }));
+      w[how].add('ga');
+      await w.run(8000);
+      expect(now(w)).toMatchObject({ phase: 'pause', i: 0 });
+      const at = now(w).pos;
+      expect(at).toBeGreaterThan(5);
+      await w.run(6000);
+      w[how].delete('ga');
+      w.each((d) => Object.assign(d, { toEnd: true, ahead: 100 }));
+      await w.run(2000);
+      expect(now(w)).toMatchObject({ phase: 'play', i: 0 });
+      expect(now(w).pos).toBeCloseTo(at, 1);
+      expect(w.skipped).toEqual([]);
+    }
+  });
+  it('it waits for the owner that long only; Pause while it waits stays paused; Next goes on', async () => {
+    const start = async () => {
+      const w = world();
+      w.gov.setQueue([w.entry('song-a-2'), w.entry('song-h-3')], 0);
+      await w.run(3000);
+      w.each((d) => Object.assign(d, { toEnd: false, ahead: 4 }));
+      w.gone.add('ga');
+      await w.run(5000);
+      expect(now(w).phase).toBe('pause');
+      return w;
+    };
+    const a = await start();
+    await a.run(HOLD_MS + 2000);
+    expect(now(a)).toMatchObject({ phase: 'play', i: 1 });
+    expect(a.skipped).toEqual(['Moth Lantern:playing']);
+    const b = await start();
+    b.gov.request('toggle');
+    b.gone.clear();
+    await b.run(3000);
+    expect(now(b)).toMatchObject({ phase: 'pause', i: 0 });
+    const c = await start();
+    c.gov.request('next');
+    await c.run(1500);
+    expect(now(c)).toMatchObject({ phase: 'play', i: 1 });
+  });
+  it('the owner left: what the host holds of the song plays, for everyone, then the next song', async () => {
+    const w = world();
+    w.left.add('ga');
+    w.gov.setQueue([w.entry('song-h-3'), w.entry('song-a-2'), w.entry('song-h-3')], 0);
+    await w.run(1500);
+    w.part.set('song-a-2', 'part-a-2');
+    w.each((d) => Object.assign(d, { toEnd: false, ahead: 40 }));
+    w.gov.request('next');
+    await w.run(1500);
+    expect(now(w)).toMatchObject({ phase: 'play', i: 1, via: { sid: 'part-a-2', owner: 'host' } });
+    await w.run(30_000);
+    expect(now(w).i).toBe(1);
+    await w.run(12_000);
+    expect(now(w).i).toBe(2);
+  });
+  it('a player that guesses the length of a half downloaded file too short does not end the song', async () => {
+    const w = world();
+    const len = w.entry('song-a-2').ms / 1000;
+    w.gov.setQueue([w.entry('song-a-2'), w.entry('song-h-3')], 0);
+    Object.assign(w.media, { sid: 'song-a-2', duration: 5 });
+    w.each((d) => Object.assign(d, { toEnd: false, ahead: 100 }));
+    await w.run(9000);
+    expect(len).toBeGreaterThan(10);
+    expect(now(w).i).toBe(0);
+    w.each((d) => Object.assign(d, { toEnd: true }));
+    await w.run(3000);
+    expect(now(w).i).toBe(1); // (the whole song is here: the player knows)
+  });
+  it('who still waits for bytes is said to everyone, and taken back', async () => {
+    const w = world();
+    w.gov.setQueue([w.entry('song-a-2')], 0);
+    w.devs.get('gb')!.d.ready = false;
+    await w.run(3000);
+    expect(now(w).wt).toEqual(['gb']);
+    w.devs.get('gb')!.d.ready = true;
+    await w.run(1500);
+    expect(now(w).wt).toBeUndefined();
   });
   it('everyone has the whole song: it plays to its end', async () => {
     const w = world();

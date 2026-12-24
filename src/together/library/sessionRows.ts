@@ -1,5 +1,5 @@
 import type { UnplayableWhy } from '@/player/sessionTrack';
-import type { LibRow, LibSource } from './protocol';
+import { outOfReach, type LibRow, type LibSource } from './protocol';
 
 /**
  * M13 WP-H, the session page's rows (pure, tested in src/__tests__/m13-screens.test.ts): which of a song's owners this
@@ -33,11 +33,11 @@ export const byWords = (owner: string, by: string, d: Names): string => wordsOf(
 
 export type RowDeps = { me: string; /** The host's member id. */ host?: string; nameOf: (id: string) => string; now: string | null; blocked: (s: LibSource) => UnplayableWhy | null };
 export function viewOf(row: LibRow, d: RowDeps): RowView {
-  const here = row.src.filter((s) => !s.away);
+  const here = row.src.filter((s) => !outOfReach(s, row.ms));
   // The source that plays now (so the row lights up), else this device's own, else one that is here and plays here.
   const src = row.src.find((s) => s.sid === d.now) ?? here.find((s) => s.owner === d.me) ?? here.find((s) => !d.blocked(s)) ?? here[0] ?? row.src[0];
-  const names = [...new Set([...row.src].sort((a, b) => Number(b.owner === d.me) - Number(a.owner === d.me)).map((s) => (s.owner === d.me ? 'You' : d.nameOf(s.owner) || 'Someone')))];
-  const parts = names.length > 1 && !src.by ? [{ text: `By ${ownerWords(names).replace(/^You\b/, 'you')}`, who: names[0] === 'You' ? ('you' as const) : whoIs(src.owner, d) }] : byParts(src.owner, src.by ?? src.owner, d);
+  const names = [...new Set([...row.src].sort((a, b) => Number(b.owner === d.me) - Number(a.owner === d.me)).map((s) => (s.owner === d.me ? 'You' : d.nameOf(s.owner) || s.was || 'Someone')))];
+  const parts = names.length > 1 && !src.by ? [{ text: `By ${ownerWords(names).replace(/^You\b/, 'you')}`, who: names[0] === 'You' ? ('you' as const) : whoIs(src.owner, d) }] : byParts(src.owner, src.by ?? src.owner, src.was ? { ...d, nameOf: (id) => d.nameOf(id) || (id === src.owner ? src.was! : '') } : d);
   return { row, src, owners: ownerWords(names), by: wordsOf(parts), parts, state: !here.length && src.sid !== d.now ? 'away' : d.blocked(src) ? 'cant' : 'ok' };
 }
 

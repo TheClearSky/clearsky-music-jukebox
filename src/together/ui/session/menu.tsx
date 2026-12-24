@@ -87,13 +87,20 @@ const openMix = () => void import('./shell').then((m) => m.openSession());
 
 /** A pointer that rests on a song, a finger down on it, or the keyboard on it: it may be played next (library/ahead.ts). */
 let rest: ReturnType<typeof setTimeout> | undefined;
+let downAt = { x: 0, y: 0 };
 export function soonProps(sid: string) {
   const say = () => sessionLib.get()?.soon([sid]);
+  const stop = () => clearTimeout(rest);
+  const after = (ms: number) => (stop(), (rest = setTimeout(say, ms)));
   return {
-    onPointerEnter: (e: { pointerType: string }) => void (clearTimeout(rest), e.pointerType === 'mouse' && (rest = setTimeout(say, 150))),
-    onPointerLeave: () => clearTimeout(rest),
-    onPointerDown: say,
-    onFocus: say,
+    onPointerEnter: (e: { pointerType: string }) => void (e.pointerType === 'mouse' && after(150)),
+    onPointerLeave: stop,
+    // (a finger that moves on scrolls the list: it did not choose the song under it)
+    onPointerDown: (e: { pointerType: string; clientX: number; clientY: number }) => void ((downAt = { x: e.clientX, y: e.clientY }), e.pointerType === 'mouse' ? (stop(), say()) : after(90)),
+    onPointerMove: (e: { pointerType: string; clientX: number; clientY: number }) => void (e.pointerType !== 'mouse' && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 10 && stop()),
+    onPointerCancel: stop,
+    onFocus: (e: { target: EventTarget }) => void ((e.target as Element).matches?.(':focus-visible') && after(150)),
+    onBlur: stop,
   };
 }
 
@@ -177,7 +184,7 @@ function sessionSong(lib: SessionLibrary, t: Track): MenuLine[] {
     ...(own ? [{ label: 'Add to playlist…', run: (from: HTMLElement) => openAddToPlaylist(own, from) }] : []),
     { label: liked ? 'Unlike' : 'Like', run: () => void collections().toggleLike(t.trackKey) },
     ...(mine ? [] : [{ label: 'Keep a copy', run: () => void keepCopy(sid, t.title) }]),
-    ...(own ? [{ label: 'Download with effects…', run: (from: HTMLElement) => openDownload(own, from) }] : []),
+    { label: 'Download with effects…', run: (from: HTMLElement) => openDownload(own ?? t, from) },
     ...(mine ? [{ label: 'Take out of remote mix', run: () => void stopSharing(sid, t.title) }] : []),
   ];
 }

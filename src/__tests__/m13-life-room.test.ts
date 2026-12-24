@@ -107,6 +107,8 @@ function fakeBytes() {
   const offered = new Map<string, Blob>();
   let own: Parameters<SessionBytes['onOwn']>[0] = null;
   let released = 0;
+  /** Songs this device holds whole (sid -> served as). */
+  const whole = new Set<string>();
   const b = {
     offered,
     offerWith: (blob: Blob, m: { sid: string }) => void offered.set(m.sid, blob),
@@ -115,9 +117,14 @@ function fakeBytes() {
     release: () => void released++,
     route: () => {},
     held: () => ({ ahead: 0, toEnd: false }),
-    hub: { channelOf: () => null, peerList: () => [] },
+    hub: {
+      channelOf: () => null,
+      peerList: () => [],
+      keep: (sid: string) => whole.has(sid),
+      fetcher: { stats: (sid: string) => (whole.has(sid) ? { complete: true, failed: null, lost: false, full: false } : null), headHere: (sid: string) => (whole.has(sid) ? Infinity : 0), ahead: () => {} },
+    },
   };
-  return { b: b as unknown as SessionBytes, offered, serve: (sid: string) => own?.serve(sid), bad: (sid: string, why: 'read' | 'changed') => own?.bad(sid, why), released: () => released };
+  return { b: b as unknown as SessionBytes, offered, whole, serve: (sid: string) => own?.serve(sid), bad: (sid: string, why: 'read' | 'changed') => own?.bad(sid, why), released: () => released };
 }
 let clock = 0;
 let open: SessionLibrary[] = [];
@@ -167,7 +174,7 @@ afterEach(async () => {
 });
 
 describe('M13 WP-G rule 1 on the host', () => {
-  it('a dropped member: its songs stay, marked away, for 30 s; back inside = available; after it = gone; its return brings them back', async () => {
+  it('a dropped member: its songs stay, marked away, for 30 s; back inside = available; after it they stay listed; its return brings them back', async () => {
     const net = new Net();
     const h = await dev(net, 'host', store());
     const a = await dev(net, 'ga', store());
@@ -192,8 +199,7 @@ describe('M13 WP-G rule 1 on the host', () => {
     clock += 30_000;
     net.touch();
     await wait();
-    expect(list(h.x)).toEqual(['Salt Wire gb']);
-    // It was only asleep: the host's head says 0 of its songs are listed, and it shares them again by itself.
+    expect(list(h.x)).toEqual(['Tin Harbour ga(drop)', 'Salt Wire gb']);
     clock += 60_000;
     net.off.delete('ga');
     net.touch();
@@ -201,16 +207,19 @@ describe('M13 WP-G rule 1 on the host', () => {
     await wait(1500);
     expect(list(h.x).sort()).toEqual(['Salt Wire gb', 'Tin Harbour ga']);
   });
-  it('a member that leaves (or is removed): its songs and its answers go at once, no grace', async () => {
+  it('a member that leaves (or is removed): its songs stay, marked, with its name; "Remove unavailable" takes them out', async () => {
     const net = new Net();
     const h = await dev(net, 'host', store());
     const a = await dev(net, 'ga', store());
     await a.x.share([share('Tin Harbour', 3)]);
+    await h.x.share([share('Salt Wire', 5)]);
     await wait();
     net.members.delete('ga');
     net.touch();
     await wait();
-    expect(list(h.x)).toEqual([]);
+    expect(list(h.x)).toEqual(['Tin Harbour ga(left)', 'Salt Wire host']);
+    expect(await h.x.tidy()).toBe(1);
+    expect(list(h.x)).toEqual(['Salt Wire host']);
     // The removed device: everything it has from the session goes.
     expect(a.bytes.offered.size).toBe(1);
     a.x.saveNow();
@@ -220,6 +229,35 @@ describe('M13 WP-G rule 1 on the host', () => {
     await wait();
     expect(list(a.x)).toEqual([]);
     expect(a.st.m.size).toBe(0);
+  });
+});
+
+describe('a member leaves: what the host holds of its songs still plays', () => {
+  it('for every device; "Remove unavailable" leaves it in; the same file shared by another replaces it', async () => {
+    const net = new Net();
+    const h = await dev(net, 'host', store());
+    const a = await dev(net, 'ga', store());
+    const b = await dev(net, 'gb', store());
+    const [sid, other] = (await a.x.share([share('Tin Harbour', 3), share('Salt Wire', 5)])).took;
+    await wait();
+    h.bytes.whole.add(sid);
+    net.members.delete('ga');
+    net.touch();
+    await wait();
+    net.touch();
+    await wait();
+    const src = (x: SessionLibrary, s: string) => x.list().rows.flatMap((r) => r.src).find((q) => q.sid === s);
+    for (const x of [h.x, b.x]) {
+      expect(src(x, sid)).toMatchObject({ away: 'left', was: 'Name ga', held: { owner: 'host', share: 1 } });
+      expect(src(x, other)?.held).toBeUndefined();
+      expect(x.nameOf('ga')).toBe('Name ga');
+    }
+    expect(await h.x.tidy()).toBe(1);
+    await wait();
+    expect(list(b.x)).toEqual(['Tin Harbour ga(left)']);
+    await b.x.share([share('Tin Harbour', 3)]);
+    await wait();
+    expect(list(h.x)).toEqual(['Tin Harbour gb']);
   });
 });
 
@@ -289,11 +327,48 @@ describe('M13 WP-G rules 3 and 4: reloads', () => {
     clock += 31_000;
     net.touch();
     await wait();
-    expect(list(h.x)).toEqual([]);
+    expect(list(h.x)).toEqual(['Tin Harbour ga(drop)']);
     net.off.delete('ga');
     await dev(net, 'ga', st2, { resume: 'ROOM1' });
     await wait(150);
     expect(list(h.x)).toEqual(['Tin Harbour ga']);
+  });
+});
+
+describe('a guest comes back without the file it shared (a phone closes the page and its opened files are lost)', () => {
+  const play = async (o: { back: (d: Awaited<ReturnType<typeof dev>>) => St }) => {
+    const net = new Net();
+    let tl: { phase: string; via?: { sid: string; owner: string } } | null = null;
+    net.onSend = (from, d) => void (from === 'host' && d.t === 'tl' && (tl = d as unknown as typeof tl));
+    const h = await dev(net, 'host', store());
+    const a = await dev(net, 'ga', store());
+    const [sid] = (await a.x.share([share('Tin Harbour', 3)])).took;
+    await wait();
+    h.x.play.play([sid]);
+    await until(() => tl?.phase === 'gate' || tl?.phase === 'play');
+    h.bytes.whole.add(sid);
+    const st = o.back(a);
+    net.off.add('ga');
+    net.touch();
+    await wait();
+    lib.files.clear();
+    net.off.delete('ga');
+    const a2 = await dev(net, 'ga', st, { resume: 'ROOM1' });
+    clock += 2000;
+    await wait(700);
+    clock += 2000;
+    await until(() => !!tl?.via);
+    return { net, h, a2, sid, tl: () => tl };
+  };
+  it('its storage was lost too: the host serves the song it holds, to that guest as well', async () => {
+    const r = await play({ back: (d) => (vanish(d), store()) });
+    expect(list(r.h.x)).toEqual(['Tin Harbour ga(left)']);
+    expect(r.tl()?.via).toMatchObject({ owner: 'host' });
+  });
+  it('only the file was lost: the same', async () => {
+    const r = await play({ back: vanish });
+    expect(list(r.h.x)).toEqual(['Tin Harbour ga(left)']);
+    expect(r.tl()?.via).toMatchObject({ owner: 'host' });
   });
 });
 

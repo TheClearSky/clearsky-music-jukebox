@@ -1,3 +1,4 @@
+import { useBack } from '@/lib/back';
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { folderCtx } from '@/library/copies';
@@ -111,6 +112,7 @@ export function PaperPop({ anchor, onClose, label, role = 'menu', className = ''
   const box = useRef<HTMLDivElement>(null);
   const root = anchor.closest<HTMLElement>('.px-root');
   const [style, setStyle] = useState<CSSProperties | null>(null);
+  useBack(true, onClose);
   useLayoutEffect(() => {
     if (!root || !box.current) return;
     const scale = root.offsetWidth ? root.getBoundingClientRect().width / root.offsetWidth : 1;

@@ -684,11 +684,14 @@ describe('M13 WP-C wiring (fake room): host-authoritative share, deltas, paging,
     await b.share([item('Salt Lanterns', 43), item('Glass Choir', 47)]);
     await settle();
     expect(h.list().total).toBe(2);
-    // b leaves (kicked): its songs go from the host's index; b's own side wipes.
+    // b is gone: its songs stay in the host's list, marked (the host removing it takes them out); b's own side wipes.
     rb.status = 'kicked';
     for (const l of [...rb.subs]) l();
     net.rooms.delete('gb');
     net.touch();
+    await settle();
+    expect(h.list().rows.flatMap((r) => r.src.map((s) => [r.title, s.owner, s.away])).filter((x) => x[1] === 'gb')).toEqual([['Salt Lanterns', 'gb', 'left'], ['Glass Choir', 'gb', 'left']]);
+    h.forget('gb');
     await settle();
     expect(h.list().rows.map((r) => [r.title, ownersOf(r)])).toEqual([['Salt Lanterns', ['ga']]]);
     expect(b.list().rows).toEqual([]);

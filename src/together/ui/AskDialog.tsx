@@ -1,3 +1,4 @@
+import { useBack } from '@/lib/back';
 import { useEffect, useRef, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
@@ -32,6 +33,7 @@ export function askFirst(ask: Ask) {
 
 function AskDialog({ title, text, actions }: Ask) {
   const box = useRef<HTMLDivElement>(null);
+  useBack(true, closeAsk);
   useEffect(() => {
     box.current?.querySelector<HTMLElement>('.cv-add-go')?.focus({ preventScroll: true });
     const key = (e: KeyboardEvent) => {

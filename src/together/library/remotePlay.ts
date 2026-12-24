@@ -157,7 +157,8 @@ export function attachRemotePlay(o: {
     async source(t) {
       if (unplayableHere.has(t.sid)) throw new SessionUnplayable(unplayableHere.get(t.sid)!);
       const b = lib.ownBlob(t.sid, t.hash); // (WP-G: also another owner's song whose same bytes this device shared itself)
-      if (b || t.owner === o.me()) {
+      // (this device shared it and lost its file, a phone that closed the page: another device may serve it by now)
+      if (b || (t.owner === o.me() && !bytes?.hub.fetcher.routed(t.sid))) {
         if (!b) return refuse(t, 'gone');
         const url = URL.createObjectURL(b);
         kinds.set(t.sid, 'local');

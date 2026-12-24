@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { join as joinPath } from 'node:path';
 import { closePanel, device, header, join, playing, row, rulesBroken, songs, start, together, tone, type Device } from './helpers';
 
@@ -113,4 +113,214 @@ test('the guest hears the host’s song and pauses it for everyone; one press is
   await expect(G.locator('.pb')).toContainText('Nothing plays on Local');
   await expect.poll(() => playing(H)).toBe(true);
   expect((await together(G))?.view).toBe('live');
+});
+
+type Win = { __jukeboxLibrary: { list(): { total: number; rows: { title: string; src: { sid: string }[] }[] }; enqueue(s: string[], w: 'next' | 'end'): boolean; modes(): { repeat: string } | null; queue(): { next: { sid: string; ti: string; h?: boolean }[] } | null } };
+const waiting = (p: Page) => p.evaluate(() => ((window as unknown as Win).__jukeboxLibrary.queue()?.next ?? []).map((x) => `${x.h ? '*' : ''}${x.ti}`));
+
+test('Play next is a part of its own in the queue; songs are dragged inside it, into it and out of it', async ({ browser }) => {
+  [host, guest] = await Promise.all([device(browser), device(browser)]);
+  const [H, G] = [host.page, guest.page];
+  const four = ['Tin Harbour', 'Salt Wire', 'Moth Lantern', 'Dry Lantern'].map((t, i) => tone(DIR, t, 300 + i * 60, 90));
+  await songs(H, four);
+  await row(H, 'Tin Harbour').click();
+  const link = await start(H, 'Desk');
+  await join(G, link, 'Pocket', H);
+  await expect.poll(() => H.evaluate(() => (window as unknown as Win).__jukeboxLibrary.list().total)).toBe(4);
+  await H.locator('.mx-sw button', { hasText: 'Remote' }).filter({ visible: true }).first().click();
+  await H.locator('.px-row').filter({ visible: true }).first().click();
+  await expect.poll(async () => (await waiting(H)).length, { timeout: 15_000 }).toBe(3);
+  expect(await H.evaluate(() => (window as unknown as Win).__jukeboxLibrary.modes()?.repeat)).toBe('all'); // (the mix loops by itself)
+
+  await H.locator('.pb-fan-btn').click();
+  const card = H.locator('.pb-qcard');
+  await expect(card).toContainText('Play next');
+  await expect(card).toContainText('Drag songs up here');
+  const drag = async (title: string, onto: string, where: 'above' | 'below') => {
+    const g = (await card.locator('li[data-drag]', { hasText: title }).locator('.dr-grip').boundingBox())!;
+    const t = (await card.locator('li', { hasText: onto }).first().boundingBox())!;
+    await H.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
+    await H.mouse.down();
+    await H.mouse.move(g.x + 4, g.y + 20, { steps: 4 });
+    await H.mouse.move(g.x + 4, where === 'above' ? t.y + 2 : t.y + t.height - 2, { steps: 12 });
+    await expect(H.locator('.dr-ghost, .is-held').first()).toBeVisible();
+    await H.screenshot({ path: joinPath(import.meta.dirname, '.out', `drag-${title.replace(/ /g, '-')}.png`) });
+    await H.mouse.up();
+    await H.waitForTimeout(500);
+  };
+  const [a, b, c] = await waiting(H);
+  await drag(b, 'Next from the remote mix', 'above'); // from the list up into Play next
+  await expect.poll(() => waiting(H)).toEqual([`*${b}`, a, c]);
+  await drag(c, b, 'above'); // before the one that is there
+  await expect.poll(() => waiting(H)).toEqual([`*${c}`, `*${b}`, a]);
+  await expect.poll(() => waiting(G)).toEqual([`*${c}`, `*${b}`, a]); // every device sees it
+  await drag(c, a, 'below'); // and back into the list
+  await expect.poll(() => waiting(H)).toEqual([`*${b}`, a, c]);
+  // Keys: Down on the grip; the playing song never changed (a drop is not a press on the row)
+  await card.locator('li[data-drag]', { hasText: a }).locator('.dr-grip').focus();
+  await H.keyboard.press('ArrowDown');
+  await expect.poll(() => waiting(H)).toEqual([`*${b}`, c, a]);
+  await expect.poll(() => playing(H)).toBe(true);
+});
+
+test('a guest comes back without its files: the host serves the song it shared, and the guest hears it again', async ({ browser }) => {
+  [host, guest] = await Promise.all([device(browser), device(browser)]);
+  const [H, G] = [host.page, guest.page];
+  const long = tone(DIR, 'Low Orbit Long', 550, 120);
+  await Promise.all([songs(H, HOST_SONGS), songs(G, [long])]);
+  const link = await start(H, 'Desk');
+  await join(G, link, 'Pocket', H);
+  const sid = await G.evaluate(async (src) => {
+    const st = (await import(/* @vite-ignore */ src + 'library/store.ts')).libraryStore.get();
+    const l = (window as unknown as { __jukeboxLibrary: { shareTracks(t: unknown[]): Promise<{ took: string[] }>; play: { play(s: string[]): Promise<boolean> } } }).__jukeboxLibrary;
+    return (await l.shareTracks(st.tracks)).took[0];
+  }, '/clearsky-music-jukebox/src/');
+  await expect.poll(() => H.evaluate((x) => (window as unknown as Win).__jukeboxLibrary.list().rows.some((r) => r.src[0].sid === x), sid)).toBe(true);
+  await H.evaluate((x) => (window as unknown as { __jukeboxLibrary: { play: { play(s: string[]): Promise<boolean> } } }).__jukeboxLibrary.play.play([x]), sid);
+  await expect.poll(() => playing(H), { timeout: 20_000 }).toBe(true);
+  await expect.poll(() => H.evaluate((s) => !!(window as unknown as { __jukeboxBytes: { fetchStats(x: string): { complete: boolean } | null } }).__jukeboxBytes.fetchStats(s)?.complete, sid), { timeout: 60_000 }).toBe(true);
+  // The page closes (Back, or the phone takes it down) and the file is not to be had any more.
+  await G.evaluate(async () => {
+    for (const k of Object.keys(sessionStorage)) if (k.includes('session-library-mine')) sessionStorage.removeItem(k);
+    const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('Test songs');
+    await d.removeEntry('Low Orbit Long.wav');
+  });
+  await G.evaluate(() => addEventListener('pagehide', () => { for (const k of Object.keys(sessionStorage)) if (k.includes('session-library-mine')) sessionStorage.removeItem(k); }));
+  await G.goto('about:blank');
+  await H.waitForTimeout(3000);
+  await G.goBack({ waitUntil: 'domcontentloaded' });
+  await expect.poll(async () => (await together(G))?.view, { timeout: 60_000 }).toBe('live');
+  await expect.poll(() => H.evaluate(() => (window as unknown as { __jukeboxTogether: { debugLog(): string } }).__jukeboxTogether.debugLog().includes('serves it')), { timeout: 30_000 }).toBe(true);
+  await expect.poll(() => playing(G), { timeout: 40_000 }).toBe(true);
+  await expect(G.locator('.pb .pb-title').first()).toContainText('Low Orbit Long');
+  await expect.poll(() => playing(H)).toBe(true);
+});
+
+type Bytes = { __jukeboxBytes: { fetchStats(x: string): { complete: boolean; held: number; blocks: number } | null; setLimits(l: { totalBps: number | null }): void } };
+const share = (p: Page): Promise<string[]> =>
+  p.evaluate(async (src) => {
+    const st = (await import(/* @vite-ignore */ src + 'library/store.ts')).libraryStore.get();
+    return (await (window as unknown as { __jukeboxLibrary: { shareTracks(t: unknown[]): Promise<{ took: string[] }> } }).__jukeboxLibrary.shareTracks(st.tracks)).took;
+  }, '/clearsky-music-jukebox/src/');
+const playSids = (p: Page, sids: string[]) => p.evaluate((x) => (window as unknown as { __jukeboxLibrary: { play: { play(s: string[]): Promise<boolean> } } }).__jukeboxLibrary.play.play(x), sids);
+const stats = (p: Page, sids: string[]) => p.evaluate((x) => x.map((s) => { const st = (window as unknown as Bytes).__jukeboxBytes.fetchStats(s); return st ? { whole: st.complete, held: st.held, blocks: st.blocks } : null; }), sids);
+
+test('the first seconds of the next ten songs are here ahead of time, and only the start', async ({ browser }) => {
+  [host, guest] = await Promise.all([device(browser), device(browser)]);
+  const [H, G] = [host.page, guest.page];
+  await songs(H, Array.from({ length: 13 }, (_, i) => tone(DIR, `Long Tone ${String.fromCharCode(65 + i)}`, 220 + i * 25, 90)));
+  const link = await start(H, 'Desk');
+  await join(G, link, 'Pocket', H);
+  const sids = await share(H);
+  expect(sids).toHaveLength(13);
+  await playSids(H, sids);
+  await expect.poll(() => playing(G), { timeout: 30_000 }).toBe(true);
+  await expect.poll(async () => (await stats(G, sids.slice(1, 11))).filter((x) => x && x.held > 0).length, { timeout: 45_000 }).toBe(10);
+  await G.waitForTimeout(1500);
+  const st = await stats(G, sids);
+  expect(st.slice(1, 11).every((x) => x && !x.whole && x.held < x.blocks)).toBe(true); // (none of them whole)
+  expect(st.slice(11).every((x) => !x || x.held === 0)).toBe(true); // (further down: nothing)
+  // Any of them starts at once.
+  const t0 = Date.now();
+  await playSids(H, sids.slice(8));
+  await expect.poll(() => G.evaluate(() => (window as unknown as { __jukeboxLibrary: { nowNext(): { now: string } } }).__jukeboxLibrary.nowNext().now)).toBe(sids[8]);
+  await expect.poll(() => playing(G), { intervals: [100] }).toBe(true);
+  console.log('started after', Date.now() - t0, 'ms');
+});
+
+test('a slow device is named while the song comes; a guest’s song is downloaded with effects; its songs stay when it leaves', async ({ browser }) => {
+  [host, guest] = await Promise.all([device(browser), device(browser)]);
+  const [H, G] = [host.page, guest.page];
+  await Promise.all([songs(H, HOST_SONGS), songs(G, [tone(DIR, 'Copper Gate', 350, 40), tone(DIR, 'Far Window', 420, 40)])]);
+  const link = await start(H, 'Desk');
+  await join(G, link, 'Pocket', H);
+  const sids = await share(G);
+  await H.locator('.mx-sw button', { hasText: 'Remote' }).filter({ visible: true }).first().click();
+  const mix = (t: string) => H.locator('.px-row', { hasText: t }).filter({ visible: true }).first();
+  await expect(mix('Copper Gate')).toBeVisible();
+  // The guest sends slowly: everybody waits for the host, and the line says so.
+  await G.evaluate(() => (window as unknown as Bytes).__jukeboxBytes.setLimits({ totalBps: 60_000 }));
+  await playSids(H, [sids[0]]);
+  await expect(H.locator('.ss-wait-w')).toContainText('being downloaded by you', { timeout: 20_000 });
+  await H.screenshot({ path: joinPath(import.meta.dirname, '.out', 'waits.png') });
+  await G.evaluate(() => (window as unknown as Bytes).__jukeboxBytes.setLimits({ totalBps: null }));
+  await expect(H.locator('.ss-wait-w')).toHaveCount(0, { timeout: 30_000 });
+  await expect.poll(() => playing(H), { timeout: 20_000 }).toBe(true);
+  // Download with effects, of a song this device does not have.
+  await mix('Copper Gate').getByRole('button', { name: /^More for/ }).click();
+  await H.locator('.px-menu').getByText('Download with effects').click();
+  await H.locator('.dl-opt', { hasText: 'Lossless' }).first().click();
+  const [file] = await Promise.all([H.waitForEvent('download', { timeout: 60_000 }), H.locator('.dl-btn.is-main').click()]);
+  expect(file.suggestedFilename()).toMatch(/Copper Gate.*\.wav$/);
+  await H.locator('.dl-btn.is-main', { hasText: 'Close' }).click();
+  // The guest leaves: the song that is here still plays and stays, the other one can be taken out.
+  await G.evaluate(async (src) => void (await import(/* @vite-ignore */ src + 'together/session.ts')).endSession(), '/clearsky-music-jukebox/src/');
+  const drop = H.getByRole('button', { name: /^Remove 1 unavailable/ });
+  await expect(drop).toBeVisible({ timeout: 20_000 });
+  await expect(mix('Copper Gate')).toContainText('By Pocket');
+  await H.screenshot({ path: joinPath(import.meta.dirname, '.out', 'left.png') });
+  await closePanel(H); // (it was seen open here once, unasked: not understood yet)
+  await drop.click();
+  await expect(mix('Far Window')).toHaveCount(0);
+  await playSids(H, [sids[0]]);
+  await expect.poll(() => H.evaluate(() => document.querySelector('.pb')?.textContent ?? '')).toContain('Copper Gate');
+  await expect.poll(() => playing(H), { timeout: 15_000 }).toBe(true);
+});
+
+test('a guest on a small phone: dragging asks for permission first, then a held row moves under the finger, also with reduced motion', async ({ browser }) => {
+  [host, guest] = await Promise.all([device(browser), device(browser, { viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true })]);
+  const [H, G] = [host.page, guest.page];
+  await songs(H, ['Tin Harbour', 'Salt Wire', 'Moth Lantern', 'Dry Lantern'].map((t, i) => tone(DIR, t, 300 + i * 60, 90)));
+  const link = await start(H, 'Desk');
+  await join(G, link, 'Pocket', H);
+  const sids = await share(H);
+  expect(sids).toHaveLength(4);
+  await playSids(H, sids);
+  await expect.poll(async () => (await waiting(G)).length, { timeout: 15_000 }).toBe(3);
+  await G.locator('.ph-dots').tap();
+  await G.locator('.ph-menu').getByText('Queue', { exact: false }).first().tap();
+  const card = G.locator('.pb-qcard');
+  await expect(card.locator('li[data-drag]')).toHaveCount(3);
+  await G.waitForTimeout(500);
+  expect(await G.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const cdp = await G.context().newCDPSession(G);
+  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', x = 0, y = 0) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  /** A finger on the song's title (held) or its handle, as far as the row `onto` is away. True: the row was in the hand. */
+  const pull = async (title: string, onto: string, by: 'row' | 'grip', shot?: string) => {
+    const li = card.locator('li[data-drag]', { hasText: title });
+    await card.locator('.overflow-y-auto').last().evaluate((el) => el.scrollTo(0, el.scrollHeight)); // (at the end nothing rolls near the edge)
+    const f = (await (by === 'grip' ? li.locator('.dr-grip') : li.getByText(title).first()).boundingBox())!;
+    const t = (await card.locator('li[data-drag]', { hasText: onto }).boundingBox())!;
+    const [x, y] = [f.x + Math.min(f.width / 2, 30), f.y + f.height / 2];
+    const end = y + t.y - (await li.boundingBox())!.y; // (one row's way: the row lands where `onto` was)
+    await touch('touchStart', x, y);
+    await G.waitForTimeout(by === 'row' ? 450 : 50);
+    for (let i = 1; i <= 10; i++) await touch('touchMove', x, y + ((end - y) * i) / 10);
+    await G.waitForTimeout(300);
+    const held = (await card.locator('.is-held').count()) === 1 && (await card.locator('.dr-ghost').count()) === 1;
+    if (shot) await G.screenshot({ path: joinPath(import.meta.dirname, '.out', shot) });
+    await touch('touchEnd');
+    await G.waitForTimeout(600);
+    return held;
+  };
+  const [a, b, c] = await waiting(G);
+
+  // Not allowed (the usual rule has no Reorder): nothing moves, and the handle offers to ask the host.
+  expect(await pull(a, b, 'row')).toBe(false);
+  expect(await pull(a, b, 'grip', 'touch-denied.png')).toBe(false);
+  await expect(G.locator('body')).toContainText('allowed “Reorder”');
+  expect(await waiting(H)).toEqual([a, b, c]);
+
+  await H.evaluate(async (src) => (await import(/* @vite-ignore */ src + 'together/hostRules.ts')).hostRules.setPower('P8', true), '/clearsky-music-jukebox/src/');
+  await expect(card.locator('.dr-grip.is-dim')).toHaveCount(0);
+  const song = () => H.evaluate(() => (window as unknown as { __jukeboxLibrary: { queue(): { now?: unknown } | null } }).__jukeboxLibrary.queue()?.now ?? null);
+  const before = await song();
+  expect(await pull(a, b, 'row', 'touch-held.png')).toBe(true);
+  await expect.poll(() => waiting(H)).toEqual([b, a, c]);
+  await G.emulateMedia({ reducedMotion: 'reduce' });
+  expect(await pull(b, c, 'grip')).toBe(true);
+  await expect.poll(() => waiting(H)).toEqual([a, c, b]);
+  await expect.poll(() => waiting(G)).toEqual([a, c, b]);
+  expect(await song()).toEqual(before); // (a drop is not a tap on the row)
+  await expect(card.locator('.is-held, .dr-ghost')).toHaveCount(0);
 });

@@ -4,7 +4,7 @@ import { BYTES_CHANNEL_ID } from '@/together/bytes/attach';
 import { SessionCache } from '@/together/bytes/cache';
 import type { ChannelLike } from '@/together/bytes/channel';
 import { ByteHub } from '@/together/bytes/hub';
-import { AHEAD_SONGS, createSoon, HEAD_BYTES, planAhead, SAFE_S, SOON_MS, WHOLE_MAX_BYTES, type AheadHave } from '@/together/library/ahead';
+import { AHEAD_SONGS, createSoon, HEAD_BYTES, headBytes, MORE_S, NEAR_END_S, planAhead, SAFE_S, soundStart, SOON_MS, WHOLE_MAX_BYTES, type AheadHave } from '@/together/library/ahead';
 import { createGovernor } from '@/together/library/sync';
 import type { LibRow } from '@/together/library/protocol';
 import type { Timeline } from '@/together/library/timeline';
@@ -18,15 +18,57 @@ describe('what to fetch ahead (planAhead)', () => {
     expect(planAhead({ now: { ...now, ahead: SAFE_S - 1 }, next: ['a'], soon: ['b'], have: have({}) })).toBeNull();
     expect(planAhead({ now: { ...now, ahead: 3, toEnd: true }, next: ['a'], soon: [], have: have({}) })?.sid).toBe('a');
   });
-  it('the start of the next song before the rest of the playing one, then the one after, then all of them', () => {
-    const q = { now, next: ['a', 'b', 'c'], soon: [] };
-    expect(planAhead({ ...q, have: have({}) })).toEqual({ sid: 'a', bytes: HEAD_BYTES, prio: 1 });
-    expect(planAhead({ ...q, have: have({ a: { here: HEAD_BYTES } }) })).toEqual({ sid: 'b', bytes: HEAD_BYTES, prio: 1 });
-    const heads = { a: { here: HEAD_BYTES }, b: { here: HEAD_BYTES } };
-    expect(planAhead({ ...q, have: have(heads) })).toEqual({ sid: 'a', bytes: null, prio: 3 });
-    expect(planAhead({ ...q, have: have({ ...heads, a: done }) })).toEqual({ sid: 'b', bytes: null, prio: 3 });
-    expect(planAhead({ ...q, have: have({ a: done, b: done }) })).toBeNull(); // (AHEAD_SONGS: not the whole list)
-    expect(AHEAD_SONGS).toBe(2);
+  const head = HEAD_BYTES;
+  const h = { here: head };
+  it('the start of the next two, then of the next ten once the playing song has a minute; none of them whole', () => {
+    const next = Array.from({ length: 14 }, (_, i) => `n${i}`);
+    const heads: Record<string, Partial<AheadHave>> = {};
+    const got: string[] = [];
+    for (;;) {
+      const it = planAhead({ now: { ...now, ahead: MORE_S, left: 200 }, next, soon: [], have: have(heads) });
+      if (!it) break;
+      expect(it).toMatchObject({ bytes: head, prio: got.length < 2 ? 1 : 3 });
+      got.push(it.sid);
+      heads[it.sid] = h;
+    }
+    expect(got).toEqual(next.slice(0, AHEAD_SONGS));
+    expect(AHEAD_SONGS).toBe(10);
+    expect(planAhead({ now: { ...now, ahead: MORE_S - 1, left: 200 }, next, soon: [], have: have({ n0: h, n1: h }) })).toBeNull();
+  });
+  it('the next song whole only near the end of the playing one, and only that one', () => {
+    const q = { next: ['a', 'b'], soon: [], have: have({ a: h, b: h }) };
+    expect(planAhead({ now: { ...now, left: NEAR_END_S + 1 }, ...q })).toBeNull();
+    expect(planAhead({ now: { ...now, left: NEAR_END_S - 1 }, ...q })).toEqual({ sid: 'a', bytes: null, prio: 3 });
+    expect(planAhead({ now: { ...now, left: NEAR_END_S - 1 }, ...q, have: have({ a: done, b: h }) })).toBeNull();
+  });
+  it('songs on a screen come last and have a budget; one with a huge cover is passed over there, not as the next song', () => {
+    const x = { now: { ...now, left: 200 }, next: ['a'], soon: [], seen: ['v', 'w'] };
+    expect(planAhead({ ...x, have: have({}) })?.sid).toBe('a');
+    expect(planAhead({ ...x, have: have({ a: h }) })).toEqual({ sid: 'v', bytes: head, prio: 3 });
+    expect(planAhead({ ...x, budget: head - 1, have: have({ a: h }) })).toBeNull();
+    const big = { size: 40 * MB, head: 6 * MB };
+    expect(planAhead({ ...x, have: have({ a: h, v: big }) })?.sid).toBe('w');
+    expect(planAhead({ ...x, have: have({ a: big }) })).toEqual({ sid: 'a', bytes: 6 * MB, prio: 1 });
+  });
+  it('the owner of the playing song is gone: nothing to wait for, the next song is fetched at once', () => {
+    expect(planAhead({ now: { ...now, ahead: 5, lost: true }, next: ['a'], soon: [], have: have({}) })?.sid).toBe('a');
+  });
+  it('ten seconds in bytes: whatever is in front of the sound, then the seconds', () => {
+    const plain = headBytes(9_600_000, 240_000, 0); // 320 kbit/s
+    expect(plain).toBeGreaterThan(500_000);
+    expect(plain).toBeLessThan(700_000);
+    expect(headBytes(9_600_000 + 3 * MB, 240_000, 3 * MB)).toBe(plain + 3 * MB); // a cover is not sound
+    expect(headBytes(300_000, 5000, 0)).toBe(300_000);
+    expect(headBytes(9_600_000, 240_000, 0, 1.5)).toBeGreaterThan(plain);
+    const id3 = new Uint8Array(64);
+    id3.set([0x49, 0x44, 0x33, 4, 0, 0, 0, 1, 0, 0]);
+    expect(soundStart(id3)).toBe(10 + 16384);
+    const flac = new Uint8Array(64);
+    flac.set([0x66, 0x4c, 0x61, 0x43, 0, 0, 0, 4, 0, 0, 0, 0, 0x86, 0x10, 0, 0]);
+    expect(soundStart(flac)).toBe(12 + 4 + 0x100000); // (a picture that runs past this block)
+    const mp4 = new Uint8Array(64);
+    mp4.set([0, 0, 0, 16, 0x66, 0x74, 0x79, 0x70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0x6d, 0x6f, 0x6f, 0x76]);
+    expect(soundStart(mp4)).toBe(16 + 2048);
   });
   it('a song somebody is about to play goes first, its start only', () => {
     expect(planAhead({ now, next: ['a'], soon: ['s'], have: have({}) })).toEqual({ sid: 's', bytes: HEAD_BYTES, prio: 1 });
@@ -37,11 +79,10 @@ describe('what to fetch ahead (planAhead)', () => {
     expect(planAhead({ now, next: ['now', 'gone', 'b'], soon: ['now'], have: have({ gone: { over: true } }) })?.sid).toBe('b');
     expect(planAhead({ now, next: ['small'], soon: [], have: have({ small: { size: MB, here: MB, over: true } }) })).toBeNull();
   });
-  it('a huge file: only its start; save data: only the next song; the one before is finished last', () => {
-    expect(planAhead({ now, next: ['big'], soon: [], have: have({ big: { size: WHOLE_MAX_BYTES + 1, here: HEAD_BYTES } }) })).toBeNull();
-    expect(planAhead({ now, next: ['a', 'b'], soon: [], save: true, have: have({ a: done }) })).toBeNull();
-    expect(planAhead({ now, next: ['a'], soon: [], last: 'p', have: have({ a: done, p: { here: 2 * MB } }) })).toEqual({ sid: 'p', bytes: null, prio: 3 });
-    expect(planAhead({ now, next: ['a'], soon: [], last: 'p', have: have({ a: done }) })).toBeNull();
+  it('a huge file: only its start; save data: only the next two', () => {
+    const end = { ...now, left: 10 };
+    expect(planAhead({ now: end, next: ['big'], soon: [], have: have({ big: { size: WHOLE_MAX_BYTES + 1, here: HEAD_BYTES } }) })).toBeNull();
+    expect(planAhead({ now: end, next: ['a', 'b', 'c'], soon: [], seen: ['v'], save: true, have: have({ a: h, b: h }) })).toBeNull();
   });
   it('"about to play" is said once per rest, and forgotten', () => {
     let t = 0;

@@ -1,3 +1,4 @@
+import { useBack } from '@/lib/back';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Track } from '@/library/model';
 import { useLibrary } from '@/library/store';
@@ -268,6 +269,7 @@ function Results({ look, onClose }: { look: SoundLook; onClose: () => void }) {
 export function SoundResultsHost({ look = 'card' }: { look?: SoundLook }) {
   const v = useSoundView();
   const back = useRef<HTMLElement | null>(null);
+  useBack(v !== null, () => soundView.close());
   useEffect(() => {
     if (!v) return;
     back.current = (document.activeElement as HTMLElement | null) ?? null;
