@@ -167,7 +167,13 @@ export default function RemoteQueue() {
   );
 
   // Now: the session's song.
-  const now = session ? { title: session.title, artist: session.artist, coverId: coverOf(session.trackKey, sessionCover(session.sid)), cover: null, by: words(session.owner, adderOf(session)), here: lib?.arrived(session.sid) ?? null } : null;
+  // Until the player has loaded it, what the mix says about it: a block that came later pushed the list down under the
+  // hand (a press meant for a row landed on a heading).
+  const nowSid = lib?.nowNext().now ?? null;
+  const nowRow = nowSid ? lib?.list().rows.find((x) => x.src.some((y) => y.sid === nowSid)) : undefined;
+  const nowSrc = nowRow?.src.find((y) => y.sid === nowSid);
+  const soonNow = nowSid || real.length ? { title: nowRow?.title ?? '…', artist: nowRow?.artist ?? '', coverId: coverOf(nowRow?.key, nowSid ? sessionCover(nowSid) : null), cover: null, by: nowSrc ? words(nowSrc.owner, nowSrc.by) : [], here: nowSid ? (lib?.arrived(nowSid) ?? null) : null } : null;
+  const now = session ? { title: session.title, artist: session.artist, coverId: coverOf(session.trackKey, sessionCover(session.sid)), cover: null, by: words(session.owner, adderOf(session)), here: lib?.arrived(session.sid) ?? null } : soonNow;
   const { hand, list } = drag.hold(partsOf(rows));
   const next = [...hand, ...list];
   const waits = real.length + (q?.more ?? 0);
