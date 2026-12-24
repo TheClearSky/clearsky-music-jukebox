@@ -1,3 +1,4 @@
+import { useBack } from '@/lib/back';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Track } from '@/library/model';
 import { trackId } from '@/library/search';
@@ -45,6 +46,7 @@ export function AddToPlaylistDialog({ track, onClose, opener }: { track: Track; 
   const box = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
+  useBack(true, onClose);
   useEffect(() => {
     const back = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     box.current?.focus({ preventScroll: true });

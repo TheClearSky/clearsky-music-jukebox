@@ -337,6 +337,30 @@ async function setup(opts: { owner?: Parameters<typeof hub>[0]; receiver?: Param
   return { owner, recv, a, b };
 }
 
+describe('a device that holds a whole song serves it when its owner lost it', () => {
+  it('under another id, with the same blocks; not while a block is missing, nor once one is gone', async () => {
+    const data = bytesOf(3.5 * BLOCK_BYTES, 9);
+    const { owner, recv } = await setup();
+    await owner.server.offer('song-lost', new Blob([data]), 'audio/flac');
+    expect(recv.keep('song-lost', 'keep-1')).toBe(false); // nothing of it here
+    await recv.fetcher.open('song-lost', 'owner');
+    await recv.fetcher.whole('song-lost');
+    expect(recv.keep('song-lost', 'keep-1')).toBe(true);
+    owner.server.withdraw('song-lost');
+    const third = hub();
+    const [c, d] = pair();
+    recv.addPeer('p-third', 'third', c);
+    third.addPeer('p-recv2', 'recv', d);
+    third.fetcher.route('song-lost', 'recv', 'keep-1');
+    const m = await third.fetcher.open('song-lost', 'owner');
+    expect(m.sid).toBe('song-lost');
+    expect(same(await blobBytes(await third.fetcher.whole('song-lost')), data)).toBe(true);
+    recv.cache.drop('song-lost');
+    expect(recv.keep('song-lost', 'keep-1')).toBe(false);
+    for (const h of [owner, recv, third]) h.fetcher.end();
+  });
+});
+
 describe('M13 WP-A transport', () => {
   it('reads a range in the middle without fetching the whole file first, then fills the rest', async () => {
     const data = bytesOf(5.5 * BLOCK_BYTES, 3);

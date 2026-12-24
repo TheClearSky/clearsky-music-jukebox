@@ -236,6 +236,10 @@ export class ByteFetcher {
     const dl = this.downloads.get(sid);
     if (dl && !dl.failed && (dl.source !== source || dl.wire !== wire || dl.lostAt !== null)) this.switchTo(dl, source, wire);
   }
+  /** The song comes from another device than its owner now. */
+  routed(sid: string): boolean {
+    return this.routes.has(sid);
+  }
   /** M13 WP-G: this device has the same bytes in its own file: the missing blocks come from it. */
   adopt(sid: string, file: Blob) {
     const dl = this.downloads.get(sid);

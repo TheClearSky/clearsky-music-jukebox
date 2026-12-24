@@ -1,3 +1,4 @@
+import { useBack } from '@/lib/back';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useCollections } from '@/collections/collections';
@@ -148,6 +149,7 @@ export function FacetList({ m, kind, filters, onToggle, autoFocus }: { m: Filter
  */
 export function Popover({ anchor, onClose, children, label, wide, paper }: { anchor: HTMLElement; onClose: () => void; children: ReactNode; label: string; wide?: boolean; paper?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  useBack(true, onClose);
   const root = (anchor.closest('.px-root') as HTMLElement | null) ?? document.body;
   const [pos, setPos] = useState<{ top: number; left: number; caret: number; up: boolean } | null>(null);
   const heldRef = useRef<{ left: number; up: boolean } | null>(null);

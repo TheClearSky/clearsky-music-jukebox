@@ -1,3 +1,4 @@
+import { useBack } from '@/lib/back';
 import { useDecks } from '@/proto/deck';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { reducedMotion } from '@/prefs/prefs';
@@ -323,6 +324,7 @@ function PopoverCard({ s, tab, setTab, leaving }: { s: TogetherState; tab: 'star
     };
   }, []);
   useEscape(!leaving, () => store.set(false));
+  useBack(!leaving, () => store.set(false));
   return (
     <>
       <div className={`pb-scrim tg-pop-scrim${leaving ? ' is-leaving' : ''}`} onClick={() => store.set(false)} aria-hidden />

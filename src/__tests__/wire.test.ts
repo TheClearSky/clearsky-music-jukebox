@@ -12,6 +12,7 @@ const KNOWN: Record<number, string> = {
   3: 'b23d3b1119e73bb5', // 2026-12-21: guest requests carry their page id (once.ts)
   4: '02e7807852bdd108', // 2026-12-22: the stream-only session's messages are gone (option A); every state carries a rising number (newest.ts)
   5: '7bcfcbef055c30ed', // 2026-12-23: `soon`, the songs somebody is about to play (ahead.ts)
+  6: 'e805fa1308474681', // 2026-12-24: the remote queue's Play next part (`h`), moving its songs (`qmove`), who still loads (`wt`), songs on the screens (`see`), songs of members that left (`held`, `was`, `tidy`)
 };
 const fingerprint = () => {
   const shapes = Object.fromEntries(Object.entries(WIRE).sort(([a], [b]) => a.localeCompare(b)).map(([k, s]) => [k, z.toJSONSchema(s, { unrepresentable: 'any', io: 'input' })]));

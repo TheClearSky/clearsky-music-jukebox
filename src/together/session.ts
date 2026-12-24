@@ -493,6 +493,7 @@ export async function removeGuest(id: string): Promise<void> {
   const name = state.guests.find((g) => g.id === id)?.name ?? 'The guest';
   slog('guest removed', { member: id.slice(0, 6) });
   await (await l.room.ready()).kick(id);
+  sessionLib.get()?.forget(id);
   hostEvents.push(`${name} was removed from the session`);
 }
 

@@ -29,6 +29,8 @@ export type Source = LibSource & {
   /** WP-G: its owner is not reachable / waits for a tap to read its files (both can be true; `away` on the wire). */
   drop?: boolean;
   tap?: boolean;
+  /** Its owner left the session, or came back without its files. */
+  lost?: boolean;
   /** The revision that brought it into the list (a member that saw an older list has not seen it). */
   since?: number;
 };
@@ -50,7 +52,8 @@ const wire = (s: Source): LibSource => ({
   ...(s.mh ? { mh: s.mh } : {}),
   snd: { ref: s.snd.ref, ver: s.snd.ver },
   ...(s.by ? { by: s.by } : {}),
-  ...(s.drop ? { away: 'drop' as const } : s.tap ? { away: 'tap' as const } : {}),
+  ...(s.lost ? { away: 'left' as const, ...(s.was ? { was: s.was } : {}) } : s.drop ? { away: 'drop' as const } : s.tap ? { away: 'tap' as const } : {}),
+  ...(s.held && (s.lost || s.drop || s.tap) ? { held: s.held } : {}),
 });
 
 /** The row members see: the entry's words come from its FIRST remaining source. */
@@ -96,7 +99,7 @@ export class SessionIndex {
   /** How many sources `owner` has in the index, and how many of them have not played yet. */
   sharedBy(owner: string): number {
     let n = 0;
-    for (const e of this.entries.values()) for (const s of e.src) if (s.owner === owner) n++;
+    for (const e of this.entries.values()) for (const s of e.src) if (s.owner === owner && !s.lost) n++; // (a lost one is not on its device any more)
     return n;
   }
   waiting(owner: string): number {
@@ -126,6 +129,8 @@ export class SessionIndex {
         continue;
       }
       const e = this.entries.get(key);
+      // The same file is back from somebody: the copy its owner left behind is not needed any more.
+      if (e) for (const s of e.src.filter((x) => x.lost && x.hash === r.hash)) (this.bySid.delete(s.sid), (e.src = e.src.filter((x) => x !== s)));
       const same = e?.src.find((s) => s.owner === owner && s.hash === r.hash);
       if (same) {
         out.refused.push({ sid: r.sid, why: 'dup', as: same.sid }); // F9: the same file from two folders
@@ -224,6 +229,43 @@ export class SessionIndex {
     }
     return n;
   }
+  /** An owner left (or knows its songs no more): its songs stay in the list. Returns how many changed. */
+  setLost(owner: string, was: string, sids?: readonly string[]): number {
+    let n = 0;
+    for (const e of this.entries.values()) {
+      let hit = false;
+      for (const s of e.src) if (s.owner === owner && !s.lost && (!sids || sids.includes(s.sid))) ((s.lost = hit = true), n++, was && (s.was = was.slice(0, 40)));
+      if (hit) this.touch(e.key);
+    }
+    return n;
+  }
+  /** These songs are there again. */
+  found(owner: string, sids: readonly string[]) {
+    for (const sid of sids) {
+      const s = this.source(sid);
+      if (s?.lost && s.owner === owner) ((s.lost = false), this.touch(this.bySid.get(sid)!));
+    }
+  }
+  /** What the host holds of the songs whose owner is away (`null`: nothing of use). True when something changed. */
+  setHeld(of: (s: Source) => LibSource['held'] | null): boolean {
+    let any = false;
+    for (const e of this.entries.values())
+      for (const s of e.src) {
+        const h = s.lost || s.drop || s.tap ? (of(s) ?? undefined) : undefined;
+        if (h?.sid === s.held?.sid && h?.share === s.held?.share) continue;
+        s.held = h;
+        any = true;
+        this.touch(e.key);
+      }
+    return any;
+  }
+  /** Take out every copy `gone` says yes to; the sids that went, by owner. */
+  sweep(gone: (s: Source) => boolean): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    for (const e of this.entries.values()) for (const s of e.src) if (gone(s)) out.set(s.owner, [...(out.get(s.owner) ?? []), s.sid]);
+    for (const [owner, sids] of out) this.unshare(owner, sids);
+    return out;
+  }
   /** WP-G: every owner in the index. */
   owners(): Set<string> {
     const out = new Set<string>();
@@ -246,7 +288,7 @@ export class SessionIndex {
     this.entries.clear();
     this.bySid.clear();
     for (const e of ok) {
-      this.entries.set(e.key, { key: e.key, src: e.src.map((s) => ({ ...s, drop: false })) });
+      this.entries.set(e.key, { key: e.key, src: e.src.map((s) => ({ ...s, drop: false, held: undefined })) });
       for (const s of e.src) this.bySid.set(s.sid, e.key);
     }
     this.rowsCache = null;

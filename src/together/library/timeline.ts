@@ -31,12 +31,15 @@ export const PHASES = ['idle', 'gate', 'play', 'pause'] as const;
 export type Phase = (typeof PHASES)[number];
 export const FOLLOW_STATES = ['off', 'idle', 'loading', 'ready', 'waiting', 'playing', 'buffering', 'paused', 'unplayable'] as const;
 export type FollowState = (typeof FOLLOW_STATES)[number];
-export const CTL_OPS = ['play', 'pause', 'toggle', 'seek', 'next', 'prev', 'list', 'nextup', 'add', 'qnow', 'qnext', 'qout', 'qclear', 'shuffle', 'repeat'] as const;
+export const CTL_OPS = ['play', 'pause', 'toggle', 'seek', 'next', 'prev', 'list', 'nextup', 'add', 'qnow', 'qnext', 'qout', 'qclear', 'qmove', 'shuffle', 'repeat'] as const;
 export type CtlOp = (typeof CTL_OPS)[number];
 /** The ops that carry songs (`sids`): play this list now / play these next / put these at the end. */
 export const LIST_OPS: ReadonlySet<CtlOp> = new Set(['list', 'nextup', 'add']);
-/** Changes to the remote queue (`sids[0]` = which song): play it now / next / take it out; empty it. */
-export const QUEUE_OPS: ReadonlySet<CtlOp> = new Set(['qnow', 'qnext', 'qout', 'qclear']);
+/** Changes to the remote queue (`sids[0]` = which song): play it now / next / take it out; empty it; move it to behind
+ *  `sids[1]` (absent: to the very front), `on` = into "Play next" (else back into the list). */
+export const QUEUE_OPS: ReadonlySet<CtlOp> = new Set(['qnow', 'qnext', 'qout', 'qclear', 'qmove']);
+export type QueueEdit = 'now' | 'next' | 'out' | 'clear' | 'move';
+export type QueueSpot = { /** The waiting song it goes behind; null: right after the playing one. */ after: string | null; /** Into "Play next" (true) or into the list (false). */ hand: boolean };
 
 const seqN = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const reqId = z.number().int().min(0).max(0x7fffffff);
@@ -77,9 +80,15 @@ const Tl = z.object({
   qr: z.number().int().min(0).optional(),
   /** Songs somebody in the room is about to play: every device fetches their start (ahead.ts). */
   soon: z.array(sidStr).max(3).optional(),
+  /** Devices that still wait for bytes of this song (the screens say who). */
+  wt: z.array(z.string().min(1).max(64)).max(8).optional(),
 });
+/** Songs on a member's screen, at rest (member -> host), and everybody's (host -> all): their start is fetched (ahead.ts). */
+export const SEE_MAX = 8;
+export const SEE_ALL = 12;
+const See = z.object({ t: z.literal('see'), v: z.literal(1), sids: z.array(sidStr).max(SEE_ALL) });
 /** One song that waits in the remote queue: enough to draw its row without the library page it is on. */
-const QRow = z.object({ sid: sidStr, ti: z.string().max(QROW_CHARS), ar: z.string().max(QROW_CHARS), ms: z.number().min(0), ow: z.string().min(1).max(64), /** Who queued it (its effects play). */ by: z.string().min(1).max(64).optional() });
+const QRow = z.object({ sid: sidStr, ti: z.string().max(QROW_CHARS), ar: z.string().max(QROW_CHARS), ms: z.number().min(0), ow: z.string().min(1).max(64), /** Who queued it (its effects play). */ by: z.string().min(1).max(64).optional(), /** Queued by hand (absent: a song of the list that plays). */ h: z.literal(true).optional() });
 export type QRow = z.infer<typeof QRow>;
 /** host -> everyone: the songs that wait (2026-12-20, the Queue card's Remote side): after the playing one / behind the
  *  host's own song / behind its whole list. `more` = songs that did not fit. */
@@ -127,14 +136,15 @@ const Ctl = z.object({
   sec: sec.optional(),
   sids: z.array(sidStr).max(200).optional(),
   index: z.number().int().min(0).max(200).optional(),
-  /** shuffle: on or off. list: these come already shuffled (true) or are to play in this order (false). */
+  /** shuffle: on or off. list: these come already shuffled (true) or are to play in this order (false). qmove: into
+   *  "Play next" (true) or into the list (false). */
   on: z.boolean().optional(),
   /** repeat: which. */
   mode: z.enum(REPEATS).optional(),
 });
 /** host -> member: the answer to a ctl. */
 const Ack = z.object({ t: z.literal('ack'), v: z.literal(1), id: reqId, ok: z.boolean(), need: z.string().regex(/^P\d{1,2}$/).optional(), why: z.enum(['not-allowed', 'nothing', 'bad-request', 'cap']).optional() });
-export const SyncMsgSchema = z.discriminatedUnion('t', [Tl, St, Ctl, Ack, Ql, Qg]).refine(fits, 'sync message too large');
+export const SyncMsgSchema = z.discriminatedUnion('t', [Tl, St, Ctl, Ack, Ql, Qg, See]).refine(fits, 'sync message too large');
 export const TimelineSchema = Tl;
 export type SyncMsg = z.infer<typeof SyncMsgSchema>;
 export type Timeline = z.infer<typeof Tl>;

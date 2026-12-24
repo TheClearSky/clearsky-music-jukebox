@@ -1,3 +1,6 @@
+import { useLeaveGuard } from '@/lib/back';
+import { toast } from '@/proto/kit';
+import { usePlayerSel } from '@/player/player';
 import { ProtoA3 } from '@/proto/ProtoA3';
 import { sectionsAddon } from '@/sections/loading';
 import { BarSectionsButton, SectionsKey } from '@/sections/toggles';
@@ -100,6 +103,7 @@ const APP_PHONE: PhoneSlots | undefined = menuSlots({ transport: true });
  * 2026-12-19): the default is APP_FILTER_SAVE in collections/FilterSave.tsx (a · a "Your filters" line under the "+ Filter"
  * sentence + a Save key in the All filters sheet); round m11r3 boards pass `filterSave` to show the other places. */
 export function App({ folderLook, startTab, queueSave = APP_QUEUE_SAVE, startQueue, filterSave = APP_FILTER_SAVE }: { folderLook?: FolderLook; startTab?: 'songs' | 'playlists'; queueSave?: QueueSaveLook; startQueue?: boolean; filterSave?: FilterSaveLook } = {}) {
+  useLeaveGuard(usePlayerSel((s) => s.playing), () => toast('Press Back again to leave'));
   const shell = chatShellProps(APP_CHAT, APP_LYRICS, APP_SECTIONS, APP_LYRICS_SHEET);
   return (
     <div className="h-full">

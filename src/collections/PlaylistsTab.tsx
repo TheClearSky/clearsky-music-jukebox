@@ -1,3 +1,4 @@
+import { useBack } from '@/lib/back';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Track } from '@/library/model';
 import { useLibrary } from '@/library/store';
@@ -795,6 +796,7 @@ export function PlaylistPageHost({ inShell }: { inShell?: boolean }) {
   const back = useRef<HTMLElement | null>(null);
   const isOpen = !!data;
   useEffect(() => playlistsView.host(), []);
+  useBack(isOpen, () => playlistsView.close());
   useEffect(() => {
     if (!isOpen) return;
     back.current = (document.activeElement as HTMLElement | null) ?? null;

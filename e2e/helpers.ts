@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join as joinPath } from 'node:path';
-import { expect, type Browser, type Page } from '@playwright/test';
+import { expect, type Browser, type BrowserContextOptions, type Page } from '@playwright/test';
 
 /** The app's own modules, as the dev server serves them (the tests read stores through them, never change state). */
 export const SRC = '/clearsky-music-jukebox/src/';
@@ -33,11 +33,11 @@ export function tone(dir: string, title: string, hz: number, seconds = 20): stri
 export type Device = { page: Page; errors: string[] };
 
 /** A device: its own browser profile (storage), the app open, ready for Listen together. */
-export async function device(browser: Browser): Promise<Device> {
-  const ctx = await browser.newContext();
+export async function device(browser: Browser, opts?: BrowserContextOptions): Promise<Device> {
+  const ctx = await browser.newContext(opts);
   await ctx.addInitScript(() => {
     try {
-      localStorage.setItem('clearsky-music-jukebox-session-share-ok-v2', '1');
+      localStorage.setItem('clearsky-music-jukebox-session-share-ok-v3', '1');
     } catch {
       /* no storage */
     }

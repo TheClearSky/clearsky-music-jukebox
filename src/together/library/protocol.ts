@@ -110,9 +110,18 @@ export const SourceSchema = z.object({
   /** Who added it, when not its owner. */
   by: memberStr.optional(),
   /** WP-G: listed but not available now: its owner dropped (it may come back), or waits for a tap to read its files. */
-  away: z.enum(['drop', 'tap']).optional(),
+  away: z.enum(['drop', 'tap', 'left']).optional(),
+  /** Its owner left: the name it had (it is not in the room any more). */
+  was: text(40).optional(),
+  /** Its owner is away, and the host holds the song from its start on: who serves it, under which id, and how much (0..1). */
+  held: z.object({ sid: sidStr, owner: memberStr, share: z.number().min(0).max(1) }).optional(),
 });
 export type LibSource = z.infer<typeof SourceSchema>;
+/** A song whose owner is away plays from what the host holds when that is all of it, or this much from its start. */
+export const HELD_MIN_S = 30;
+export const heldPlays = (s: Pick<LibSource, 'held'>, ms: number) => !!s.held && (s.held.share >= 1 || (s.held.share * ms) / 1000 >= HELD_MIN_S);
+/** Nobody can play this copy now. */
+export const outOfReach = (s: Pick<LibSource, 'away' | 'held'>, ms: number) => !!s.away && !heldPlays(s, ms);
 
 /** One entry (one song) of the session library. */
 export const LibRowSchema = z.object({
@@ -165,7 +174,9 @@ const Src = z.object({ t: z.literal('src'), v: z.literal(1), id: reqId, n: rev, 
 /** The remote mix becomes these songs: every other one goes, whoever shared it (the host decides: "Clear" power). */
 /** `rev`: the list its sender saw: a song shared after that stays (absent: every song counts). Answered by an ack. */
 const Only = z.object({ t: z.literal('only'), v: z.literal(1), id: reqId, rev: rev.optional(), keep: z.array(sidStr).min(1).max(400) });
-export const LibUpSchema = z.discriminatedUnion('t', [Share, Unshare, Page, Find, WReq, WAns, WAdd, WFound, SndV, SndSet, Unp, Src, Only]).refine(fits, 'library message too large');
+/** Every song nobody can play now goes out of the mix ("Clear" power). Answered by an ack (`gone` = how many). */
+const Tidy = z.object({ t: z.literal('tidy'), v: z.literal(1), id: reqId });
+export const LibUpSchema = z.discriminatedUnion('t', [Share, Unshare, Page, Find, WReq, WAns, WAdd, WFound, SndV, SndSet, Unp, Src, Only, Tidy]).refine(fits, 'library message too large');
 export type LibUp = z.infer<typeof LibUpSchema>;
 
 /* ---------------- host -> member ---------------- */

@@ -1,3 +1,4 @@
+import { useBack } from '@/lib/back';
 import { useEffect, useRef, useState } from 'react';
 import { prefs, usePrefs } from '@/prefs/prefs';
 import { toast } from '@/proto/kit';
@@ -97,6 +98,7 @@ export function LineMenu() {
       document.removeEventListener('pointerup', cancel);
     };
   }, []);
+  useBack(!!at, () => setAt(null));
   useEffect(() => {
     if (!at) return;
     const close = (e: Event) => !(e.target instanceof Element && e.target.closest('.sx-tg-menu')) && setAt(null);

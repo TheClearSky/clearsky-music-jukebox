@@ -17,7 +17,7 @@ import { z } from 'zod';
  * (for VER_GIVE_UP_MS at most: a build from before the handshake never answers), and a member that says its version
  * AGAIN has not heard this page's: it gets an answer.
  */
-export const PROTO = 5; // 5 (2026-12-23): `soon`, the songs somebody is about to play (library/ahead.ts); the song channel's id is 1000 (bytes/attach.ts). 3 (2026-12-21): guest requests carry their page id `e` (once.ts). 4 (2026-12-22): the stream-only session's messages are gone (jb.env, jb.q, page, rows, find, found, edit; asks carry no edit); every state message carries a rising number (newest.ts)
+export const PROTO = 6; // 6 (2026-12-24): songs of the remote queue say whether they were queued by hand (`h`), and can be moved (`qmove`); who still loads (`wt`), songs on the screens (`see`), songs of members that left (`held`, `was`, `tidy`). 5 (2026-12-23): `soon`, the songs somebody is about to play (library/ahead.ts); the song channel's id is 1000 (bytes/attach.ts). 3 (2026-12-21): guest requests carry their page id `e` (once.ts). 4 (2026-12-22): the stream-only session's messages are gone (jb.env, jb.q, page, rows, find, found, edit; asks carry no edit); every state message carries a rising number (newest.ts)
 export const VER_CHANNEL = 'jb.ver';
 export const VER_WAIT_MS = 8000;
 export const VER_RESEND_MS = 2000;

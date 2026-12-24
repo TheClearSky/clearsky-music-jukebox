@@ -33,6 +33,14 @@
 .ss-data i { display: block; height: 100%; background: #d9a93c; transform-origin: left; transition: transform .6s linear; }
 [data-motion='reduced'] .ss-data i { transition: none; }
 
+/* a device still waits for the playing song: who, and stripes that run from right to left */
+.ss-wait { position: relative; }
+.ss-wait-w { color: #ffc93d; }
+.ss-wait-w b { font-weight: 700; color: #ffd970; }
+.ss-wait-b { display: block; height: 3px; margin-top: 5px; max-width: 420px; border-radius: 2px; background: repeating-linear-gradient(115deg, #ffc93d 0 8px, #6a3fc4 8px 16px); background-size: 17.66px 100%; animation: ss-wait .7s linear infinite; }
+@keyframes ss-wait { to { background-position-x: -17.66px; } }
+[data-motion='reduced'] .ss-wait-b { animation: none; }
+
 /* a key the host has not allowed (a tap offers to ask) */
 .px-ibtn.is-dim, .px-play.is-dim, .ph-key.is-dim { opacity: .55; }
 

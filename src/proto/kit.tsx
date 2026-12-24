@@ -3,6 +3,8 @@
  * transport, stage). The prototypes differ in layout, navigation and skin; the behaviour lives here once.
  * New MIT code written to the ClearSky rules (design-lessons-clearsky.md); nothing copied.
  */
+import { useBack } from '@/lib/back';
+import { useDragRows } from './dragRows';
 import { paletteVars, useNowPalette } from '@/theme/nowPalette';
 import { Fragment, lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
@@ -317,6 +319,7 @@ export const I = {
   more: svg(<path d="M4 12a2 2 0 1 0 4 0 2 2 0 0 0-4 0zM10 12a2 2 0 1 0 4 0 2 2 0 0 0-4 0zM16 12a2 2 0 1 0 4 0 2 2 0 0 0-4 0z" />, true),
   heart: svg(<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" />),
   heartOn: svg(<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" />, true),
+  grip: svg(<path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" strokeWidth={2.6} />),
   up: svg(<path d="M12 19V5M6 11l6-6 6 6" />),
   home: svg(<path d="M4 11l8-7 8 7M6 9.5V20h12V9.5" />),
   stage: svg(<path d="M12 3l1.8 5.4L19 10l-5.2 1.6L12 17l-1.8-5.4L5 10l5.2-1.6zM18.5 16l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z" />),
@@ -466,6 +469,7 @@ export function SongMenu({ t, onArtist }: { t: Track; onArtist?: (name: string) 
   const { likes, playlists } = useCollections();
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  useBack(!!open, () => setOpen(null));
   useEffect(() => {
     if (!open) return;
     const close = (e: Event) => {
@@ -681,6 +685,13 @@ export function ArtistLinks({ t, onArtist, className = '' }: { t: Track; onArtis
 const LEFT_CAP = 200;
 const PREVIEW_CAP = 20;
 
+/** The handle a queue row is dragged by (dragRows.ts); Up and Down move the row from the keyboard. `no`: not allowed. */
+export const Grip = ({ title, no }: { title: string; no?: string }) => (
+  <button type="button" className={`dr-grip${no ? ' is-dim' : ''}`} aria-label={no ? `Move ${title}: ${no}` : `Move ${title}: drag it, or use Up and Down`} title={no}>
+    <I.grip size={18} />
+  </button>
+);
+
 /** `from` (M5): replaces the "Playing from ‹label›" line (the Queue card's button that opens the playlist). */
 export function QueuePanel({ onArtist, compact, from, bare }: { onArtist?: (name: string) => void; compact?: boolean; from?: ReactNode; /** Only the rows: inside the Queue card's Remote side. */ bare?: boolean }) {
   const q = useOwnQueue();
@@ -707,11 +718,22 @@ export function QueuePanel({ onArtist, compact, from, bare }: { onArtist?: (name
     const ids = player.clearUpNext();
     if (ids.length) toast(`Cleared ${ids.length}`, { label: 'Undo', run: () => player.restoreUpNext(ids) });
   };
-  const row = (r: QueueRow, k: number) => {
+  // "Added by you" can be dragged into another order. A song may wait twice there: its key says which copy.
+  const drag = useDragRows({
+    onMove(order) {
+      const now = player.ownQueue().upNext;
+      const ids = order.map((k) => k.slice(k.indexOf('#') + 1));
+      if (now.length === ids.length && [...now].sort().join('\n') === [...ids].sort().join('\n')) player.restoreUpNext(ids); // (else: a song started meanwhile)
+    },
+  });
+  const added = drag.hold(v.added);
+  const copyOf = (list: readonly QueueRow[], i: number) => list.slice(0, i).filter((x) => x.id === list[i].id).length;
+  const row = (r: QueueRow, k: number, grip?: string) => {
     const s = byId.get(r.id);
     if (!s) return null;
     return (
-      <li key={`${r.kind}-${r.id}-${r.i}`} className={`px-q-row ${r.dup ? 'is-dim' : ''}`} style={{ ['--i' as string]: Math.min(k, 12) }}>
+      <li key={grip ?? `${r.kind}-${r.id}-${r.i}`} data-drag={grip} className={`px-q-row ${r.dup ? 'is-dim' : ''}`} style={{ ['--i' as string]: Math.min(k, 12) }}>
+        {grip && <Grip title={s.title} />}
         <button type="button" onClick={() => void jump(k)} className="flex min-w-0 flex-1 items-center gap-3 text-left" aria-label={`Play ${s.title} now`}>
           <Cover coverId={s.coverId} size={36} label={s.title} />
           <span className="min-w-0">
@@ -794,7 +816,9 @@ export function QueuePanel({ onArtist, compact, from, bare }: { onArtist?: (name
                 Clear
               </button>
             </p>
-            <ol>{v.added.map((r, i) => row(r, nF + i))}</ol>
+            <ol ref={drag.ref} className="dr-list">
+              {added.map((r, i) => row(r, nF + i, `${copyOf(added, i)}#${r.id}`))}
+            </ol>
           </>
         )}
         {v.left.length > 0 && (
@@ -1183,6 +1207,7 @@ export function NowPlayingOverlay({ onClose, onQueue, onArtist, stageVariant, ad
     document.documentElement.dataset.npOpen = '';
     return () => void delete document.documentElement.dataset.npOpen;
   }, []);
+  useBack(true, onClose);
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', k);

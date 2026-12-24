@@ -1,8 +1,9 @@
-import { useMemo, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { sessionCover } from '@/library/sessionCovers';
 import { useLibrary } from '@/library/store';
 import { usePlayerSel } from '@/player/player';
-import { Cover, formatDuration, I } from '@/proto/kit';
+import { useDragRows } from '@/proto/dragRows';
+import { Cover, formatDuration, Grip, I } from '@/proto/kit';
 import { adderOf } from '../../library/remotePlay';
 import { soonProps } from './menu';
 import { ByTag } from '../GuestTag';
@@ -21,13 +22,15 @@ import './mix.css';
  * here.
  *
  *   now playing                the session's song
- *   Next                       remote mix songs that wait after it
- *   When it is over            remote mix songs behind the whole list
+ *   Play next                  songs somebody queued with Play next: always before the list
+ *   Next from the remote mix   the songs of the list still to come
+ *
+ * 2026-12-24: both parts are one list to drag in, so a song can go from one into the other (proto/dragRows.ts).
  *
  * Host: everything is allowed. Guest: each key needs its permission; a key that is not allowed is dim and offers to ask.
  */
-type RowP = { title: string; artist: string; ms: number; coverId: string | null; by: ByPart[]; here: number | null; onPlay?: () => void; keys?: ReactNode; i: number; /** A song that waits: its start is fetched when somebody is about to tap it. */ sid?: string };
-function Row({ title, artist, ms, coverId, by, here, onPlay, keys, i, sid }: RowP) {
+type RowP = { title: string; artist: string; ms: number; coverId: string | null; by: ByPart[]; here: number | null; onPlay?: () => void; keys?: ReactNode; grip?: ReactNode; i: number; /** A song that waits: its start is fetched when somebody is about to tap it. */ sid?: string };
+function Row({ title, artist, ms, coverId, by, here, onPlay, keys, grip, i, sid }: RowP) {
   const main = (
     <>
       <Cover coverId={coverId} size={36} label={title} />
@@ -42,7 +45,8 @@ function Row({ title, artist, ms, coverId, by, here, onPlay, keys, i, sid }: Row
     </>
   );
   return (
-    <li {...(sid ? soonProps(sid) : {})} className="px-q-row relative" style={{ ['--i' as string]: Math.min(i, 12) }}>
+    <li {...(sid ? soonProps(sid) : {})} data-drag={sid} className="px-q-row relative" style={{ ['--i' as string]: Math.min(i, 12) }}>
+      {grip}
       {onPlay ? (
         <button type="button" onClick={onPlay} className="flex min-w-0 flex-1 items-center gap-3 text-left" aria-label={`Play ${title} now`}>
           {main}
@@ -59,6 +63,21 @@ function Row({ title, artist, ms, coverId, by, here, onPlay, keys, i, sid }: Row
       )}
     </li>
   );
+}
+
+/** The headings between the parts, as keys in the dragged order. */
+const NEXT = 'head:next';
+const LIST = 'head:list';
+/** The songs in front that were queued by hand, and the rest. */
+export const partsOf = (rows: readonly QRow[]) => {
+  const n = rows.findIndex((x) => !x.h);
+  return n < 0 ? { hand: [...rows], list: [] } : { hand: rows.slice(0, n), list: rows.slice(n) };
+};
+/** After a drop: which song it now goes behind, and into which part. */
+export function spotOf(order: readonly string[], sid: string): { after: string | null; hand: boolean } {
+  const at = order.indexOf(sid);
+  const list = order.indexOf(LIST);
+  return { after: order.slice(0, at).filter((k) => k !== NEXT && k !== LIST).at(-1) ?? null, hand: list < 0 || at < list };
 }
 
 export default function RemoteQueue() {
@@ -92,6 +111,27 @@ export default function RemoteQueue() {
     </button>
   );
 
+  // The order just dropped, until the host's queue says so itself (a guest's request takes a moment, or is refused).
+  const [dropped, setDropped] = useState<{ rows: QRow[]; rev: string } | null>(null);
+  const rev = q ? `${q.epoch}|${q.rev}` : '';
+  const real = [...(q?.next ?? []), ...(q?.song ?? [])];
+  const rows = dropped && dropped.rev === rev ? dropped.rows : real;
+  useEffect(() => {
+    if (!dropped) return;
+    const t = setTimeout(() => setDropped(null), 3000);
+    return () => clearTimeout(t);
+  }, [dropped]);
+  const drag = useDragRows({
+    can: () => may('move'),
+    denied: (sid) => run('move', `move “${rows.find((x) => x.sid === sid)?.ti ?? 'a song'}” in the queue`, () => {}),
+    onMove(order, sid) {
+      const spot = spotOf(order, sid);
+      const by = new Map(rows.map((x) => [x.sid, x]));
+      const next = order.flatMap((k) => by.get(k) ?? []).map((x) => (x.sid === sid ? { ...x, h: spot.hand ? (true as const) : undefined } : x));
+      // (a song that started or left while it was dragged: the real order stays)
+      if (lib?.editQueue('move', sid, spot) && !isHost) setDropped({ rows: next, rev });
+    },
+  });
   const mixRow = (x: QRow, i: number, first: boolean) => {
     const edit = (a: GuestAction, op: 'now' | 'next' | 'out', what: string) => run(a, what, () => void lib?.editQueue(op, x.sid));
     return (
@@ -105,6 +145,7 @@ export default function RemoteQueue() {
         coverId={coverOf(keyOf(x.sid), sessionCover(x.sid))}
         by={words(x.ow, x.by)}
         here={lib?.arrived(x.sid) ?? null}
+        grip={<Grip title={x.ti} no={may('move') ? undefined : `not allowed yet, ask ${host}`} />}
         onPlay={() => edit('now', 'now', `play “${x.ti}” now`)}
         keys={
           <>
@@ -116,22 +157,21 @@ export default function RemoteQueue() {
     );
   };
   const sec = (title: string, n: number, extra?: ReactNode) => (
-    <p className="px-qsec">
+    <>
       <span className="px-qsub">
         {title}
         {n > 0 ? ` · ${n}` : ''}
       </span>
       {extra}
-    </p>
+    </>
   );
 
   // Now: the session's song.
   const now = session ? { title: session.title, artist: session.artist, coverId: coverOf(session.trackKey, sessionCover(session.sid)), cover: null, by: words(session.owner, adderOf(session)), here: lib?.arrived(session.sid) ?? null } : null;
-  const next = [...(q?.next ?? []), ...(q?.song ?? [])];
-  const end = q?.end ?? [];
-  const waits = next.length + end.length + (q?.more ?? 0);
+  const { hand, list } = drag.hold(partsOf(rows));
+  const next = [...hand, ...list];
+  const waits = real.length + (q?.more ?? 0);
   const people = lib?.people().length ?? 2;
-  const list = isHost ? 'your playlist' : `${host}’s playlist`;
   if (!now && !waits) return <p className="px-4 py-3 text-sm text-lilac">Nothing plays for everyone yet. Play a song, or add some to the remote queue.</p>;
   return (
     <div className="min-h-0 flex-1 overflow-y-auto pb-2">
@@ -141,6 +181,14 @@ export default function RemoteQueue() {
         </p>
         <p className="px-qmeta">
           {waits === 1 ? '1 song' : `${waits} songs`} after this one{modes?.shuffle ? ' · Shuffled' : ''}{modes && modes.repeat !== 'off' ? (modes.repeat === 'one' ? ' · Repeat one' : ' · Repeat all') : ''} · {people} devices
+          {waits > 0 && (
+            <>
+              {' · '}
+              <button type="button" className={`px-qlink${may('clear') ? '' : ' is-dim'}`} onClick={() => run('clear', 'clear the remote queue', () => void lib?.editQueue('clear'))}>
+                Clear all
+              </button>
+            </>
+          )}
         </p>
       </div>
       {now && (
@@ -158,22 +206,18 @@ export default function RemoteQueue() {
         </div>
       )}
       {next.length > 0 && (
-        <>
-          {sec(
-            'Next from the remote mix',
-            next.length,
-            <button type="button" className={`px-qlink${may('clear') ? '' : ' is-dim'}`} onClick={() => run('clear', 'clear the remote queue', () => void lib?.editQueue('clear'))}>
-              Clear
-            </button>,
+        <ol ref={drag.ref} className="dr-list">
+          <li key={NEXT} data-fixed="" data-key={NEXT} className="px-qsec">
+            {sec('Play next', hand.length, hand.length ? undefined : <span className="dr-hint">{may('move') ? 'Drag songs up here' : 'Songs queued with Play next'}</span>)}
+          </li>
+          {hand.map((x, i) => mixRow(x, i, i === 0))}
+          {list.length > 0 && (
+            <li key={LIST} data-fixed="" data-key={LIST} className="px-qsec">
+              {sec('Next from the remote mix', list.length)}
+            </li>
           )}
-          <ol>{next.map((x, i) => mixRow(x, i, i === 0))}</ol>
-        </>
-      )}
-      {end.length > 0 && (
-        <>
-          {sec(`When ${list} is over`, end.length)}
-          <ol>{end.map((x, i) => mixRow(x, i, false))}</ol>
-        </>
+          {list.map((x, i) => mixRow(x, hand.length + i, false))}
+        </ol>
       )}
       {(q?.more ?? 0) > 0 && <p className="px-qend">+{q!.more} more</p>}
       {inSession && <p className="px-qend">{modes?.repeat === 'one' ? 'This song repeats' : modes?.repeat === 'all' ? 'Then the whole list again' : 'Then the music stops'}</p>}

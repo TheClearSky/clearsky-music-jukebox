@@ -1,3 +1,4 @@
+import { useBack } from '@/lib/back';
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { folderPlaylists } from '@/library/copies';
@@ -17,7 +18,7 @@ import './session.css';
  * what was not taken with the reason. From a song's menu ("Add to remote mix") it starts at once.
  */
 /** v2 (2026-12-20): the words now also say that a host's playlist goes into the mix by itself, so it is asked once more. */
-export const CONSENT_KEY = 'clearsky-music-jukebox-session-share-ok-v2';
+export const CONSENT_KEY = 'clearsky-music-jukebox-session-share-ok-v3';
 export const consented = () => {
   try {
     return localStorage.getItem(CONSENT_KEY) === '1';
@@ -80,6 +81,7 @@ export function ShareDialog({ songs, onClose, done }: { songs: readonly Track[] 
 
   const close = useRef(onClose);
   close.current = () => ((stop.current = true), onClose());
+  useBack(true, () => close.current());
   useEffect(() => {
     if (!lib) onClose(); // the session ended
   }, [lib]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -193,7 +195,7 @@ export function ShareDialog({ songs, onClose, done }: { songs: readonly Track[] 
           <div className="mt-3 grid gap-2 text-sm text-paper">
             <p>The songs you pick play on everyone’s device in this session. Each device fetches a song from yours when it is about to play.</p>
             <p className="text-lilac">They see its title, artist, album and length, never your folders or file names.</p>
-            <p className="text-lilac">Anyone here can keep a copy of a song you add. It stops when you leave or the session ends.</p>
+            <p className="text-lilac">Anyone here can keep a copy of a song you add. After you leave, what already reached the host can still be played there until the session ends.</p>
             {lib?.isHost && <p className="text-lilac">You started the session, so from now on the playlist you are playing (up to 100 songs) goes into the mix by itself.</p>}
             <div className="mt-2 flex justify-end gap-2">
               <button type="button" className="px-pill" onClick={() => close.current()}>

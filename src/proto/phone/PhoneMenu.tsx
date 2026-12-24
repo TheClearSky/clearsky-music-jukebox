@@ -1,3 +1,4 @@
+import { useBack } from '@/lib/back';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { player, useQueue, useTrack } from '@/player/player';
@@ -23,6 +24,7 @@ export function usePopup() {
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLDivElement>(null);
+  useBack(open, () => setOpen(false));
   useEffect(() => {
     if (!open) return;
     const away = (e: Event) => !box.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node) && setOpen(false);

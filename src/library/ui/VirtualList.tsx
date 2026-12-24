@@ -20,7 +20,7 @@ export function windowRange(scrollTop: number, viewH: number, n: number, rowHeig
   return { first: Math.max(0, Math.floor(top / rowHeight) - overscan), last: Math.min(n, Math.ceil(shown / rowHeight) + overscan) };
 }
 
-export function VirtualList<T>({ items, rowHeight, render, overscan = 8, className, itemKey, anchor = false, head }: {
+export function VirtualList<T>({ items, rowHeight, render, overscan = 8, className, itemKey, anchor = false, head, onRest }: {
   items: readonly T[];
   rowHeight: number;
   render: (item: T, index: number) => ReactNode;
@@ -29,7 +29,12 @@ export function VirtualList<T>({ items, rowHeight, render, overscan = 8, classNa
   itemKey?: (item: T) => string;
   anchor?: boolean;
   head?: ReactNode;
+  /** The rows really in view [first, last), once the list has not moved for half a second (also when it first shows, and
+   *  when its items change). */
+  onRest?: (first: number, last: number) => void;
 }) {
+  const rest = useRef(onRest);
+  rest.current = onRest;
   const ref = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const hasHead = head !== undefined && head !== null && head !== false;
@@ -56,6 +61,22 @@ export function VirtualList<T>({ items, rowHeight, render, overscan = 8, classNa
       ro.disconnect();
     };
   }, [items.length, rowHeight, overscan, hasHead]); // rangeAt reads only rowHeight, overscan and the head
+
+  const wantsRest = !!onRest;
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !wantsRest) return;
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const say = () => {
+      if (document.hidden || !el.clientHeight) return;
+      const { first, last } = windowRange(el.scrollTop, el.clientHeight, items.length, rowHeight, 0, headH(el));
+      if (last > first) rest.current?.(first, last);
+    };
+    const wait = () => (clearTimeout(t), (t = setTimeout(say, 500)));
+    wait();
+    el.addEventListener('scroll', wait, { passive: true });
+    return () => (clearTimeout(t), el.removeEventListener('scroll', wait));
+  }, [items, rowHeight, wantsRest, hasHead]); // (headH reads only the refs)
 
   const prev = useRef({ items, anchor });
   useLayoutEffect(() => {

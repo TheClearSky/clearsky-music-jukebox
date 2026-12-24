@@ -1,7 +1,11 @@
+import { useBack } from '@/lib/back';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { readTrackFile } from '@/analysis/files';
 import type { Track } from '@/library/model';
+import { SESSION_FOLDER } from '@/player/sessionTrack';
+import { sessionLib } from '@/together/sessionLib';
+import { adderSound, sessionFile } from './sessionSong';
 import { HIGHCUT, LOWCUT, PRESETS, fmtPitch, isNeutral, useSound, type Sound } from '@/player/sound';
 import { downloadFileName, speedNote, type DownloadFormat } from './naming';
 import { opusSupported, OPUS_BITRATE } from './opus';
@@ -27,7 +31,7 @@ export const DEFAULT_FORMAT: DownloadFormat = 'opus';
 /** DL2 default: the file sounds exactly as heard. */
 export const DEFAULT_INCLUDE_SPEED_PITCH = true;
 
-const PHASE_TEXT: Record<Phase, string> = { read: 'Reading the file', decode: 'Decoding', render: 'Applying the effects', encode: 'Encoding' };
+const PHASE_TEXT: Record<Phase | 'fetch', string> = { fetch: 'Getting the song', read: 'Reading the file', decode: 'Decoding', render: 'Applying the effects', encode: 'Encoding' };
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
@@ -63,11 +67,11 @@ function estimate(fmt: DownloadFormat, seconds: number, rate: number): number {
 }
 
 /** What the settings do to the song, in a few words. */
-function soundSummary(s: Sound): string {
+function soundSummary(s: Sound, whose: string): string {
   if (!s.on) return 'Effects are off: the file will be the original sound.';
   if (isNeutral(s)) return 'Flat: no effects are set, so the file will sound like the original.';
   const preset = PRESETS.find((p) => p.id === s.preset);
-  if (preset) return `With this device's sound: ${preset.name}.`;
+  if (preset) return `With ${whose} sound: ${preset.name}.`;
   const on = [
     s.eq.some((g) => g !== 0) && 'EQ',
     s.lowcut > LOWCUT.min && 'low cut',
@@ -77,7 +81,7 @@ function soundSummary(s: Sound): string {
     s.reverb > 0 && 'reverb',
     s.echo > 0 && 'echo',
   ].filter(Boolean);
-  return `With this device's sound: Custom${on.length ? ` (${on.join(', ')})` : ''}.`;
+  return `With ${whose} sound: Custom${on.length ? ` (${on.join(', ')})` : ''}.`;
 }
 function speedSummary(s: Sound): string {
   if (!s.on) return 'Effects are off.';
@@ -89,12 +93,21 @@ function speedSummary(s: Sound): string {
 
 type State =
   | { at: 'setup' }
-  | { at: 'working'; overall: number; phase: Phase }
+  | { at: 'working'; overall: number; phase: Phase | 'fetch' }
   | { at: 'done'; url: string; name: string; size: number; seconds: number }
   | { at: 'error'; message: string };
 
 export function DownloadDialog({ track, onClose }: { track: Track; onClose: () => void }) {
-  const live = useSound();
+  const mine = useSound();
+  // A song of the session: another device has the file, and whoever added it decides the effects everyone hears.
+  const inSession = track.folderId === SESSION_FOLDER;
+  const [theirs, setTheirs] = useState<{ sound: Sound; name: string } | null>(null);
+  useEffect(() => {
+    let on = true;
+    if (inSession) void adderSound(sessionLib.get(), track.fileKey).then((s) => on && setTheirs(s));
+    return () => void (on = false);
+  }, [inSession, track.fileKey]);
+  const live = theirs?.sound ?? mine;
   const [fmt, setFmt] = useState<DownloadFormat>(DEFAULT_FORMAT);
   const [withSpeed, setWithSpeed] = useState(DEFAULT_INCLUDE_SPEED_PITCH);
   const [opusOk, setOpusOk] = useState<boolean | null>(null);
@@ -128,6 +141,7 @@ export function DownloadDialog({ track, onClose }: { track: Track; onClose: () =
     abort.current?.abort();
     onClose();
   };
+  useBack(true, close);
   useEffect(() => {
     const esc = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
@@ -157,7 +171,10 @@ export function DownloadDialog({ track, onClose }: { track: Track; onClose: () =
     setState({ at: 'working', overall: 0, phase: 'read' });
     try {
       // Inside the click: the browser may ask for the folder permission here.
-      const file = await readTrackFile(track, { prompt: true });
+      const file = inSession
+        ? await sessionFile(sessionLib.get(), track.fileKey, ctl.signal, (share) => setState({ at: 'working', overall: share, phase: 'fetch' }))
+        : await readTrackFile(track, { prompt: true });
+      if (ctl.signal.aborted) return;
       if (!file) throw new Error('This song’s folder is not open. Open the folder again, then try once more.');
       let last = 0;
       const blob = await renderWithEffects(file, settings, {
@@ -236,12 +253,15 @@ export function DownloadDialog({ track, onClose }: { track: Track; onClose: () =
               </span>
             </label>
 
-            <p className="dl-note">{soundSummary(live)}</p>
+            <p className="dl-note">{soundSummary(live, theirs ? `${theirs.name}’s` : "this device's")}</p>
 
             <div className="dl-name">
               <span className="dl-label" id={nameId}>File</span>
               <p className="dl-file" aria-labelledby={nameId}>{name}</p>
-              <p className="dl-note">About {mb(estimate(fmt, seconds, outRate))}</p>
+              <p className="dl-note">
+                About {mb(estimate(fmt, seconds, outRate))}
+                {inSession && ' · the song is fetched from the session first'}
+              </p>
             </div>
 
             {state.at === 'error' && (
