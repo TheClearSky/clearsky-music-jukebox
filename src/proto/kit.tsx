@@ -210,8 +210,17 @@ export function go(update: () => void) {
   vt.ready.catch(() => {});
   // A transition that has not finished in 1.2 s (a busy main thread, a throttled tab) is skipped to its end state.
   const guard = window.setTimeout(() => vt.skipTransition(), 1200);
+  // What moves cannot be pressed: the browser hands such a press to the page itself, which began to select its text. It
+  // ends the transition instead, so the next one lands.
+  const press = (e: Event) => {
+    if (e.target !== html) return;
+    e.preventDefault();
+    vt.skipTransition();
+  };
+  window.addEventListener('mousedown', press, true);
   running = vt.finished.catch(() => {}).finally(() => {
     window.clearTimeout(guard);
+    window.removeEventListener('mousedown', press, true);
     html.classList.remove(FLAT);
     running = null;
   });
