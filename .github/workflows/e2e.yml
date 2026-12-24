@@ -36,4 +36,5 @@ jobs:
         with:
           name: e2e-report
           path: e2e/.out
+          include-hidden-files: true # (the folder starts with a dot: without this nothing was kept)
           retention-days: 7
