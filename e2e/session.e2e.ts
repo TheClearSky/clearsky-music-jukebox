@@ -324,3 +324,36 @@ test('a guest on a small phone: dragging asks for permission first, then a held 
   expect(await song()).toEqual(before); // (a drop is not a tap on the row)
   await expect(card.locator('.is-held, .dr-ghost')).toHaveCount(0);
 });
+
+test('the Queue card is open while the first song loads: its list comes once and stays where it is', async ({ browser }) => {
+  [host, guest] = await Promise.all([device(browser), device(browser)]);
+  const [H, G] = [host.page, guest.page];
+  await songs(H, ['Tin Harbour', 'Salt Wire', 'Moth Lantern', 'Dry Lantern'].map((t, i) => tone(DIR, t, 300 + i * 60, 90)));
+  const link = await start(H, 'Desk');
+  await join(G, link, 'Pocket', H);
+  for (const p of [H, G]) {
+    await p.locator('.mx-sw button', { hasText: 'Remote' }).filter({ visible: true }).first().click();
+    await p.locator('.pb-fan-btn').click();
+    await expect(p.locator('.pb-qcard')).toContainText('Nothing plays for everyone yet');
+    await p.waitForTimeout(500);
+    await p.evaluate(() => {
+      const seen: string[] = ((window as unknown as { __tops: string[] }).__tops = []);
+      new MutationObserver(() => {
+        const c = document.querySelector('.pb-qcard');
+        const ol = c?.querySelector<HTMLElement>('ol.dr-list');
+        const at = ol && `${ol.offsetTop} ${c!.querySelector('.mx-qnow') ? 'with' : 'without'} now playing`;
+        if (at && at !== seen.at(-1)) seen.push(at);
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+  }
+  await playSids(H, await share(H));
+  await expect.poll(() => playing(H)).toBe(true);
+  for (const p of [H, G]) {
+    await expect(p.locator('.pb-qcard li[data-drag]')).toHaveCount(3);
+    await expect(p.locator('.mx-qnow')).toContainText(/Tin Harbour|Salt Wire|Moth Lantern|Dry Lantern/);
+    await p.waitForTimeout(1000);
+    const tops = await p.evaluate(() => (window as unknown as { __tops: string[] }).__tops);
+    expect(tops).toHaveLength(1);
+    expect(tops[0]).toContain('with now playing');
+  }
+});
