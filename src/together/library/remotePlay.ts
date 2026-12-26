@@ -23,7 +23,7 @@ import type { SessionLibrary } from './attach';
 type Log = (event: string, data?: Record<string, unknown>) => void;
 export type RemotePlay = {
   /** Play these session songs (by sid, from the session library) from `index`. */
-  play(sids: readonly string[], index?: number, /** They come already shuffled / in order; absent: shuffle stays as it is. */ shuffled?: boolean): Promise<boolean>;
+  play(sids: readonly string[], index?: number, /** They come already shuffled / in order; absent: shuffle stays as it is. */ shuffled?: boolean, how?: { keep?: boolean; fresh?: boolean }): Promise<boolean>;
   /** Give this device its own queue and sound back (the session continues). */
   leave(): Promise<void>;
   /** P11: change the playing session song's sound on its owner's device (the host decides). */
@@ -80,7 +80,7 @@ export function attachRemotePlay(o: {
   nameOf: (id: string) => string;
   log: Log;
   /** WP-E: the synced session (play = the host's queue for everyone; a guest asks the host). Null = WP-D thin mode. */
-  sync?: { play(sids: readonly string[], index?: number, shuffled?: boolean): Promise<boolean>; leave(): Promise<void> } | null;
+  sync?: { play(sids: readonly string[], index?: number, shuffled?: boolean, how?: { keep?: boolean; fresh?: boolean }): Promise<boolean>; leave(): Promise<void> } | null;
 }): RemotePlay {
   const { lib, bytes, log } = o;
   let ended = false;
@@ -216,8 +216,8 @@ export function attachRemotePlay(o: {
   const timer = setInterval(() => void syncSound(), 2000);
 
   const api: RemotePlay = {
-    async play(sids, index = 0, shuffled) {
-      if (o.sync && !ended) return o.sync.play(sids, index, shuffled);
+    async play(sids, index = 0, shuffled, how) {
+      if (o.sync && !ended) return o.sync.play(sids, index, shuffled, how);
       const p = getSessionPlayer();
       if (!p || ended) return false;
       const tracks: SessionTrack[] = [];

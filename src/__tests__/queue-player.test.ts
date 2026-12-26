@@ -135,6 +135,9 @@ beforeEach(async () => {
 // (2026-12-12: timed out at 5.2 s in the full run, 6.4 s for the whole file alone). Behaviour is unchanged.
 vi.setConfig({ testTimeout: 20_000 });
 
+/** A queue as the version before saved it. */
+const old = { v: 2, source: [], label: 'This list', origin: 'other', current: null, currentFrom: null, remaining: [], upNext: [], last: [], history: [], forward: [], roundPlayed: [], removed: [], skipped: [], shuffle: false, repeat: 'off', round: 1, seed: 1, ended: false };
+
 describe('player: missing files, the end of the list, saving', () => {
   it('RL-3: a missing song during playback is skipped with a note, and the next song plays', async () => {
     await P.player.playList(songs.map(id), 0, 'songs', { label: 'All songs' });
@@ -144,8 +147,7 @@ describe('player: missing files, the end of the list, saving', () => {
     const s = P.playerStore.get();
     expect(s.queue.current).toBe(id('S3'));
     expect(s.track?.title).toBe('Song S3');
-    expect(s.queue.skipped).toEqual([id('S2')]);
-    expect(s.queue.removed).toEqual([]);
+    expect(s.queue.missing).toEqual([id('S2')]);
     expect(s.notice?.text).toBe("Song S2 couldn't be found, skipped");
     expect(s.playing).toBe(true);
     // S4 is not in the library: skipped too; S5 plays
@@ -176,23 +178,22 @@ describe('player: missing files, the end of the list, saving', () => {
     await P.player.playList(songs.map(id), 0, 'songs', { label: 'All songs' });
     await P.player.toggle(); // pause
     expect(P.playerStore.get().playing).toBe(false);
-    P.player.removeUpcoming(1);
+    P.player.removeSongs([id('S3')]);
     P.player.addUpNext([id('S5')], false);
     P.player.shuffle(true);
     await flush(300);
     const saved = h.meta.get('resume') as { queue: unknown };
     expect(saved.queue).toEqual(P.playerStore.get().queue);
-    expect((saved.queue as { removed: string[] }).removed).toEqual([id('S3')]);
+    expect((saved.queue as { items: { id: string }[] }).items.some((x) => x.id === id('S3'))).toBe(false);
   });
 
   it("RL-2: Now's song gone at resume: the queue is kept and the next playable song is Now, paused at 0:00", async () => {
-    const q = { ...(await import('@/player/queue')).emptyQueue(), source: songs.map(id), label: 'All songs', current: id('S4'), remaining: [id('S5')], upNext: [id('S1')], history: [id('S3')], removed: [id('S2')] };
+    const q = { ...old, source: songs.map(id), label: 'All songs', current: id('S4'), remaining: [id('S5')], upNext: [id('S1')], history: [id('S3')], removed: [id('S2')] };
     h.meta.set('resume', { queue: q, position: 72, source: 'songs' });
     await P.restoreResume();
     const s = P.playerStore.get();
     expect(s.queue.current).toBe(id('S1'));
-    expect(s.queue.remaining).toEqual([id('S5')]);
-    expect(s.queue.removed).toEqual([id('S2')]);
+    expect(P.player.upcoming(9)).toEqual([id('S5')]);
     expect(s.queue.label).toBe('All songs');
     expect(s.position).toBe(0);
     expect(s.playing).toBe(false);
@@ -202,7 +203,7 @@ describe('player: missing files, the end of the list, saving', () => {
 
   it('Play after a resume whose file was not preloaded (folder needs asking) loads it there, at the saved position', async () => {
     // M10 open item 4: the host's one tap after a reload is this Play; it used to call play() on an empty <audio>.
-    const q = { ...(await import('@/player/queue')).emptyQueue(), source: songs.map(id), label: 'All songs', current: id('S3'), remaining: [id('S5')] };
+    const q = { ...old, source: songs.map(id), label: 'All songs', current: id('S3'), remaining: [id('S5')] };
     h.meta.set('resume', { queue: q, position: 61, source: 'songs' });
     h.lib.folders[0].access = 'prompt';
     try {
@@ -225,9 +226,9 @@ describe('player: missing files, the end of the list, saving', () => {
     h.meta.set('resume', { queue: { source: songs.map(id), order: [0, 1, 2, 3, 4], pos: 2, upNext: [], current: id('S3'), currentFromUpNext: false, shuffle: false, repeat: 'off', seed: 3 }, position: 40, source: 'songs' });
     await P.restoreResume();
     const s = P.playerStore.get();
-    expect(s.queue.v).toBe(2);
+    expect(s.queue.v).toBe(3);
     expect(s.queue.current).toBe(id('S3'));
-    expect(s.queue.remaining).toEqual([id('S4'), id('S5')]);
+    expect(P.player.upcoming(9)).toEqual([id('S4'), id('S5')]);
     expect(s.position).toBe(40);
   });
 
@@ -237,7 +238,7 @@ describe('player: missing files, the end of the list, saving', () => {
     const s = P.playerStore.get();
     expect(r).toBe('queued');
     expect(s.queue.current).toBe(id('S1'));
-    expect(s.queue.upNext).toEqual([id('S5')]);
+    expect(s.queue.items.filter((x) => x.next).map((x) => x.id)).toEqual([id('S5')]);
   });
 });
 
@@ -303,7 +304,7 @@ describe('player: overlapping song changes', () => {
   });
 
   it('a song started before the saved queue is read wins over it (slow library load at startup)', async () => {
-    const saved = { ...(await import('@/player/queue')).emptyQueue(), source: [id('S5')], label: 'Old', current: id('S5') };
+    const saved = { ...old, source: [id('S5')], label: 'Old', current: id('S5') };
     h.meta.set('resume', { queue: saved, position: 30, source: 'songs' });
     const restoring = P.restoreResume();
     await P.player.playList([id('S1'), id('S3')], 0, 'songs', { label: 'New' });
@@ -320,7 +321,6 @@ describe('player: overlapping song changes', () => {
     P.player.repeat('all');
     end();
     await flush();
-    expect(P.playerStore.get().queue.remaining).toEqual([]);
     expect(P.player.upcoming(3)).toEqual([id('S1'), id('S3')]);
   });
 });

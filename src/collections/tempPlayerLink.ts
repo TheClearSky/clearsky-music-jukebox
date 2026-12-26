@@ -1,7 +1,9 @@
 import { useMemo } from 'react';
 import type { Track } from '@/library/model';
 import { trackId } from '@/library/search';
-import { libraryStore } from '@/library/store';
+import { libraryStore, useLibrary } from '@/library/store';
+import { emptyQueue, type QueueState } from '@/player/queue';
+import { nameQueue, type NamedList, type QueueName } from '@/player/queueName';
 import { player, playerStore, useOwnQueue } from '@/player/player';
 import { useCollections } from './collections';
 import { useFolderPlaylists } from './folderPlaylists';
@@ -47,10 +49,46 @@ export function linkTempPlaylists(store: TempPlaylists = tempPlaylists()): () =>
   return linked;
 }
 
+const NOTHING = emptyQueue();
+/** Does the queue still hold exactly the songs of the list it was started from? */
+export function isWhole(q: Pick<QueueState, 'items' | 'source'>): boolean {
+  const from = new Set(q.source);
+  return from.size === q.items.length && q.items.every((x) => from.has(x.id));
+}
+/** This device's playlists by their songs: saved and temporary ones first, then whole folders. */
+function useNamedLists(): NamedList<PlayingPlaylist>[] {
+  const temps = useTempPlaylists();
+  const { playlists } = useCollections();
+  const folders = useFolderPlaylists();
+  const { tracks } = useLibrary();
+  return useMemo(() => {
+    const here = new Set(tracks.map((t) => t.trackKey)); // (a song that is not in the library now cannot be in a queue)
+    const one = (kind: 'saved' | 'temp' | 'folder', p: { id: string; name: string; items: readonly string[] }) => ({ name: p.name, keys: p.items.filter((k) => here.has(k)), ref: { ref: { kind, id: p.id }, name: p.name, temporary: kind === 'temp' } });
+    const old = [...(temps.current ? [temps.current] : []), ...temps.recent].filter((t) => !t.savedAs);
+    return [...playlists.map((p) => one('saved', p)), ...old.map((p) => one('temp', p)), ...folders.map((p) => one('folder', p))];
+  }, [temps, playlists, folders, tracks]);
+}
+/** What a queue of these songs (trackKeys) is called on this device. */
+export function useNameOf(keys: readonly string[], first?: NamedList<PlayingPlaylist>): QueueName<PlayingPlaylist> {
+  const lists = useNamedLists();
+  return useMemo(() => nameQueue(keys, first ? [first, ...lists] : lists), [keys, first, lists]);
+}
+export function useQueueName(): QueueName<PlayingPlaylist> {
+  const q = useOwnQueue();
+  const { tracks } = useLibrary();
+  const keyOf = useMemo(() => new Map(tracks.map((t) => [trackId(t), t.trackKey])), [tracks]);
+  const keys = useMemo(() => q.items.flatMap((x) => keyOf.get(x.id) ?? []), [q.items, keyOf]);
+  const first = useMemo(() => ({ name: q.label, keys: q.source.flatMap((id) => keyOf.get(id) ?? []) }), [q.label, q.source, keyOf]);
+  return useNameOf(keys, first);
+}
+
 /** The playlist the player is playing, temporary or saved (by queue label), for the Queue card's "Playing from". */
 export type PlayingPlaylist = { ref: ListRef; name: string; temporary: boolean };
 export function usePlayingPlaylist(): PlayingPlaylist | null {
-  const q = useOwnQueue();
+  const all = useOwnQueue();
+  // (songs added to it or taken out: it is no longer that playlist, but a mix of its own)
+  const whole = useMemo(() => isWhole(all), [all]);
+  const q = whole ? all : NOTHING;
   const temps = useTempPlaylists();
   const { playlists } = useCollections();
   const folders = useFolderPlaylists();

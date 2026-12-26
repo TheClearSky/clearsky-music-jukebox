@@ -7,14 +7,13 @@ import { SESSION_FOLDER } from '@/player/sessionTrack';
 import type { SessionLibrary } from '../../library/attach';
 import { remoteApi } from '../../remote';
 import { sessionLib, type MenuLine, type SessionUi } from '../../sessionLib';
-import { askFirst } from '../AskDialog';
 import { runShare, shareLine } from '../../library/shareFlow';
 import { askToAdd, wholeOf } from './whole';
 
 /**
  * M13 WP-H: what the session library adds to the normal song menu ("..."), and the actions behind it (the session page
  * uses the same ones). Loaded with the session library, so with the flag off the menu has nothing new.
- *   a library song   "Play next for everyone", "Add to remote queue", "Add to remote mix" (P10) or "Take out of remote mix"
+ *   a library song   "Play next for everyone", "Add to remote mix" (its end; the mix is the queue) or "Take out of remote mix"
  *   a session song   Play next / Add to end (the session's queue), Like, Keep a copy (Q8 B) next to "Download with
  *                    effects…" (which needs the file here), and "Stop sharing" for this device's own
  */
@@ -48,7 +47,7 @@ export const MIX_MAX = 200;
 const adding = new Set<string>();
 /** This device's songs into the remote mix, and then (if asked) into the remote queue. One tap once sharing was agreed to:
  *  the dialog only asks the first time, or shows progress for many songs. */
-export function addToRemote(songs: readonly Track[], then: null | 'next' | 'end', from: HTMLElement | null) {
+export function addToRemote(songs: readonly Track[], then: null | 'now' | 'next' | 'end', from: HTMLElement | null) {
   const lib = sessionLib.get();
   if (!lib || !songs.length) return;
   if (!lib.isHost && !lib.head()) return whenKnown(lib, () => addToRemote(songs, then, from));
@@ -57,6 +56,7 @@ export function addToRemote(songs: readonly Track[], then: null | 'next' | 'end'
     if (!then) return;
     const there = lib.shared();
     const sids = songs.map((t) => there.get(t.trackKey)).filter((x): x is string => !!x);
+    if (then === 'now') return void (sids[0] && lib.play.play([sids[0]], 0));
     if (sids.length) enqueueSession(sids.slice(0, MIX_MAX), sids.length === 1 ? title : `${sids.length} songs`, then);
   };
   const have = lib.shared();
@@ -113,30 +113,12 @@ export function enqueueSession(sids: readonly string[], title: string, where: 'n
   const s = sids.length > 1 ? title : `“${title}”`;
   const verb = (one: string, many: string) => (sids.length > 1 ? many : one);
   if (where === 'next') toast(`${s} ${verb('plays', 'play')} next for everyone`);
-  else toast(`${s} added to the end of the remote queue`);
+  else toast(`${s} added to the end of the remote mix`);
 }
 
-/** Play session songs NOW. When that would take a playlist or a queue away, ask first, with the two ways that keep it. */
-export function playSessionNow(sids: readonly string[], index: number, title: string, only: readonly string[], shuffled?: boolean) {
-  const lib = sessionLib.get();
-  if (!lib) return;
-  const run = () => void lib.play.play(sids, index, shuffled);
-  if (!lib.replaces(sids)) return run();
-  const many = only.length > 1;
-  lib.soon([sids[index]]); // (its start comes to every device while the question is open)
-  askFirst({
-    title: 'Replace the queue?',
-    text: (
-      <p>
-        {many ? `Playing ${title} now` : `Playing “${title}” now`} stops the remote queue for everyone. Queue {many ? 'them' : 'it'} instead to keep the queue.
-      </p>
-    ),
-    actions: [
-      { label: 'Play next', main: true, run: () => enqueueSession(only, title, 'next') },
-      { label: 'Add to end', main: true, run: () => enqueueSession(only, title, 'end') },
-      { label: 'Replace the queue', run },
-    ],
-  });
+/** Play session songs now. All of them are in the queue, so nothing leaves it: these come first. */
+export function playSessionNow(sids: readonly string[], index: number, shuffled?: boolean) {
+  void sessionLib.get()?.play.play(sids, index, shuffled);
 }
 
 const keeping = new Set<string>();
@@ -179,13 +161,14 @@ function sessionSong(lib: SessionLibrary, t: Track): MenuLine[] {
   const mine = [...lib.shared().values()].includes(sid);
   const liked = collections().get().likes.has(t.trackKey);
   return [
+    { label: 'Play now', run: () => void lib.editQueue('now', [sid]) },
     { label: 'Play next', run: () => enqueueSession([sid], t.title, 'next') },
     { label: 'Add to end', run: () => enqueueSession([sid], t.title, 'end') },
     ...(own ? [{ label: 'Add to playlist…', run: (from: HTMLElement) => openAddToPlaylist(own, from) }] : []),
     { label: liked ? 'Unlike' : 'Like', run: () => void collections().toggleLike(t.trackKey) },
     ...(mine ? [] : [{ label: 'Keep a copy', run: () => void keepCopy(sid, t.title) }]),
     { label: 'Download with effects…', run: (from: HTMLElement) => openDownload(own ?? t, from) },
-    ...(mine ? [{ label: 'Take out of remote mix', run: () => void stopSharing(sid, t.title) }] : []),
+    { label: 'Take out of remote mix', run: () => void (mine ? stopSharing(sid, t.title) : lib.editQueue('out', [sid])) },
   ];
 }
 
@@ -202,9 +185,9 @@ export const sessionUi: SessionUi = {
         ? []
         : [
             { label: 'Play next for everyone', run: (from: HTMLElement) => addToRemote([t], 'next', from) },
-            { label: 'Add to remote queue', run: (from: HTMLElement) => addToRemote([t], 'end', from) },
+            { label: 'Add to remote mix', run: (from: HTMLElement) => addToRemote([t], 'end', from) },
           ]),
-      sid ? { label: 'Take out of remote mix', run: () => void stopSharing(sid, t.title) } : { label: 'Add to remote mix', run: (from) => addToRemote([t], null, from) },
+      ...(sid ? [{ label: 'Take out of remote mix', run: () => void stopSharing(sid, t.title) }] : []),
     ] };
   },
 };

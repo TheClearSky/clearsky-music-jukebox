@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { join as joinPath } from 'node:path';
-import { closePanel, device, header, join, playing, row, rulesBroken, songs, start, together, tone, type Device } from './helpers';
+import { closePanel, device, header, join, openPanel, playing, row, rulesBroken, songs, start, together, tone, type Device } from './helpers';
 
 /**
  * Listen together on two devices (two browser profiles on one machine, our own relay): the things that broke for real
@@ -54,10 +54,9 @@ test('the guest hears the host’s song and pauses it for everyone; one press is
   [host, guest] = await Promise.all([device(browser), device(browser)]);
   const [H, G] = [host.page, guest.page];
   await Promise.all([songs(H, HOST_SONGS), songs(G, GUEST_SONGS)]);
-  await row(H, 'Salt Wire').click(); // (the host's list goes into the mix when the session starts)
   const link = await start(H, 'Desk');
   await join(G, link, 'Pocket', H);
-  await expect.poll(() => H.evaluate(() => (window as unknown as { __jukeboxLibrary?: { list(): { total: number } } }).__jukeboxLibrary?.list().total ?? 0)).toBeGreaterThanOrEqual(2);
+  expect(await share(H)).toHaveLength(2);
 
   // Everything flows through the remote mix: the host plays it from there.
   await H.locator('.mx-sw button', { hasText: 'Remote' }).filter({ visible: true }).first().click();
@@ -123,12 +122,23 @@ test('Play next is a part of its own in the queue; songs are dragged inside it, 
   const [H, G] = [host.page, guest.page];
   const four = ['Tin Harbour', 'Salt Wire', 'Moth Lantern', 'Dry Lantern'].map((t, i) => tone(DIR, t, 300 + i * 60, 90));
   await songs(H, four);
-  await row(H, 'Tin Harbour').click();
+  await row(H, 'Dry Lantern').click();
   const link = await start(H, 'Desk');
   await join(G, link, 'Pocket', H);
-  await expect.poll(() => H.evaluate(() => (window as unknown as Win).__jukeboxLibrary.list().total)).toBe(4);
   await H.locator('.mx-sw button', { hasText: 'Remote' }).filter({ visible: true }).first().click();
-  await H.locator('.px-row').filter({ visible: true }).first().click();
+  // A session starts with an empty mix, also while the host's own list plays; that list is one press away.
+  const total = () => H.evaluate(() => (window as unknown as Win).__jukeboxLibrary.list().total);
+  await H.waitForTimeout(4000);
+  expect(await total()).toBe(0);
+  await H.getByRole('button', { name: 'Import local queue · 4 songs' }).filter({ visible: true }).click();
+  const ask = H.getByRole('alertdialog', { name: 'Import local queue' });
+  await expect(ask.getByRole('radio')).toHaveCount(3); // (an empty remote queue: nothing to replace or add to)
+  await expect(ask.getByRole('switch')).toBeChecked();
+  await H.waitForTimeout(400);
+  await H.screenshot({ path: joinPath(import.meta.dirname, '.out', 'import-empty.png') });
+  await ask.getByRole('button', { name: 'Import', exact: true }).click();
+  await expect.poll(total).toBe(4);
+  await expect(H.locator('.pb .pb-title').first()).toContainText('Dry Lantern'); // (the current local song plays for everyone)
   await expect.poll(async () => (await waiting(H)).length, { timeout: 15_000 }).toBe(3);
   expect(await H.evaluate(() => (window as unknown as Win).__jukeboxLibrary.modes()?.repeat)).toBe('all'); // (the mix loops by itself)
 
@@ -152,7 +162,7 @@ test('Play next is a part of its own in the queue; songs are dragged inside it, 
     await H.waitForTimeout(500);
   };
   const [a, b, c] = await waiting(H);
-  await drag(b, 'Next from the remote mix', 'above'); // from the list up into Play next
+  await drag(b, 'After that', 'above'); // from the list up into Play next
   await expect.poll(() => waiting(H)).toEqual([`*${b}`, a, c]);
   await drag(c, b, 'above'); // before the one that is there
   await expect.poll(() => waiting(H)).toEqual([`*${c}`, `*${b}`, a]);
@@ -164,6 +174,116 @@ test('Play next is a part of its own in the queue; songs are dragged inside it, 
   await H.keyboard.press('ArrowDown');
   await expect.poll(() => waiting(H)).toEqual([`*${b}`, c, a]);
   await expect.poll(() => playing(H)).toBe(true);
+});
+
+test('the remote queue: import this device’s own queue, replace it or add to its end; a guest is asked now or next', async ({ browser }) => {
+  [host, guest] = await Promise.all([device(browser), device(browser)]);
+  const [H, G] = [host.page, guest.page];
+  const names = ['Tin Harbour', 'Salt Wire', 'Moth Lantern', 'Dry Lantern', 'Low Orbit'];
+  await songs(H, names.map((t, i) => tone(DIR, t, 300 + i * 60, 90)));
+  const sorted = [...names].sort();
+  await row(H, sorted[2]).click();
+  const link = await start(H, 'Desk');
+  await join(G, link, 'Pocket', H);
+  await H.locator('.mx-sw button', { hasText: 'Remote' }).filter({ visible: true }).first().click();
+  const ask = H.getByRole('alertdialog', { name: 'Import local queue' });
+  const line = (p: Page) => p.evaluate(() => {
+    const l = (window as unknown as { __jukeboxLibrary: { queue(): { ord: string[]; i: number } | null; list(): { rows: { title: string; src: { sid: string }[] }[] } } }).__jukeboxLibrary;
+    const q = l.queue();
+    return (q?.ord ?? []).map((s, i) => (i === q!.i ? '>' : '') + (l.list().rows.find((r) => r.src.some((x) => x.sid === s))?.title ?? '?'));
+  });
+  const open = () => H.locator('button', { hasText: /^Import local queue/ }).filter({ visible: true }).first().click();
+
+  await open();
+  await ask.getByRole('radio', { name: /Current song only/ }).click();
+  await expect(ask.getByRole('switch')).toHaveCount(0); // (only the entire queue has a place to start at)
+  await ask.getByRole('button', { name: 'Import', exact: true }).click();
+  await expect.poll(() => line(H), { timeout: 20_000 }).toEqual([`>${sorted[2]}`]);
+
+  // There is one now: replace, or to the end.
+  await H.waitForTimeout(1200);
+  await open();
+  await expect(ask.getByRole('radio', { name: 'Replace queue' })).toBeChecked();
+  await ask.getByRole('radio', { name: 'Add to end' }).click();
+  await expect(ask.getByRole('switch')).toHaveCount(0);
+  await ask.getByRole('radio', { name: /Current and future/ }).click();
+  await H.waitForTimeout(400);
+  await H.screenshot({ path: joinPath(import.meta.dirname, '.out', 'import-end.png') });
+  await ask.getByRole('button', { name: 'Add to the end' }).click();
+  await expect.poll(() => line(H), { timeout: 20_000 }).toEqual([`>${sorted[2]}`, sorted[3], sorted[4]]);
+  await H.waitForTimeout(1200);
+  await open();
+  await expect(ask.getByRole('switch')).toBeChecked();
+  await ask.getByRole('button', { name: 'Replace the remote queue' }).click();
+  const all = sorted.map((t, i) => (i === 2 ? `>${t}` : t));
+  await expect.poll(() => line(H), { timeout: 20_000 }).toEqual(all);
+  await expect.poll(() => line(G)).toEqual(all);
+  await H.waitForTimeout(500);
+  await H.screenshot({ path: joinPath(import.meta.dirname, '.out', 'remote-page.png') });
+
+  // The guest taps a song further down: now, or next.
+  await G.locator('.mx-sw button', { hasText: 'Remote' }).filter({ visible: true }).first().click();
+  await G.locator('.pb-fan-btn').click();
+  const card = G.locator('.pb-qcard');
+  await G.waitForTimeout(700);
+  await card.locator('li.px-q-row', { hasText: sorted[4] }).getByText(sorted[4]).click();
+  const pop = G.getByRole('dialog', { name: /now or next/ });
+  await G.waitForTimeout(300);
+  await G.screenshot({ path: joinPath(import.meta.dirname, '.out', 'remote-ask.png') });
+  await pop.getByRole('button', { name: 'Play next' }).click();
+  await expect.poll(() => waiting(H)).toEqual([`*${sorted[4]}`, sorted[3]]);
+  await card.getByRole('button', { name: 'Search the queue' }).click();
+  await card.getByRole('searchbox').fill(sorted[3].split(' ')[0]);
+  await expect(card.locator('.px-q-row')).toHaveCount(1);
+  await expect.poll(() => playing(H)).toBe(true);
+});
+
+test('one person in two browsers is one guest after one press', async ({ browser }) => {
+  test.setTimeout(240_000); // (three browsers one after another)
+  [host, guest] = await Promise.all([device(browser), device(browser)]);
+  const [H, G] = [host.page, guest.page];
+  const names = () => H.locator('.tg-people li').allInnerTexts();
+  const link = await start(H, 'Desk');
+  // The link opened inside another app, left with Back, then opened in the real browser: nothing connects the two but the name.
+  const inApp = await device(browser);
+  await join(inApp.page, link, 'Pocket', H);
+  await inApp.page.goto('about:blank'); // (left, as with Back)
+  await inApp.page.context().close();
+  await openPanel(H);
+  await expect(H.locator('.tg-people li')).toContainText('Offline', { timeout: 60_000 });
+  await closePanel(H);
+  await join(G, link, 'Pocket', H); // (its helper presses the main key: "Same person, let in")
+  await openPanel(H);
+  await expect.poll(names, { timeout: 15_000 }).toHaveLength(1);
+  await expect(H.locator('.tg-people li')).toContainText('Connected directly');
+  expect((await together(G))?.view).toBe('live');
+});
+
+test('any guest can be removed, also an offline one', async ({ browser }) => {
+  test.setTimeout(240_000); // (three browsers one after another)
+  [host, guest] = await Promise.all([device(browser), device(browser)]);
+  const [H, G] = [host.page, guest.page];
+  const link = await start(H, 'Desk');
+  await join(G, link, 'Pocket', H);
+  await openPanel(H);
+  // Remove is on the row, asks once, and works for a guest who is here.
+  await H.getByRole('button', { name: 'Remove Pocket…' }).click();
+  await expect(H.locator('.tg-people')).toContainText('can’t come back into this session');
+  await H.getByRole('button', { name: 'Remove Pocket', exact: true }).click();
+  await expect(H.locator('.tg-people')).toHaveCount(0);
+  await expect.poll(async () => (await together(G))?.view, { timeout: 15_000 }).toBe('ended');
+
+  // And for one who is not: it may ask again later.
+  const other = await device(browser);
+  await join(other.page, link, 'Cove', H);
+  await other.page.goto('about:blank'); // (left, as with Back)
+  await other.page.context().close();
+  await openPanel(H);
+  await expect(H.locator('.tg-people li')).toContainText('Offline', { timeout: 60_000 });
+  await H.screenshot({ path: test.info().outputPath('guests.png') });
+  await H.getByRole('button', { name: 'Remove Cove, offline…' }).click();
+  await H.getByRole('button', { name: 'Remove Cove', exact: true }).click();
+  await expect(H.locator('.tg-people')).toHaveCount(0);
 });
 
 test('a guest comes back without its files: the host serves the song it shared, and the guest hears it again', async ({ browser }) => {
@@ -234,7 +354,7 @@ test('the first seconds of the next ten songs are here ahead of time, and only t
 test('a slow device is named while the song comes; a guest’s song is downloaded with effects; its songs stay when it leaves', async ({ browser }) => {
   [host, guest] = await Promise.all([device(browser), device(browser)]);
   const [H, G] = [host.page, guest.page];
-  await Promise.all([songs(H, HOST_SONGS), songs(G, [tone(DIR, 'Copper Gate', 350, 40), tone(DIR, 'Far Window', 420, 40)])]);
+  await Promise.all([songs(H, HOST_SONGS), songs(G, [tone(DIR, 'Copper Gate', 350, 90), tone(DIR, 'Far Window', 420, 60), tone(DIR, 'Quiet Pier', 480, 60)])]);
   const link = await start(H, 'Desk');
   await join(G, link, 'Pocket', H);
   const sids = await share(G);
@@ -256,14 +376,15 @@ test('a slow device is named while the song comes; a guest’s song is downloade
   const [file] = await Promise.all([H.waitForEvent('download', { timeout: 60_000 }), H.locator('.dl-btn.is-main').click()]);
   expect(file.suggestedFilename()).toMatch(/Copper Gate.*\.wav$/);
   await H.locator('.dl-btn.is-main', { hasText: 'Close' }).click();
-  // The guest leaves: the song that is here still plays and stays, the other one can be taken out.
+  // The guest leaves: the playing song is here and stays; the two after it (only their start is here) can be taken out.
   await G.evaluate(async (src) => void (await import(/* @vite-ignore */ src + 'together/session.ts')).endSession(), '/clearsky-music-jukebox/src/');
-  const drop = H.getByRole('button', { name: /^Remove 1 unavailable/ });
+  const drop = H.getByRole('button', { name: /^Remove 2 unavailable/ });
   await expect(drop).toBeVisible({ timeout: 20_000 });
   await expect(mix('Copper Gate')).toContainText('By Pocket');
   await H.screenshot({ path: joinPath(import.meta.dirname, '.out', 'left.png') });
   await closePanel(H); // (it was seen open here once, unasked: not understood yet)
   await drop.click();
+  await expect(mix('Quiet Pier')).toHaveCount(0);
   await expect(mix('Far Window')).toHaveCount(0);
   await playSids(H, [sids[0]]);
   await expect.poll(() => H.evaluate(() => document.querySelector('.pb')?.textContent ?? '')).toContain('Copper Gate');
@@ -337,7 +458,7 @@ test('the Queue card is open while the first song loads: its list comes once and
   for (const p of [H, G]) {
     await p.locator('.mx-sw button', { hasText: 'Remote' }).filter({ visible: true }).first().click();
     await p.locator('.pb-fan-btn').click();
-    await expect(p.locator('.pb-qcard')).toContainText('Nothing plays for everyone yet');
+    await expect(p.locator('.pb-qcard')).toContainText('Nothing is in the remote mix yet');
     await p.waitForTimeout(500);
     await p.evaluate(() => {
       const seen: string[] = ((window as unknown as { __tops: string[] }).__tops = []);

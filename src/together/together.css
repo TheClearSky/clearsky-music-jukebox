@@ -111,6 +111,18 @@
 .tg-knock-t { font-size: 15px; color: var(--tg-fg); min-width: 0; }
 @container (max-width: 520px) { .tg-knock { grid-template-columns: auto 1fr; } .tg-knock .tg-btn { justify-content: center; } }
 
+/* the host's guests, each with Remove */
+.tg-knock.is-twice { grid-template-columns: auto 1fr; }
+.tg-knock.is-twice .tg-btn { grid-column: 1 / -1; justify-content: center; }
+.tg-knock-t small { display: block; margin-top: 2px; font-size: 13px; line-height: 1.4; color: var(--tg-fg2); }
+.tg-people li { padding: 8px 0; }
+.tg-people li + li { border-top: 1px solid var(--tg-track); }
+.tg-person { display: flex; align-items: center; gap: 10px; }
+.tg-person-t { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.3; }
+.tg-person-t b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tg-fg); }
+.tg-person-t small { font-size: 13px; color: var(--tg-fg2); }
+.tg-people .tg-link-btn { min-height: 32px; margin-left: 38px; font-size: 14px; }
+
 /* state line */
 .tg-state { display: flex; gap: 10px; align-items: flex-start; }
 .tg-glyph { flex-shrink: 0; margin-top: 2px; color: var(--tg-fg); }

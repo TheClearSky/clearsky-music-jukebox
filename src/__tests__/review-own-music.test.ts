@@ -1,3 +1,4 @@
+import { upcoming } from '@/player/queue';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Track } from '@/library/model';
 import type { SessionTrack } from '@/player/sessionTrack';
@@ -211,10 +212,10 @@ describe('own music in front of a session', () => {
     await P.player.playList(['A', 'B', 'C'].map(id), 0, 'songs', { label: 'My list' });
     await settle();
     await T.getSessionPlayer()!.syncLoad(remote('s1'), 0);
-    const own = () => P.player.ownQueue().remaining;
+    const own = () => upcoming(P.player.ownQueue(), 99);
     const before = own();
     expect(before).toHaveLength(2);
-    P.player.moveUpcoming(1, -1);
+    P.player.moveSongs([before[1]], { after: null, next: false });
     expect(own()).toEqual([...before].reverse());
     const was = P.player.clearQueue()!;
     expect(own()).toEqual([]);

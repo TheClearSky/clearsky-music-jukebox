@@ -114,6 +114,16 @@ export function createCollections(getDb: () => Promise<LibraryDb>, now: () => nu
       });
       await event('playlist-add', id, trackKey);
     },
+    /** The songs in another order (dragged, or an Undo). Songs that came or went meanwhile: as they are now. */
+    async reorder(id: string, keys: readonly string[]) {
+      await update(id, (p) => {
+        const mine = new Set(p.items);
+        const order = uniqKeys(keys).filter((k) => mine.has(k));
+        const told = new Set(order);
+        return { ...p, items: [...order, ...uniqKeys(p.items).filter((k) => !told.has(k))] };
+      });
+      changed();
+    },
     /** Undo of `deletePlaylist`. */
     async restorePlaylist(p: Playlist) {
       await (await getDb()).put('playlists', p);

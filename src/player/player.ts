@@ -18,8 +18,8 @@ import {
   type GovernorOp, type OwnerSound, type SessionMedia, type SessionTrack, type UnplayableWhy,
 } from './sessionTrack';
 import {
-  addOutcome, addUpNext, bringBack, clearQueue, clearUpNext, emptyQueue, isQueueTap, jumpToUpcoming, migrateQueue, next, playAgain, playAll, playFrom, previous, promoteUpcoming, removeFromNextRound,
-  comingUp, extendList, moveUpcoming, queueRows, removeUpcoming, replaceUpcoming, setRepeat, setShuffle, skipMissing, unskip, updateMix, type ListOrigin, type QueueState, type RepeatMode,
+  addOutcome, addUpNext, clearQueue, clearUpNext, comingUp, emptyQueue, extendList, isQueueTap, mapIds, migrateQueue, moveSongs, next, playAgain, playAll, playFrom, playNow, previous, promote, removeSongs,
+  replaceUpcoming, setRepeat, setShuffle, skipMissing, undoEdit, updateMix, type ListOrigin, type QueueState, type RepeatMode, type Spot,
 } from './queue';
 
 /**
@@ -555,6 +555,9 @@ function takeSource(el: HTMLAudioElement, src: { url: string; revoke: () => void
   objectUrl = src.url;
   revokeSrc = src.revoke;
   el.src = src.url;
+  // A place asked for while the element had no data yet is kept by the browser and taken by whatever loads next: a song
+  // picked right after another one was put back at its place started in the middle.
+  el.currentTime = 0;
 }
 
 /* ---------- M13 WP-D: session songs (flag on only; nothing here runs otherwise) ---------- */
@@ -637,7 +640,7 @@ function dropSessionMode(): PlayerSnapshot | null {
   return s;
 }
 
-/** A session song can't play here: say so once, skip it (it goes to Skipped), keep the music going. */
+/** A session song can't play here: say so once, skip it (the queue jumps over it), keep the music going. */
 async function skipUnplayable(id: string, autoplay: boolean, title: string, why: UnplayableWhy): Promise<void> {
   unplayableHere.add(id);
   audioLog.add('session song unplayable here', { why });
@@ -954,7 +957,7 @@ export type PlayerSnapshot = { queue: QueueState; position: number; playing: boo
 export const player = {
   /**
    * A tap on song `index` of a list on screen. Returns 'queued' when D4 applies (the only song of a one-song search
-   * result while another song plays: it goes first in Added by you instead of cutting the playing song).
+   * result while another song plays: it goes into Play next instead of cutting the playing song).
    */
   async playList(ids: string[], index: number, source: SourceKind, opts: ListOpts = {}): Promise<'played' | 'queued'> {
     if (askRemote(ids, index, null, opts, () => player.playList(ids, index, source, opts))) return 'played';
@@ -982,7 +985,7 @@ export const player = {
   },
   /**
    * M5 song radio: append songs to the end of the playing List (and of Left), only while the List is still the one
-   * named `label` (the user may have started something else since). Never touches Now, Added by you or Left's order.
+   * named `label` (the user may have started something else since). Never touches Now, the songs queued by hand or Left's order.
    * Returns false when the List has changed (the radio should stop).
    */
   extendList(ids: string[], label: string): boolean {
@@ -1002,7 +1005,7 @@ export const player = {
   },
   /** Undo "Update the mix" (only while the same song is still Now). */
   undoMix(before: QueueState) {
-    if (ownQueue().current === before.current) setOwnQueue({ ...before, history: ownQueue().history });
+    if (ownQueue().current === before.current) setOwnQueue(before);
   },
   /** M8 chat Undo: the queue, song, position and play/pause state as they are now (put back with `restore`). */
   snapshot(): PlayerSnapshot {
@@ -1037,7 +1040,7 @@ export const player = {
     if (toGovernor('toggle')) return;
     const el = ensureAudio();
     if (state.queue.ended) {
-      // RP-6: Play after the end starts the List again (Added by you first).
+      // RP-6: Play after the end starts the List again (the songs queued by hand first).
       await startCurrent((q) => (q.ended ? playAgain(q) : q), state.source);
       return;
     }
@@ -1123,21 +1126,39 @@ export const player = {
   },
   /** What plays next (the bar's fan): the card's rows, then the next round under Repeat all (I4). */
   upcoming: (limit?: number) => comingUp(ownQueue(), limit),
-  removeUpcoming: (k: number) => setOwnQueue(removeUpcoming(ownQueue(), k)),
-  removeFromNextRound: (i: number) => setOwnQueue(removeFromNextRound(ownQueue(), i)),
-  bringBack: (ids?: string[]) => setOwnQueue(bringBack(ownQueue(), ids)),
-  promoteUpcoming: (k: number) => setOwnQueue(promoteUpcoming(ownQueue(), k)),
-  /** M12 WP4 (a guest's P8 reorder): move the k-th upcoming row `by` places inside its own part (queue.ts). */
-  moveUpcoming: (k: number, by: number) => setOwnQueue(moveUpcoming(ownQueue(), k, by)),
+  /** Edits in the queue card, by song. */
+  removeSongs: (ids: readonly string[]) => setOwnQueue(removeSongs(ownQueue(), ids)),
+  promote: (id: string) => setOwnQueue(promote(ownQueue(), id)),
+  moveSongs: (ids: readonly string[], spot: Spot) => setOwnQueue(moveSongs(ownQueue(), ids, spot)),
   /** This device's own list, also while a session song plays. */
   ownQueue,
-  /** Clear Added by you; returns what was cleared (for Undo: `addUpNext(ids, true)`). */
-  clearUpNext: (): string[] => {
-    const ids = ownQueue().upNext;
-    setOwnQueue(clearUpNext(ownQueue()));
-    return ids;
+  /** Songs to the queue, and the queue before (for `undoEdit`). */
+  addMany(ids: string[]): { before: QueueState; remote?: boolean; n: number } {
+    const before = ownQueue();
+    const o = player.addUpNext(ids, false);
+    return { before, remote: o.remote, n: o.added.length + o.moved.length };
   },
-  unskip: (ids: string[]) => setOwnQueue(unskip(ownQueue(), ids)),
+  /** Undo of an edit of what waits (queue.ts undoEdit). */
+  undoEdit: (before: QueueState) => setOwnQueue(undoEdit(ownQueue(), before)),
+  /** This song plays now and everything else in the queue stays (a key on a row, the chat). On Remote: for everyone. */
+  async playNow(id: string): Promise<void> {
+    const far = governed() && !isSessionId(id) ? getOnRemote() : null;
+    if (far?.now) return far.now(id);
+    if (asideQueue()) return asOwnStart(async () => (await player.leaveSession(), player.playNow(id))); // (its own queue is back first)
+    if (state.queue.current === id && !state.queue.ended) return void (state.playing || (await player.toggle()));
+    await startCurrent((q) => playNow(q, id), 'queue');
+  },
+  /** The own queue's rows on the Local side of the card: never asks about the remote queue. */
+  async playNowHere(id: string): Promise<void> {
+    if (asideQueue()) await asOwnStart(() => player.leaveSession());
+    if (ownQueue().current !== id || ownQueue().ended) await startCurrent((q) => playNow(q, id), 'queue');
+  },
+  /** Clear Play next; the queue before, for Undo (`undoEdit`). */
+  clearUpNext(): QueueState {
+    const before = ownQueue();
+    setOwnQueue(clearUpNext(before));
+    return before;
+  },
   /** M11a "Clear queue" (queue.ts clearQueue): the playing song keeps playing, everything after it goes. Returns the
    * queue before (for Undo: `undoClear`), or null when there was nothing to clear. */
   clearQueue(): QueueState | null {
@@ -1152,28 +1173,8 @@ export const player = {
   undoClear(before: QueueState): boolean {
     const now = ownQueue();
     if (now.current !== before.current) return false;
-    setOwnQueue({ ...before, history: now.history, ended: now.ended });
+    setOwnQueue({ ...before, ended: now.ended });
     return true;
-  },
-  /** Undo for Clear / removing an Added row: put Added by you back as it was. */
-  restoreUpNext: (ids: string[]) => setOwnQueue({ ...ownQueue(), upNext: [...ids] }),
-  /** Play the k-th upcoming row now (a tap in the queue). Returns the Left songs it jumped over (for Undo). */
-  async jumpTo(k: number): Promise<string[]> {
-    const target = queueRows(ownQueue())[k];
-    if (!target) return [];
-    if (asideQueue()) return asOwnStart(async () => (await player.leaveSession(), player.jumpTo(k))); // a song of the own list: that list is back first
-    let skipped: string[] = [];
-    // The row is found again by what it is, on the queue as it is after the await (it may have moved by then).
-    await startCurrent((before) => {
-      const rows = queueRows(before);
-      let at = rows.findIndex((r) => r.kind === target.kind && r.id === target.id && r.i === target.i);
-      if (at < 0) at = rows.findIndex((r) => r.kind === target.kind && r.id === target.id);
-      if (at < 0) return before;
-      const q = jumpToUpcoming(before, at);
-      skipped = q.skipped.filter((x) => !before.skipped.includes(x));
-      return q;
-    }, 'queue');
-    return skipped;
   },
   /**
    * M13 WP-D (T6): play session songs (another device's files) from `index`. The first call sets this device's own
@@ -1269,7 +1270,7 @@ bindSessionPlayer({
   ownQuiet,
   ownIds() {
     const q = ownQueue();
-    return new Set([...(q.current ? [q.current] : []), ...q.upNext, ...q.remaining, ...q.source]);
+    return new Set([...q.items.map((x) => x.id), ...q.source]);
   },
   /* M13 WP-E: the sync engine's hands on the element (session songs only). */
   async syncLoad(t, startSec) {
@@ -1495,13 +1496,13 @@ function saveResume() {
 }
 /** The songs (trackKey) behind the saved queue's file ids, saved when the list changes: a folder that was linked again
  * gives every file a new id, and the queue must still find its songs. */
-let keysOf: readonly string[] | null = null;
+let keysOf: QueueState['items'] | null = null;
 function saveKeys(q: QueueState) {
-  if (keysOf === q.source) return;
-  keysOf = q.source;
+  if (keysOf === q.items) return;
+  keysOf = q.items;
   const byId = tracksById();
   const keys: Record<string, string> = {};
-  for (const id of [...(q.current ? [q.current] : []), ...q.upNext, ...q.source]) {
+  for (const id of [...q.items.map((x) => x.id), ...q.source]) {
     const t = byId.get(id);
     if (t) keys[id] = t.trackKey;
   }
@@ -1529,7 +1530,7 @@ export async function forgetClosedTabs(now = Date.now()): Promise<void> {
 }
 async function findAgain(q: QueueState): Promise<QueueState> {
   const shown = tracksById();
-  const ids = [...new Set([...(q.current ? [q.current] : []), ...q.upNext, ...q.remaining, ...q.source, ...q.skipped, ...q.history])];
+  const ids = [...new Set([...q.items.map((x) => x.id), ...q.source])];
   if (ids.every((id) => shown.has(id))) return q;
   const keys = ((await saved('resumeKeys').catch(() => null)) ?? {}) as Record<string, string>;
   const byKey = new Map([...shown.values()].map((t) => [t.trackKey, trackId(t)]));
@@ -1540,8 +1541,7 @@ async function findAgain(q: QueueState): Promise<QueueState> {
     if (now) to.set(id, now);
   }
   if (!to.size) return q;
-  const map = (l: readonly string[]) => [...new Set(l.map((id) => to.get(id) ?? id))];
-  return { ...q, current: q.current ? (to.get(q.current) ?? q.current) : q.current, upNext: map(q.upNext), remaining: map(q.remaining), source: map(q.source), skipped: map(q.skipped), history: map(q.history) };
+  return mapIds(q, (id) => to.get(id) ?? id);
 }
 /**
  * Restore the last track, queue and position, PAUSED (no autoplay without a click). An old saved queue is migrated.
@@ -1560,7 +1560,7 @@ export async function restoreResume(): Promise<void> {
   let position = typeof r.position === 'number' && Number.isFinite(r.position) ? r.position : 0;
   const byId = tracksById();
   if (!q.current) {
-    if (q.upNext.length) set({ queue: q });
+    if (q.items.length) set({ queue: q });
     return;
   }
   if (!byId.has(q.current)) {

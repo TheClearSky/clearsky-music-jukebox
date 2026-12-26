@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { emptyQueue, extendList, migrateQueue, next, playAll, type QueueState } from '@/player/queue';
+import { addUpNext, emptyQueue, extendList, migrateQueue, next, playAll, setShuffle, type QueueState, upcoming } from '@/player/queue';
 import { estimateKey, loudness, onsetRate, PROFILE_VERSION, STEREO_OFFSET, type SoundProfile } from '@/understand/profile';
 import { meanOfUnit, normalise, windowStarts } from '@/understand/embedding';
 import { autoPlaylists, featureStats, moreLikeThis, radioBatch, rankByText, rng, similarity, tempoDistance, type Item } from '@/understand/similar';
@@ -30,38 +30,34 @@ const item = (key: string, artist: string, v?: Float32Array, p?: SoundProfile, t
 describe('extendList (radio top-up) never reorders the user queue', () => {
   const base = (): QueueState => {
     let q = playAll(emptyQueue(), ['a', 'b', 'c', 'd'], { shuffle: false, label: 'Radio · A', origin: 'radio' });
-    q = { ...q, upNext: ['x', 'y'] }; // Added by you
-    q = next(q, false); // x plays (Added by you first)
+    q = addUpNext(q, ['x', 'y'], true);
+    q = next(q, false); // x plays (Play next first)
     return q;
   };
-  it('appends to the end of the List and of Left only', () => {
+  const waits = (q: QueueState) => upcoming(q, 99);
+  it('appends to the end only', () => {
     const q = base();
     const r = extendList(q, ['e', 'f']);
     expect(r.current).toBe(q.current);
-    expect(r.upNext).toEqual(q.upNext);
-    expect(r.history).toEqual(q.history);
-    expect(r.remaining).toEqual([...q.remaining, 'e', 'f']);
+    expect(waits(q)).toEqual(['y', 'b', 'c', 'd']);
+    expect(waits(r)).toEqual(['y', 'b', 'c', 'd', 'e', 'f']);
     expect(r.source).toEqual([...q.source, 'e', 'f']);
-    expect(r.roundPlayed).toEqual(q.roundPlayed);
   });
-  it('keeps the order of Left even when shuffled', () => {
-    const q = { ...base(), shuffle: true, remaining: ['d', 'b', 'c'] };
-    expect(extendList(q, ['e']).remaining).toEqual(['d', 'b', 'c', 'e']);
+  it('keeps the order of what waits even when shuffled', () => {
+    const q = setShuffle(base(), true);
+    expect(waits(extendList(q, ['e']))).toEqual([...waits(q), 'e']);
   });
-  it('never adds a song already in the List, a removed one, or twice', () => {
-    const q = { ...base(), removed: ['c'], remaining: ['b', 'd'] };
-    const r = extendList(q, ['a', 'c', 'e', 'e', 'b']);
-    expect(r.remaining).toEqual(['b', 'd', 'e']);
-    expect(r.source.filter((x) => x === 'e')).toHaveLength(1);
-    expect(r.removed).toEqual(['c']);
+  it('never adds a song that is in the queue, or twice', () => {
+    const r = extendList(base(), ['a', 'c', 'e', 'e', 'b']);
+    expect(waits(r)).toEqual(['y', 'b', 'c', 'd', 'e']);
   });
   it('returns the same object when nothing is new, and leaves an ended list ended', () => {
     const q = base();
     expect(extendList(q, ['a', 'b'])).toBe(q);
-    const ended = { ...q, ended: true, remaining: [] };
+    let ended = q;
+    for (let i = 0; i < 9; i++) ended = next(ended, true);
     const r = extendList(ended, ['z']);
     expect(r.ended).toBe(true);
-    expect(r.remaining).toEqual([]);
   });
   it('the radio origin survives a reload', () => {
     expect(migrateQueue(JSON.parse(JSON.stringify(base()))).origin).toBe('radio');

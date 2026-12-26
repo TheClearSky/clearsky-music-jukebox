@@ -13,12 +13,16 @@ import { ArtistBar } from '@/proto/filters/ArtistBar';
 import { PlayAll, SongRow, toast, type Track } from '@/proto/kit';
 import type { FoundMsg, WholeRow, WholeState } from '../../library/protocol';
 import { sessionTrackOf } from '../../library/remotePlay';
-import { arrivedWords, matchRows, PLAY_MAX, playWindow, viewOf, type RowView } from '../../library/sessionRows';
+import { arrivedWords, matchRows, PLAY_MAX, viewOf, type RowView } from '../../library/sessionRows';
 import type { SessionLibrary } from '../../library/attach';
 import { SEE_MAX } from '../../library/timeline';
 import { sessionLib, useSessionLib, useSessionQuery } from '../../sessionLib';
-import { addToRemote, enqueueSession, openShare, playSessionNow, soonProps } from './menu';
-import { mb, useMixSeed, useOwnPlaylist } from './seed';
+import { enqueueSession, openShare, playSessionNow, soonProps } from './menu';
+import { mb, useMixSeed } from './seed';
+import { openImport, useOwnSongs } from './ImportQueue';
+import { QuickKeys } from '@/proto/quick';
+import { allows } from '../../powers';
+import { useRemote } from '../../remote';
 import { askToAdd, wholeTrack } from './whole';
 import './session.css';
 
@@ -50,6 +54,8 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
   const own = useLibrary();
   const seed = useMixSeed();
   const playing = useTrack();
+  const local = useOwnSongs();
+  const powers = useRemote().rules?.powers;
   const [, beat] = useState('');
   useEffect(() => {
     if (!lib) return;
@@ -77,28 +83,39 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
   const { now, next } = lib.nowNext();
   const deps = { me: lib.me(), host: people.find((p) => p.host)?.id, nameOf: lib.nameOf, now, blocked: lib.play.blocked };
   const list = lib.list();
-  const all = list.rows.map((row) => viewOf(row, deps));
+  // The mix is the remote queue, so it is listed in the order it plays: what has played, the song playing, what comes.
+  const queue = lib.queue();
+  const spots = new Map((queue?.ord ?? []).map((sid, i) => [sid, i]));
+  const placeOf = (row: { src: readonly { sid: string }[] }) => row.src.reduce((m, s) => Math.min(m, spots.get(s.sid) ?? Infinity), Infinity);
+  const all = list.rows
+    .map((row, i) => ({ row, at: Math.min(placeOf(row), 1e6 + i) }))
+    .sort((a, b) => a.at - b.at)
+    .map(({ row }) => {
+      const v = viewOf(row, deps);
+      const src = row.src.find((s) => spots.has(s.sid)); // (the copy the queue plays)
+      return src && src.sid !== v.src.sid && !src.away ? viewOf({ ...row, src: [src, ...row.src.filter((s) => s !== src)] }, deps) : v;
+    });
   const trackOf = (v: RowView): Track => ({ ...viewTrack(sessionTrackOf(v.row, v.src, v.owners)), coverId: covers.get(v.row.key) ?? sessionCover(v.src.sid) });
   const artists = groupArtists(all.map(trackOf));
   const on = picked.filter((k) => artists.some((a) => a.key === k));
   const shown = matchRows(all, target ? '' : q).filter((v) => !on.length || on.includes(v.row.artist.toLowerCase()));
+  const narrowed = on.length > 0 || !!q.trim();
   const playable = shown.filter((v) => v.state !== 'away');
   const play = (v: RowView) => {
     if (v.state === 'away') return toast(`“${v.row.title}” can’t play now: the device that has it is away`);
     if (v.state === 'cant') toast('This device can’t play this kind of file; the others can');
-    const at = playable.indexOf(v);
-    const w = playWindow(at < 0 ? [v.src.sid] : playable.map((x) => x.src.sid), Math.max(0, at));
-    playSessionNow(w.sids, w.index, v.row.title, [v.src.sid]);
+    if (!lib.editQueue('go', [v.src.sid])) toast('That did not go through');
   };
   const playAll = (shuffle: boolean) => {
     const sids = playable.map((v) => v.src.sid);
+    if (!shuffle && !narrowed) return void (sids[0] && lib.editQueue('go', [sids[0]]));
     if (shuffle)
       for (let i = sids.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [sids[i], sids[j]] = [sids[j], sids[i]];
       }
     const some = sids.slice(0, PLAY_MAX);
-    if (some.length) playSessionNow(some, 0, some.length === 1 ? (playable.find((v) => v.src.sid === some[0])?.row.title ?? 'This song') : `${some.length} songs`, some, shuffle);
+    if (some.length) playSessionNow(some, 0, shuffle);
   };
   // The host's own playlist, streamed: its song is marked too when it is in the mix.
   const isOn = (v: RowView) => (!now && lib.isHost && playing?.trackKey === v.row.key) || undefined;
@@ -116,17 +133,22 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
           </span>
         )}
         {v.state !== 'away' && v.src.sid !== now && (
-          <span className="ss-keys">
-            <button type="button" className="px-pill" onClick={(e) => (e.stopPropagation(), enqueueSession([v.src.sid], v.row.title, 'next'))} onKeyDown={(e) => e.stopPropagation()} aria-label={`Play next: ${v.row.title}`}>
-              Play next
-            </button>
-            <button type="button" className="px-pill" onClick={(e) => (e.stopPropagation(), enqueueSession([v.src.sid], v.row.title, 'end'))} onKeyDown={(e) => e.stopPropagation()} aria-label={`Add to end: ${v.row.title}`}>
-              Add to end
-            </button>
-          </span>
+          <QuickKeys title={v.row.title} now={() => void lib.editQueue('now', [v.src.sid])} next={() => enqueueSession([v.src.sid], v.row.title, 'next')} end={() => enqueueSession([v.src.sid], v.row.title, 'end')} />
         )}
       </>
     );
+  };
+  const mayMove = lib.isHost || allows(powers ?? new Set(), 'move');
+  const drag = {
+    no: narrowed ? () => toast('Show all songs to move one') : mayMove ? undefined : () => toast(`${people.find((p) => p.host)?.name || 'The host'} hasn’t allowed moving songs`),
+    onMove(from: number, to: number) {
+      const i = queue?.i ?? -1;
+      const waits = (v: RowView | undefined) => !!v && placeOf(v.row) > i && placeOf(v.row) < Infinity;
+      if (!waits(shown[from])) return toast('It has played already: use Play next or Add to end');
+      const rest = shown.filter((_, k) => k !== from);
+      const after = rest[to - 1];
+      lib.editQueue('move', [shown[from].src.sid], { after: waits(after) ? after.src.sid : null, next: false });
+    },
   };
   const d = lib.traffic();
   const others = people.filter((p) => !p.me);
@@ -146,6 +168,11 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
             <button type="button" className="px-pill shrink-0" onClick={(e) => openShare(null, e.currentTarget)}>
               Add songs…
             </button>
+            {local.n > 0 && (
+              <button type="button" className="px-pill shrink-0" onClick={openImport}>
+                Import local queue
+              </button>
+            )}
             {dead > 0 && (
               <button type="button" className="px-pill shrink-0" onClick={() => void removeUnavailable()} title="Songs whose device is gone and that nobody here can play">
                 Remove {dead} unavailable
@@ -162,7 +189,7 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
       />
       {(seed || d.in > 1e5 || d.out > 1e5 || waits.length > 0) && (
         <p className={`pl-basis${waits.length ? ' ss-wait' : ''}`} role={seed ? 'status' : undefined}>
-          {seed ? `Adding your playlist · ${seed.done} of ${seed.total}` : `Song data this session: ${mb(d.in)} received · ${mb(d.out)} sent`}
+          {seed ? `Adding your songs · ${seed.done} of ${seed.total}` : `Song data this session: ${mb(d.in)} received · ${mb(d.out)} sent`}
           {waits.length > 0 && (
             <>
               {' · '}
@@ -190,6 +217,7 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
           rowHeight={56}
           className="min-h-0 flex-1"
           itemKey={(v) => v.row.key}
+          drag={drag}
           onRest={(first, last) => {
             // The top of the list (or of what a search found), else the middle of the screen: the likeliest songs first.
             const rows = shown.slice(first, last).filter((v) => v.state === 'ok').map((v) => v.src.sid);
@@ -198,7 +226,7 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
           }}
           render={(v, i) => (
             <div className="contents" {...soonProps(v.src.sid)}>
-              <SongRow t={trackOf(v)} index={i} onPlay={() => play(v)} onArtist={go(v.row.artist)} extra={keys(v)} current={isOn(v)} lead={<ByTag parts={v.parts} />} tail={words(v)} />
+              <SongRow grip t={trackOf(v)} index={i} onPlay={() => play(v)} onArtist={go(v.row.artist)} extra={keys(v)} current={isOn(v)} lead={<ByTag parts={v.parts} />} tail={words(v)} />
             </div>
           )}
         />
@@ -215,18 +243,18 @@ async function removeUnavailable() {
   else if (n === null) toast('Only the host, or somebody the host allows to clear, can remove songs of others');
 }
 
-/** Nothing in the mix yet: the playlist this device is playing is one tap away (the host's usual start). */
+/** Nothing in the mix yet: this device's own queue is one tap away (the host's usual start). */
 function EmptyMix() {
-  const songs = useOwnPlaylist();
+  const { n } = useOwnSongs();
   return (
     <div className="grid justify-items-start gap-3 p-6 text-sm text-lilac">
       <p>Nothing is in the remote mix yet. Everyone in the session can play, queue and add songs here.</p>
-      {songs.length > 0 && (
-        <button type="button" className="px-pill is-gold" onClick={(e) => addToRemote(songs, null, e.currentTarget)}>
-          Add your current playlist · {songs.length === 1 ? '1 song' : `${songs.length} songs`}
+      {n > 0 && (
+        <button type="button" className="px-pill is-gold" onClick={openImport}>
+          Import local queue · {n === 1 ? '1 song' : `${n} songs`}
         </button>
       )}
-      <p>Songs, playlists and the queue have an “Add to remote mix” key too.</p>
+      <p>Songs and playlists have an “Add to remote” key too.</p>
     </div>
   );
 }

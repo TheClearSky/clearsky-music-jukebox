@@ -150,7 +150,7 @@ export function setSessionGovernor(g: SessionGovernor | null) {
  * question for the session (replace the mix, or go to Local?), not something the player does by itself. Null = no session.
  */
 export type OwnStart = { ids: readonly string[]; index: number; /** null: a tap on a song of a list. */ shuffle: boolean | null; label?: string; /** Do it on this device after all (it is on Local then). */ here: () => Promise<unknown> };
-export type OnRemote = { start(x: OwnStart): void; /** Play next / Add to queue: they go to the remote queue. */ queue(ids: readonly string[], next: boolean): void };
+export type OnRemote = { start(x: OwnStart): void; /** Play next / Add to queue: they go to the remote queue. */ queue(ids: readonly string[], next: boolean): void; /** This song now, for everyone; the queue stays. */ now?(id: string): void };
 let onRemote: OnRemote | null = null;
 export const getOnRemote = () => onRemote;
 export function setOnRemote(f: OnRemote | null) {

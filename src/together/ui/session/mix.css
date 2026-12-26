@@ -24,8 +24,6 @@
 
 /* the narrow rows' one key; wide rows have the two words */
 @container (min-width: 640px) { .px-row .ss-narrow { display: none; } }
-.ss-keys { display: none; flex-shrink: 0; gap: 8px; }
-@container (min-width: 640px) { .ss-keys { display: flex; } }
 .px-pill.is-in { color: #f4e2a6; border-color: rgb(217 169 60 / .75); }
 
 /* how much of a song from another device is here: a thin line along the row's foot */
@@ -55,3 +53,13 @@
 .px-q-now.mx-qnow { margin: 0 10px 0 14px; padding-left: 2px; padding-right: 0; }
 /* Play / Shuffle / Add all at the start of the artist line keep their width on a phone (the line scrolls). */
 .fx-abar > .flex { flex-shrink: 0; }
+
+/* Import local queue */
+.im-seg { display: flex; }
+.im-seg button { flex: 1; min-height: 38px; font-size: 13px; font-weight: 600; }
+.im-seg button[aria-checked='true'] { background: #0b0a08 !important; color: #f4e2a6 !important; }
+.im-row { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.im-row[aria-checked='true'] { font-weight: 700; }
+.im-dot { flex-shrink: 0; width: 16px; height: 16px; border: 1.5px solid currentColor; border-radius: 50%; }
+.im-row[aria-checked='true'] .im-dot { background: radial-gradient(circle, currentColor 0 4px, transparent 5px); }
+.im-sw { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 0 12px; cursor: pointer; }

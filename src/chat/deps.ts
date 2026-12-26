@@ -33,7 +33,7 @@ export type ChatDeps = {
 
   /* playback changes (only after approval) */
   playList(ids: string[], o: { label: string; origin: ListOrigin; shuffle: boolean }): Promise<void>;
-  /** Play one song now, keeping the List (it goes first in Added by you and the player moves to it). */
+  /** Play one song now, keeping the List (everything that waits stays). */
   playOne(id: string): Promise<void>;
   queue(ids: string[], next: boolean): void;
   /** Everything coming up becomes `ids`; the playing song keeps playing. */

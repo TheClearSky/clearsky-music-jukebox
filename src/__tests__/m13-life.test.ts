@@ -289,7 +289,7 @@ describe('M13 WP-G rule 2: the owner goes while its song plays (fake clock)', ()
   it('the owner left: what the host holds of the song plays, for everyone, then the next song', async () => {
     const w = world();
     w.left.add('ga');
-    w.gov.setQueue([w.entry('song-h-3'), w.entry('song-a-2'), w.entry('song-h-3')], 0);
+    w.gov.setQueue([w.entry('song-h-3'), w.entry('song-a-2'), w.entry('song-b-1')], 0);
     await w.run(1500);
     w.part.set('song-a-2', 'part-a-2');
     w.each((d) => Object.assign(d, { toEnd: false, ahead: 40 }));

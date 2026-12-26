@@ -17,7 +17,7 @@ import './session.css';
  * skin applies): the first time what it means, then songs or a whole folder from this device's library, then progress, and
  * what was not taken with the reason. From a song's menu ("Add to remote mix") it starts at once.
  */
-/** v2 (2026-12-20): the words now also say that a host's playlist goes into the mix by itself, so it is asked once more. */
+/** The number goes up when the words come to mean more than what was agreed to: it is asked once more. */
 export const CONSENT_KEY = 'clearsky-music-jukebox-session-share-ok-v3';
 export const consented = () => {
   try {
@@ -196,7 +196,6 @@ export function ShareDialog({ songs, onClose, done }: { songs: readonly Track[] 
             <p>The songs you pick play on everyone’s device in this session. Each device fetches a song from yours when it is about to play.</p>
             <p className="text-lilac">They see its title, artist, album and length, never your folders or file names.</p>
             <p className="text-lilac">Anyone here can keep a copy of a song you add. After you leave, what already reached the host can still be played there until the session ends.</p>
-            {lib?.isHost && <p className="text-lilac">You started the session, so from now on the playlist you are playing (up to 100 songs) goes into the mix by itself.</p>}
             <div className="mt-2 flex justify-end gap-2">
               <button type="button" className="px-pill" onClick={() => close.current()}>
                 Not now

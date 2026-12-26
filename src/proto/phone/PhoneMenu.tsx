@@ -118,7 +118,7 @@ export function useBarItems(c: PhoneBarCtx): Item[] {
   const d = useDecks();
   const rq = useSessionLib()?.queue();
   const far = d.connected && d.side === 'remote';
-  const first = rq?.next[0] ?? rq?.song[0];
+  const first = rq?.next[0];
   return [
     { id: 'next', label: 'Next song', hint: far ? undefined : next ? `Up next: ${next}` : undefined, icon: <I.next size={20} />, run: () => void player.next() },
     { id: 'prev', label: 'Previous', icon: <I.prev size={20} />, run: () => void player.prev() },

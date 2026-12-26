@@ -28,7 +28,8 @@ import { createSongInfo } from './songInfo';
 import { headBytes, planAhead, SEEN_BUDGET, soundStart, type AheadHave } from './ahead';
 import { attachRemotePlay, type RemotePlay } from './remotePlay';
 import { attachSessionSync, rowWithSource, type SessionSync, type SourceState, type SyncLife } from './sync';
-import type { QueueEdit, QueueMsg, QueueSpot } from './timeline';
+import type { QueueEdit, QueueMsg } from './timeline';
+import type { Spot } from '@/player/line';
 import {
   heldPlays, KEY_MAX, LIB_CHANNELS, LIB_FIND_MAX, LIB_MAX_CHARS, LIB_PAGE, LibDownSchema, LibSndSchema, LibUpSchema, SHARE_BATCH, SND_NOW, sizeOf, UNSHARE_MAX,
   type AckMsg, type FindMode, type FoundMsg, type HeadMsg, type LibDown, type LibRow, type LibSource, type LibSnd, type LibUp, type Refusal, type ShareRow, type SndRef, type SrcState, type WholeRow, type WholeState,
@@ -89,7 +90,7 @@ export type SessionLibrary = {
   enqueue(sids: readonly string[], where: 'next' | 'end'): boolean;
   /** The songs waiting in the remote queue, in three runs (see timeline.ts `Ql`); changes to it (a guest asks the host). */
   queue(): QueueMsg | null;
-  editQueue(op: QueueEdit, sid?: string, spot?: QueueSpot): boolean;
+  editQueue(op: QueueEdit, sids?: readonly string[], spot?: Spot): boolean;
   /** The session song playing (or loading) now, and the next one where it is known (the host). */
   nowNext(): { now: string | null; next: string | null };
   /** The user is about to play these (a pointer rests on one, a question is open): every device fetches their start. */
@@ -103,8 +104,6 @@ export type SessionLibrary = {
   /** Shuffle and repeat of what everyone hears; null: not known (an older host). Changing them needs P2. */
   modes(): Modes | null;
   setModes(m: Partial<Modes>): void;
-  /** Would playing these songs now take the rest of the remote queue away? */
-  replaces(sids: readonly string[]): boolean;
   /** Local (this device's own queue) or Remote (the mix): this device only. `resume`: back on Local, its song goes on if
    *  it played before (the default). */
   mode(): 'local' | 'remote';
@@ -113,8 +112,6 @@ export type SessionLibrary = {
   line(): ReturnType<SessionSync['line']>;
   /** Play / pause / seek / next / previous for everyone (a guest asks). */
   request(op: 'play' | 'pause' | 'toggle' | 'seek' | 'next' | 'prev', sec?: number): void;
-  /** More songs of the list that plays. */
-  append(sids: readonly string[]): void;
   /** The host removed this member: its songs go with it (those of one that leaves stay). */
   forget(member: string): void;
   /** The mix becomes these songs: the others go, whoever shared them. */
@@ -875,8 +872,20 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     if (flushTimer) (clearTimeout(flushTimer), (flushTimer = null));
     const msgs = index.takeDelta();
     for (const d of msgs) if (members().some((x) => x !== me())) sendVia(down, d);
-    if (msgs.length) (notify(), saveHost());
+    if (msgs.length) (notify(), saveHost(), sync?.reconcile());
     syncHeads();
+  }
+  /** Host: these copies go out of the mix, whoever shared them, and their owners hear it. */
+  function outOfMix(src: readonly LibSource[]) {
+    const out = new Map<string, string[]>();
+    for (const s of src) out.set(s.owner, [...(out.get(s.owner) ?? []), s.sid]);
+    for (const [owner, sids] of out) {
+      index!.unshare(owner, sids);
+      for (const sid of sids) putOut.add(sid);
+      if (owner === me()) dropMine(sids);
+      else for (let i = 0; i < sids.length; i += UNSHARE_MAX) sendVia(down, { t: 'out', v: 1, sids: sids.slice(i, i + UNSHARE_MAX) }, owner);
+    }
+    while (putOut.size > OUT_MAX) putOut.delete(putOut.values().next().value!);
   }
   const soon = () => {
     if (!flushTimer) flushTimer = setTimeout(flush, 60);
@@ -961,15 +970,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         const keep = new Set(m.keep);
         // A song shared after the list its sender saw stays (X13).
         const seen = (s: Source) => m.rev === undefined || s.since === undefined || s.since <= m.rev;
-        const out = new Map<string, string[]>();
-        for (const row of index.rows()) if (!row.src.some((s) => keep.has(s.sid))) for (const s of row.src) if (seen(index.source(s.sid)!)) out.set(s.owner, [...(out.get(s.owner) ?? []), s.sid]);
-        for (const [owner, sids] of out) {
-          index.unshare(owner, sids);
-          for (const sid of sids) putOut.add(sid);
-          if (owner === me()) dropMine(sids);
-          else for (let i = 0; i < sids.length; i += UNSHARE_MAX) sendVia(down, { t: 'out', v: 1, sids: sids.slice(i, i + UNSHARE_MAX) }, owner);
-        }
-        while (putOut.size > OUT_MAX) putOut.delete(putOut.values().next().value!);
+        outOfMix(index.rows().filter((row) => !row.src.some((s) => keep.has(s.sid))).flatMap((row) => row.src.filter((s) => seen(index!.source(s.sid)!))));
         log('library: the mix was replaced', { kept: keep.size, entries: index.total });
         flush();
         return toMember({ t: 'ack', v: 1, id: m.id, ok: true, took: [], refused: [] }, who);
@@ -1114,7 +1115,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         if (!self && !allows(effectivePowers(r.rule, r.exceptions[who]), 'clear')) return toMember({ t: 'ack', v: 1, id: m.id, ok: false, took: [], refused: [] }, who);
         const playing = sync?.nowNext().now;
         const out = [...index.sweep((s) => s.sid !== playing && !!(s.drop || s.tap || s.lost) && !heldPlays(s, s.ms) && !index!.sourcesFor(s.hash).some((x) => !x.drop && !x.tap && !x.lost)).values()].flat();
-        for (const sid of out) (putOut.add(sid), sync?.editQueue('out', sid));
+        for (const sid of out) putOut.add(sid);
         while (putOut.size > OUT_MAX) putOut.delete(putOut.values().next().value!);
         log('library: songs nobody can play went out', { n: out.length, entries: index.total });
         flush();
@@ -1359,7 +1360,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     traffic: () => ({ in: bytes?.hub.fetcher.bytesIn ?? 0, out: [...(bytes?.hub.server.sentBy.values() ?? [])].reduce((a, b) => a + b, 0) }),
     enqueue: (sids, where) => sync?.enqueue(sids, where) ?? false,
     queue: () => sync?.queue() ?? null,
-    editQueue: (op, sid, spot) => sync?.editQueue(op, sid, spot) ?? false,
+    editQueue: (op, sids, spot) => sync?.editQueue(op, sids, spot) ?? false,
     nowNext: () => sync?.nowNext() ?? { now: play.current(), next: null },
     soon: (sids) => sync?.soon(sids),
     see: (sids) => sync?.see(sids),
@@ -1368,12 +1369,10 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       const a = await ask({ t: 'tidy', v: 1, id: nextId() });
       return a?.t === 'ack' && a.ok ? (a.gone ?? 0) : null;
     },
-    replaces: (sids) => sync?.replaces(sids) ?? false,
     mode: () => sync?.mode() ?? 'remote',
     setMode: async (m, resume) => sync?.setMode(m, resume),
     line: () => sync?.line() ?? null,
     request: (op, sec) => sync?.request(op, sec),
-    append: (sids) => sync?.append(sids),
     synced: () => sync?.synced() ?? new Set(),
     forget(member) {
       if (index?.dropOwner(member).length) flush();
@@ -1591,6 +1590,11 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     waiting: (row) => hostEvents.push(`“${row.title}” waits for ${nameOf(row.src[0].owner) || 'the device that has it'} to connect again`),
     skipped: (row, why) => hostEvents.push(why === 'playing' ? `Went on from “${row.title}”: the device that has it is gone` : `Skipped “${row.title}”: the device that has it is not here`),
     save: (make) => persist.write('tl', make),
+    removed: (sids) => {
+      const out = new Set(sids);
+      outOfMix(index!.rows().filter((r) => r.src.some((s) => out.has(s.sid))).flatMap((r) => r.src));
+      soon();
+    },
     saved: savedTl,
     held: (sid, pos, dur) => (ownCopy(sid) ? { ahead: Math.max(0, dur - pos), toEnd: true } : (bytes?.held(sid, pos, dur) ?? { ahead: 0, toEnd: false })),
     route(sid, owner, wire) {
@@ -1617,6 +1621,8 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       info.need(row && !ownSong(row.key) ? { sid: row.src[0].sid, key: row.key } : null);
     };
     offs.push(sync.onQueue(() => (look(), notify())), () => info.end());
+    // (the playing song leaves the queue once it is over; after a reload both sides may have moved on)
+    if (isHost) (offs.push(sync.onQueue(sync.reconcile)), queueMicrotask(sync.reconcile));
   }
   listNow = () => api.list().rows;
   /** Where the bytes of a song that is fetched before its turn come from: its owner, or the host's copy while that is away

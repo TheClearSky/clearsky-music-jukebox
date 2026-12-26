@@ -26,7 +26,7 @@ const tracksOf = (ids: readonly string[]): Track[] => {
   }
   return out;
 };
-/** The songs in the order they will play, the chosen one first; `MIX_MAX` at most. */
+/** The songs in the order they will play, the chosen one first. */
 export function inOrder(songs: readonly Track[], first: Track | undefined, shuffle: boolean, random: () => number = Math.random): Track[] {
   if (shuffle) {
     const a = [...songs];
@@ -53,41 +53,49 @@ function sidsOf(lib: SessionLibrary, songs: readonly Track[]): Map<string, strin
 }
 
 let run = 0;
-/** These songs become the remote mix and play for everyone. The first one starts as soon as it is ready; the rest follow. */
-async function replaceMix(lib: SessionLibrary, all: readonly Track[], shuffled: boolean, what: string): Promise<void> {
+/** These songs become the remote queue and play for everyone, from song `at` on. That one starts as soon as it is ready;
+ *  the rest follow, and the songs before it are its previous ones. */
+export async function replaceMix(lib: SessionLibrary, all: readonly Track[], at: number, shuffled: boolean, what: string): Promise<void> {
   const my = ++run;
-  const songs = all.slice(0, MIX_MAX);
-  const fresh = songs.filter((t) => !sidsOf(lib, [t]).size);
-  if (fresh.length && !lib.may('P10')) return offerAsk(lib, `play ${what} for everyone`);
-  if (all.length > songs.length) toast(`The first ${songs.length} of ${all.length} songs go in`);
-  const m = await import('./ShareDialog');
-  /** Everything that is in the mix already, from the song that starts on. */
-  const start = async (): Promise<string[]> => {
+  const from = Math.max(0, Math.min(at, all.length - MIX_MAX));
+  const songs = all.slice(from, from + MIX_MAX);
+  const first = songs[at - from];
+  const left = () => {
     const there = sidsOf(lib, songs);
-    const sids = songs.map((t) => there.get(t.trackKey)).filter((x): x is string => !!x);
-    if (sids.length && (await lib.play.play(sids, 0, shuffled))) setTimeout(() => my === run && lib.alive() && lib.only(sids), 400); // (after the new list plays: taking the old songs out must not skip it)
-    return sids;
+    return songs.filter((t) => !there.has(t.trackKey));
   };
-  if (fresh.length && !m.canAddQuietly(fresh)) return m.mountShare(fresh, null, () => void start());
-  if (fresh[0] === songs[0]) {
-    const r = await runShare(lib, [songs[0]]);
+  const fresh = left();
+  if (fresh.length && !lib.may('P10')) return offerAsk(lib, `play ${what} for everyone`);
+  if (all.length > songs.length) toast(`${songs.length} of ${all.length} songs go in`);
+  const m = await import('./ShareDialog');
+  /** The queue is what is in the mix of them already. `keep`: what plays now plays on. */
+  const put = async (keep: boolean) => {
+    const there = sidsOf(lib, songs);
+    const sids = songs.flatMap((t) => there.get(t.trackKey) ?? []);
+    if (!sids.length) return;
+    const i = Math.max(0, sids.indexOf(there.get(first.trackKey) ?? ''));
+    if (keep) {
+      const mine = new Set(sids);
+      const now = (lib.queue()?.ord ?? []).filter((s) => mine.has(s));
+      if (now.join() === sids.join()) return; // (they came in in this order)
+      return void (await lib.play.play(sids, i, shuffled, { fresh: true, keep: true }));
+    }
+    if (await lib.play.play(sids, i, shuffled, { fresh: true })) setTimeout(() => my === run && lib.alive() && lib.only([...new Set([...sids, ...sidsOf(lib, songs).values()])]), 400); // (after the new queue plays: taking the old songs out must not skip it, nor take one of these that came in meanwhile)
+  };
+  if (fresh.length && !m.canAddQuietly(fresh)) return m.mountShare(fresh, null, () => void put(false));
+  if (fresh.includes(first)) {
+    const r = await runShare(lib, [first]);
     if (r.end === 'no-power') return offerAsk(lib, `play ${what} for everyone`);
-    if (!r.took && !r.already) toast(`“${songs[0].title}” can’t be read on this device now`);
+    if (!r.took && !r.already) toast(`“${first.title}” can’t be read on this device now`);
   }
   if (my !== run) return;
-  const playing = new Set(await start());
-  const rest = fresh.filter((t) => !sidsOf(lib, [t]).size);
+  await put(false);
+  const rest = left();
   if (!rest.length) return;
   putSeed({ done: 0, total: rest.length });
-  const more = () => {
-    const there = sidsOf(lib, rest);
-    const sids = rest.map((t) => there.get(t.trackKey)).filter((x): x is string => !!x && !playing.has(x));
-    sids.forEach((s) => playing.add(s));
-    if (sids.length) lib.append(sids);
-  };
   try {
-    await runShare(lib, rest, { group: 1, onChange: (x) => my === run && (putSeed({ done: x.done, total: x.total }), more()), cancelled: () => my !== run || !lib.alive() });
-    if (my === run) more();
+    await runShare(lib, rest, { group: 1, onChange: (x) => my === run && putSeed({ done: x.done, total: x.total }), cancelled: () => my !== run || !lib.alive() });
+    if (my === run && lib.alive()) await put(true);
   } finally {
     if (my === run) putSeed(null);
   }
@@ -97,13 +105,15 @@ function start(x: OwnStart) {
   const lib = sessionLib.get();
   if (!lib) return void x.here();
   const byTap = tracksOf([x.ids[x.index]])[0];
-  const songs = inOrder(tracksOf(x.ids), byTap, x.shuffle === true);
+  const list = tracksOf(x.ids);
+  const songs = x.shuffle ? inOrder(list, byTap, true) : list;
+  const at = x.shuffle || !byTap ? 0 : Math.max(0, list.findIndex((t) => t.trackKey === byTap.trackKey));
   if (!songs.length) return;
   const one = byTap && x.shuffle === null ? byTap : songs.length === 1 ? songs[0] : null;
   const what = one ? `“${one.title}”` : x.label ? `“${x.label}”` : `these ${songs.length} songs`;
-  const go = () => void replaceMix(lib, songs, x.shuffle === true, what);
+  const go = () => void replaceMix(lib, songs, at, x.shuffle === true, what);
   if (!lib.line() && lib.list().total === 0) return go();
-  const there = sidsOf(lib, [songs[0]]).get(songs[0].trackKey);
+  const there = sidsOf(lib, [songs[at]]).get(songs[at].trackKey);
   if (there) lib.soon([there]); // (its start comes to every device while the question is open)
   askFirst({
     title: 'Replace the remote mix?',
@@ -118,7 +128,7 @@ function start(x: OwnStart) {
         main: true,
         run: () => void lib.setMode('local', false).then(() => x.here()),
       },
-      ...(one ? [{ label: 'Play next', main: true, run: () => addToRemote([one], 'next', null) }] : []),
+      ...(one ? [{ label: 'Play now', main: true, run: () => addToRemote([one], 'now', null) }, { label: 'Play next', main: true, run: () => addToRemote([one], 'next', null) }] : []),
       { label: 'Replace the remote mix', run: go },
     ],
   });
@@ -126,6 +136,10 @@ function start(x: OwnStart) {
 
 setOnRemote({
   start,
+  now(id) {
+    const songs = tracksOf([id]);
+    if (songs.length) addToRemote(songs, 'now', null);
+  },
   queue(ids, next) {
     const songs = tracksOf(ids);
     if (songs.length) addToRemote(songs, next ? 'next' : 'end', null);

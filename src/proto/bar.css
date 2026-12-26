@@ -136,3 +136,9 @@
   .sp-row .sp-label { grid-column: 1 / -1; }
   .sp-vrange { height: 100px; width: 22px; }
 }
+
+/* the queue card's search: a line under its title */
+.pb-qfind { display: flex; align-items: center; gap: 8px; flex: 1 0 100%; margin-top: 6px; padding: 2px; border-top: 1px solid currentColor; }
+.pb-qfind input { flex: 1; min-width: 0; height: 32px; background: transparent; border: 0; font-size: 16px; color: inherit; }
+.pb-qfind input::-webkit-search-cancel-button { display: none; }
+.pb-qfind input::placeholder { color: inherit; opacity: .75; }

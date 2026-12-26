@@ -1,3 +1,4 @@
+import { upcoming } from '@/player/queue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Track } from '@/library/model';
 import type { PlayRow } from '@/player/playLog';
@@ -147,16 +148,15 @@ describe('M11a: Clear queue at the player', () => {
     const m = await load();
     await m.P.player.playList(['S1', 'S2', 'S3', 'S4'].map(id), 0, 'songs', { label: 'Mix' });
     await flush();
-    m.P.player.addUpNext([id('S6')], false);
+    m.P.player.addUpNext([id('S6')], true);
     const before = m.P.player.clearQueue()!;
     const q = m.P.playerStore.get().queue;
     expect(q.current).toBe(id('S1'));
     expect(m.P.playerStore.get().playing).toBe(true);
-    expect([...q.upNext, ...q.remaining, ...q.source]).toEqual([]);
+    expect(upcoming(q, 99)).toEqual([]);
     expect(m.P.player.clearQueue()).toBeNull(); // nothing left to clear
     expect(m.P.player.undoClear(before)).toBe(true);
-    expect(m.P.playerStore.get().queue.upNext).toEqual([id('S6')]);
-    expect(m.P.playerStore.get().queue.remaining).toEqual(['S2', 'S3', 'S4'].map(id));
+    expect(upcoming(m.P.playerStore.get().queue, 99)).toEqual(['S6', 'S2', 'S3', 'S4'].map(id));
   });
 
   it('after a clear the song ends and the queue stops; Play plays it again; Undo after another song is refused', async () => {
