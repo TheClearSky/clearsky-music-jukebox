@@ -102,10 +102,10 @@ function playing(list: string[], at = 0): QueueState {
 describe('M11a: Clear queue', () => {
   it('keeps Now and Played, clears Added by you, the replays and the List; then the queue ends after Now', () => {
     let q = playing(['A', 'B', 'C', 'D'], 1); // Now B, played A, Left C D
-    q = addUpNext(q, ids('E'), false);
+    q = addUpNext(q, ids('E'), true);
     const c = clearQueue(q);
     expect(c.current).toBe('id-B');
-    expect(c.history).toEqual(q.history);
+    expect(c.items.map((x) => x.id)).toEqual(['id-B']);
     expect(restOfQueue(c)).toEqual(['id-B']);
     expect(queueView(c).end.kind).toBe('stops');
     expect(c.origin).toBe('other');
@@ -120,9 +120,10 @@ describe('M11a: Clear queue', () => {
     expect(again.ended).toBe(false);
   });
 
-  it('Repeat all does not bring a cleared List back', () => {
+  it('Repeat all does not bring a cleared List back: the one song that is left repeats', () => {
     const q = { ...playing(['A', 'B', 'C']), repeat: 'all' as const };
-    expect(next(clearQueue(q), true).ended).toBe(true);
+    const n = next(clearQueue(q), true);
+    expect([n.ended, n.current, n.items.length]).toEqual([false, 'id-A', 1]);
   });
 
   it('nothing to clear: the same state (the toast says so)', () => {

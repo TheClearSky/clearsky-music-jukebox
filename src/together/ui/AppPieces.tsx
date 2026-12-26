@@ -1,6 +1,5 @@
 import { TogetherEngine } from './parts';
 import { DeckLink } from './deckLink';
-import { MixSeed } from './session/seed';
 import { SharedStrip, TogetherSeal, TogetherSealPopover } from './VariantSeal';
 import { GuestToasts, HostToasts } from './PowersPanel';
 
@@ -16,7 +15,6 @@ export function TogetherCardPieces() {
     <>
       <TogetherEngine />
       <DeckLink />
-      <MixSeed />
       {/* M12 D5: the host's toast per guest change (Undo); the guest's answers and "Ask" offers */}
       <HostToasts />
       <GuestToasts />

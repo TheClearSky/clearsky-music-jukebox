@@ -191,7 +191,8 @@ describe('M8 chat: replace what is coming up', () => {
     P.player.addUpNext([id('S5')], true);
     const el = h.FakeAudio.last!;
     expect(P.player.replaceUpcoming([id('S5'), id('S1'), id('S3')], { label: 'Road trip', origin: 'playlist' })).toBe(true);
-    expect(q()).toMatchObject({ current: id('S1'), source: [id('S1'), id('S5'), id('S3')], remaining: [id('S5'), id('S3')], upNext: [], label: 'Road trip', origin: 'playlist' });
+    expect(q()).toMatchObject({ current: id('S1'), source: [id('S1'), id('S5'), id('S3')], label: 'Road trip', origin: 'playlist' });
+    expect(P.player.upcoming(9)).toEqual([id('S5'), id('S3')]);
     expect(h.FakeAudio.last).toBe(el);
     expect(el.src).toBe('blob:S1.mp3');
     h.FakeAudio.last!.fire('ended');

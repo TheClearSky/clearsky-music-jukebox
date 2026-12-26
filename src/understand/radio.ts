@@ -79,12 +79,12 @@ export function stopRadio(): void {
 async function topUp() {
   const s = state;
   const q = player.ownQueue();
-  if (!s || busy || q.label !== s.label || q.origin !== 'radio' || q.ended || q.remaining.length >= TOP_UP_BELOW) return;
+  if (!s || busy || q.label !== s.label || q.origin !== 'radio' || q.ended || q.items.length - 1 - q.index >= TOP_UP_BELOW) return;
   busy = true;
   try {
     const pool = await currentPool();
     const used = keysOfIds(q.source);
-    const lastKey = resolveTrack(q.remaining[q.remaining.length - 1] ?? q.current ?? '')?.trackKey ?? null;
+    const lastKey = resolveTrack(q.items[q.items.length - 1]?.id ?? '')?.trackKey ?? null;
     const keys = nextBatch(pool, s.seedKey, used, lastKey, TOP_UP);
     const ids = keys.map((k) => pool.tracks.get(k)).filter((t) => !!t).map((t) => trackId(t!));
     if (ids.length && state === s && player.extendList(ids, s.label)) {

@@ -5,10 +5,10 @@ import { HoverTip } from '@/proto/HoverTip';
 import { I, toast } from '@/proto/kit';
 import { commitRelay, relayInUse } from '../relay/relay';
 import { RELAY_LABEL, RelayCheck } from '../relay/RelaySwitch';
-import { avatarInk, clockText, guestsSummary, initialOf, lyricAt, type GuestsSummary, type GuestLink, type TogetherView } from '../model';
+import { avatarInk, clockText, earlier, guestsSummary, hereAs, initialOf, lyricAt, type GuestsSummary, type GuestLink, type TogetherView } from '../model';
 import {
   approveGuest, backToSession, bootTogether, clearError, debugLogText, endSession, guestMay, reconnectNow, joinSession, parseInvite, prepareTogether, rejectGuest, sendControl, setGuestControl, setTogetherName, sharedPosition, startSession,
-  removeGuest, useThisTab, useTogether, wakeSessionSound, type TogetherState,
+  removeGuest, samePerson, useThisTab, useTogether, wakeSessionSound, type TogetherState,
 } from '../session';
 import { keepSharing, useSessionNotes } from '../sessionNotes';
 import '../together.css';
@@ -268,23 +268,33 @@ export function Invite({ qr = true, qrSize = 148, layout = 'row' }: { qr?: boole
 
 /** People knocking (host): Let in / Not now. */
 export function Knocks({ view }: { view: TogetherView }) {
+  const { guests } = useTogether();
   if (!view.requests.length) return null;
   return (
     <ul className="tg-knocks" aria-label="Waiting to join">
-      {view.requests.map((r) => (
-        <li key={r.id} className="tg-knock">
+      {view.requests.map((r) => {
+        const old = earlier(guests, r);
+        return (
+        <li key={r.id} className={`tg-knock${old.length ? ' is-twice' : ''}`}>
           <Avatar id={r.id} name={r.name} size={34} />
           <span className="tg-knock-t">
             <b>{r.name}</b> wants to listen
+            {old.length > 0 && <small>{r.name} was here before and is offline now. The same person, perhaps in another browser?</small>}
           </span>
-          <button type="button" className="tg-btn is-main" onClick={() => approveGuest(r.id)}>
-            Let in
+          {old.length > 0 && (
+            <button type="button" className="tg-btn is-main" onClick={() => void samePerson(old.map((g) => g.id), r.id)}>
+              Same person, let in
+            </button>
+          )}
+          <button type="button" className={`tg-btn${old.length ? '' : ' is-main'}`} onClick={() => approveGuest(r.id)}>
+            {old.length ? 'Someone else, let in' : 'Let in'}
           </button>
           <button type="button" className="tg-btn" onClick={() => rejectGuest(r.id)}>
             Not now
           </button>
         </li>
-      ))}
+        );
+      })}
     </ul>
   );
 }
@@ -335,6 +345,44 @@ export function GuestRows({ m }: { m: GuestsSummary }) {
         </span>
       ))}
     </span>
+  );
+}
+
+/** The host's guests, each with Remove: also the ones who are away. */
+export function GuestList({ s }: { s: TogetherState }) {
+  const [asking, setAsking] = useState<string | null>(null);
+  if (s.role !== 'host' || !s.guests.length) return null;
+  return (
+    <section className="tg-people" aria-label="Guests">
+      <p className="tg-label">Guests</p>
+      <ul>
+        {s.guests.map((g) => {
+          const twin = hereAs(s.guests, g);
+          return (
+            <li key={g.id}>
+              <div className="tg-person">
+                <Avatar id={g.id} name={g.name} size={28} className={g.online ? '' : 'is-away'} />
+                <span className="tg-person-t">
+                  <b>{g.name}</b>
+                  <small>{twin ? 'Offline. Another guest of this name is here' : LINK_COPY[g.link].text}</small>
+                </span>
+                {asking !== g.id && (
+                  <button type="button" className="tg-btn" aria-label={`Remove ${g.name}${g.online ? '' : ', offline'}…`} onClick={() => setAsking(g.id)}>
+                    Remove…
+                  </button>
+                )}
+              </div>
+              {twin && asking !== g.id && (
+                <button type="button" className="tg-link-btn" onClick={() => void samePerson([g.id], twin.id)}>
+                  Same person: make it one
+                </button>
+              )}
+              {asking === g.id && <RemoveGuest id={g.id} name={g.name} away={!g.online} onKeep={() => setAsking(null)} />}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
@@ -727,25 +775,18 @@ export function OtherTabNote() {
   );
 }
 
-/** Host: remove a guest (asked twice: the second tap does it). */
-export function RemoveGuest({ id, name }: { id: string; name: string }) {
-  const [sure, setSure] = useState(false);
-  if (!sure)
-    return (
-      <button type="button" className="tg-link-btn" onClick={() => setSure(true)}>
-        Remove {name} from the session…
-      </button>
-    );
+/** Host: remove a guest, the question before it. */
+function RemoveGuest({ id, name, away, onKeep }: { id: string; name: string; away: boolean; onKeep: () => void }) {
   return (
     <div className="tg-notes" role="group" aria-label={`Remove ${name}?`}>
       <p className="tg-note">
-        {name} is out at once and can’t come back into this session. The songs {name} shared leave the list, and {name}’s device deletes what it received.
+        {away ? `${name} leaves the list, with the songs ${name} shared. ${name} can ask to come in again.` : `${name} is out at once and can’t come back into this session. The songs ${name} shared leave the list, and ${name}’s device deletes what it received.`}
       </p>
       <div className="tg-row">
         <button type="button" className="tg-btn is-main" onClick={() => void removeGuest(id)}>
           Remove {name}
         </button>
-        <button type="button" className="tg-btn" onClick={() => setSure(false)}>
+        <button type="button" className="tg-btn" onClick={onKeep}>
           Keep
         </button>
       </div>
@@ -784,6 +825,7 @@ export function HostBody({ s, qrSize = 132 }: { s: TogetherState; qrSize?: numbe
       <LibraryNotes />
       <Knocks view={s.view} />
       <PowerRequests />
+      {s.view.kind !== 'ended' && <GuestList s={s} />}
       {!waiting && s.view.kind !== 'ended' && <SharedSong s={s} upNext={0} keys={false} />}
       {s.view.kind !== 'ended' && <SessionPart />}
       {waiting && <Invite qrSize={qrSize} />}

@@ -5,6 +5,7 @@ import { reducedMotion } from '@/prefs/prefs';
 import { usePlayerSel } from '@/player/player';
 import { I, useEscape } from '@/proto/kit';
 import { POPOVER_EVENT } from '@/proto/menuSkin';
+import { togetherLog } from '../debugLog';
 import { clockText } from '../model';
 import { guestMay, hostResumeAudio, reconnectNow, sendControl, sharedPosition, useThisTab, useTogether, type TogetherState } from '../session';
 import { HoverTip } from '@/proto/HoverTip';
@@ -37,6 +38,8 @@ const store = {
   },
   subscribe: (l: () => void) => (subs.add(l), () => subs.delete(l)),
 };
+/** Opened by the app, not by a press: the debug log says why (it was seen open once with nobody there). */
+const byItself = (why: string) => (togetherLog.add('app', 'card opened by itself', { why }), store.set(true));
 const useOpen = () => useSyncExternalStore(store.subscribe, store.get);
 
 const myName = (s: TogetherState) => s.name.trim() || (s.role === 'host' ? 'Host' : 'Guest');
@@ -292,17 +295,17 @@ export function TogetherSealPopover() {
   const book = useHostRules().book;
   const askKey = s.role === 'host' ? (fullCards(book).at(-1)?.key ?? null) : null;
   useEffect(() => {
-    if (askKey) store.set(true);
+    if (askKey) byItself('a guest asks for a power');
   }, [askKey]);
   // M13 WP-H: so does a member asking about this device's library (a Whole search, or one song of it).
   const lib = useSessionLib();
   const libAsk = lib ? [...lib.wholeRequests().map((x) => x.from), ...lib.addAsks().map((x) => `${x.from}:${x.key}`)].at(-1) ?? null : null;
   useEffect(() => {
-    if (libAsk) store.set(true);
+    if (libAsk) byItself('a member asks for songs');
   }, [libAsk]);
   const knocks = s.view.requests.length;
   useEffect(() => {
-    if (knocks) store.set(true);
+    if (knocks) byItself('a knock');
   }, [knocks]);
   return (
     <>

@@ -31,15 +31,15 @@ export const PHASES = ['idle', 'gate', 'play', 'pause'] as const;
 export type Phase = (typeof PHASES)[number];
 export const FOLLOW_STATES = ['off', 'idle', 'loading', 'ready', 'waiting', 'playing', 'buffering', 'paused', 'unplayable'] as const;
 export type FollowState = (typeof FOLLOW_STATES)[number];
-export const CTL_OPS = ['play', 'pause', 'toggle', 'seek', 'next', 'prev', 'list', 'nextup', 'add', 'qnow', 'qnext', 'qout', 'qclear', 'qmove', 'shuffle', 'repeat'] as const;
+export const CTL_OPS = ['play', 'pause', 'toggle', 'seek', 'next', 'prev', 'list', 'nextup', 'add', 'qnow', 'qnext', 'qout', 'qclear', 'qmove', 'qgo', 'shuffle', 'repeat'] as const;
 export type CtlOp = (typeof CTL_OPS)[number];
 /** The ops that carry songs (`sids`): play this list now / play these next / put these at the end. */
 export const LIST_OPS: ReadonlySet<CtlOp> = new Set(['list', 'nextup', 'add']);
-/** Changes to the remote queue (`sids[0]` = which song): play it now / next / take it out; empty it; move it to behind
- *  `sids[1]` (absent: to the very front), `on` = into "Play next" (else back into the list). */
-export const QUEUE_OPS: ReadonlySet<CtlOp> = new Set(['qnow', 'qnext', 'qout', 'qclear', 'qmove']);
-export type QueueEdit = 'now' | 'next' | 'out' | 'clear' | 'move';
-export type QueueSpot = { /** The waiting song it goes behind; null: right after the playing one. */ after: string | null; /** Into "Play next" (true) or into the list (false). */ hand: boolean };
+/** Changes to the remote queue (`sids` = which songs): play it now / next / take them out; empty it; move them to behind
+ *  `after` (absent: to the very front), `on` = into "Play next"; the pointer goes to it and the order stays (`qgo`). */
+export const QUEUE_OPS: ReadonlySet<CtlOp> = new Set(['qnow', 'qnext', 'qout', 'qclear', 'qmove', 'qgo']);
+export type QueueEdit = 'now' | 'next' | 'out' | 'clear' | 'move' | 'go';
+
 
 const seqN = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const reqId = z.number().int().min(0).max(0x7fffffff);
@@ -90,21 +90,22 @@ const See = z.object({ t: z.literal('see'), v: z.literal(1), sids: z.array(sidSt
 /** One song that waits in the remote queue: enough to draw its row without the library page it is on. */
 const QRow = z.object({ sid: sidStr, ti: z.string().max(QROW_CHARS), ar: z.string().max(QROW_CHARS), ms: z.number().min(0), ow: z.string().min(1).max(64), /** Who queued it (its effects play). */ by: z.string().min(1).max(64).optional(), /** Queued by hand (absent: a song of the list that plays). */ h: z.literal(true).optional() });
 export type QRow = z.infer<typeof QRow>;
-/** host -> everyone: the songs that wait (2026-12-20, the Queue card's Remote side): after the playing one / behind the
+/** Songs of the remote queue one message can name. */
+export const ORD_MAX = 1000;
+/** host -> everyone: the whole remote queue, and the rows of the songs that wait (2026-12-20, the Queue card's Remote side): after the playing one / behind the
  *  host's own song / behind its whole list. `more` = songs that did not fit. */
-const Ql = z.object({ t: z.literal('ql'), v: z.literal(1), epoch: epochStr, rev: z.number().int().min(0), next: z.array(QRow).max(200), song: z.array(QRow).max(200), end: z.array(QRow).max(200), more: z.number().int().min(0) });
+const Ql = z.object({ t: z.literal('ql'), v: z.literal(1), epoch: epochStr, rev: z.number().int().min(0), /** Every song of the queue in order, and which one is the current one (-1: none yet). */ ord: z.array(sidStr).max(ORD_MAX), i: z.number().int().min(-1).max(100_000), next: z.array(QRow).max(200), more: z.number().int().min(0) });
 export type QueueMsg = z.infer<typeof Ql>;
 const Qg = z.object({ t: z.literal('qg'), v: z.literal(1) });
-/** The three lists cut to what one message holds. */
-export function queueMsg(epoch: string, rev: number, v: { next: QRow[]; song: QRow[]; end: QRow[] }): QueueMsg {
-  const out: QueueMsg = { t: 'ql', v: 1, epoch, rev, next: [], song: [], end: [], more: 0 };
-  let used = 300;
-  for (const k of ['next', 'song', 'end'] as const)
-    for (const r of v[k]) {
-      used += JSON.stringify(r).length + 1;
-      if (used > SYNC_MAX_CHARS || out[k].length >= 200) out.more++;
-      else out[k].push(r);
-    }
+/** The queue cut to what one message holds. */
+export function queueMsg(epoch: string, rev: number, v: { ord: string[]; i: number; next: QRow[] }): QueueMsg {
+  const out: QueueMsg = { t: 'ql', v: 1, epoch, rev, ord: v.ord.slice(0, ORD_MAX), i: v.i, next: [], more: 0 };
+  let used = 300 + JSON.stringify(out.ord).length;
+  for (const r of v.next) {
+    used += JSON.stringify(r).length + 1;
+    if (used > SYNC_MAX_CHARS || out.next.length >= 200) out.more++;
+    else out.next.push(r);
+  }
   return out;
 }
 /** member -> host: how this device follows (the ready gate reads `ready`; the rest is for the log and WP-H). */
@@ -139,6 +140,12 @@ const Ctl = z.object({
   /** shuffle: on or off. list: these come already shuffled (true) or are to play in this order (false). qmove: into
    *  "Play next" (true) or into the list (false). */
   on: z.boolean().optional(),
+  /** qmove: the waiting song they go behind. */
+  after: sidStr.optional(),
+  /** list: when the playing song is one of these it plays on. */
+  keep: z.boolean().optional(),
+  /** list: these are the whole queue, also when it has them already. */
+  fresh: z.boolean().optional(),
   /** repeat: which. */
   mode: z.enum(REPEATS).optional(),
 });
@@ -149,7 +156,7 @@ export const TimelineSchema = Tl;
 export type SyncMsg = z.infer<typeof SyncMsgSchema>;
 export type Timeline = z.infer<typeof Tl>;
 /** WP-G: what a host reload brings back: the session queue and the timeline. */
-export type GovernorDump = { /** The guest requests applied lately (../once.ts). */ seen?: OnceDump; queue: LibRow[]; index: number; tl: Timeline; intent: 'play' | 'pause'; /** Songs that wait behind the host's own list. */ wait?: { next: LibRow[]; end: LibRow[] }; /** Who queued which song (sid -> member). */ by?: Record<string, string>; /** Shuffle, repeat, and each queue song's place in the list (null: queued by hand). */ modes?: Modes; places?: (number | null)[] };
+export type GovernorDump = { /** The guest requests applied lately (../once.ts). */ seen?: OnceDump; queue: LibRow[]; index: number; tl: Timeline; intent: 'play' | 'pause'; /** Songs that wait behind the host's own list. */ wait?: { next: LibRow[]; end: LibRow[] }; /** Who queued which song (sid -> member). */ by?: Record<string, string>; /** Shuffle, repeat, and each queue song's place in the list (null: queued by hand). */ modes?: Modes; places?: (number | null)[]; /** Which of those wait in Play next. */ nexts?: number[] };
 export type StMsg = z.infer<typeof St>;
 export type CtlMsg = z.infer<typeof Ctl>;
 

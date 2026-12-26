@@ -3,7 +3,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import { formatLibraryLength } from '@/lib/format';
 import { FACET_LABEL, NO_FILTERS, activeCount, filtersLabel, filtersOrigin, toggle, type FacetKind, type Filters, type Suggestion } from '@/library/filters';
 import { player, useQueue } from '@/player/player';
-import { isSameList, type ListOrigin } from '@/player/queue';
+import { isSameSongs, type ListOrigin } from '@/player/queue';
 import { PlayerBar, QueueCard, type BarAddon } from './bar';
 import type { QueueSaveLook } from '@/collections/QueueSave';
 import { FilterSaveHost, removeFromPreset, PhoneFilterRows, PresetLine, PresetStrip, SaveKey, SaveLinks, SheetPresets, type FilterSaveCtx, type FilterSaveLook } from '@/collections/FilterSave';
@@ -14,7 +14,7 @@ import { ArtistBar, useBarScrollsAway } from './filters/ArtistBar';
 import { AllFiltersButton, FilterPalette, FilterSheet, PaletteButton, SentenceLine, TokenSearch, type AllFiltersAt } from './filters/FilterModes';
 import { ActiveChips, FacetList, KindIcon, Popover, SuggestRows, useFilterModel, useSuggestKeys } from './filters/FilterUi';
 import {
-  AddHost, Cover, EmptyLibrary, I, NowPlayingOverlay, PlayAll, PrefsPanel, ScanKicker, ScanLine, ScanningLibrary, SongList, Toaster, formatDuration, go, playInOrder, shufflePlay, toast, trackId, useBoot, useData, useEscape,
+  AddHost, Cover, EmptyLibrary, I, NowPlayingOverlay, PlayAll, PrefsPanel, ScanKicker, ScanLine, ScanningLibrary, SongList, Toaster, formatDuration, go, playInOrder, queueMany, shufflePlay, toast, trackId, useBoot, useData, useEscape,
   useMotionAttr, useSearch, type ArtistGroup, type Track,
 } from './kit';
 import { DescribeRow, SoundResultsHost, type SoundLook } from '@/understand/ui/SoundResults';
@@ -24,6 +24,7 @@ import { APP_FOLDER_LOOK, type FolderLook } from '@/collections/folderPlaylists'
 import { playlistsView, usePlaylistsView, type ListRef } from '@/collections/playlistsView';
 import { keepScroll, place } from '@/lib/place';
 import { willResume } from '@/together/keys';
+import { SortKey, useSorted } from './SortKey';
 import { MixSwitch, SessionKicker, SessionPane, SessionSearch, useMixSwitch, useSessionTitle } from '@/together/ui/session/shell';
 import { MENU_EVENT, POPOVER_EVENT, TAB_EVENT, menuSkinClass, type MenuMix, type MenuSkin } from './menuSkin';
 import { SmartHiddenNote, SmartSongList, SmartTop, useSmartShown, type SmartLook } from '@/understand/ui/SmartFilters';
@@ -151,13 +152,14 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
     if (el) requestAnimationFrame(() => el.isConnected && el.focus({ preventScroll: true }));
   };
   const res = useSearch(query);
+  const sorted = useSorted(listId || 'songs', list ? list.tracks : songs, list ? 'list' : 'title', plOpen?.kind === 'saved' && list ? plOpen.id : undefined);
   const base = useMemo(() => {
-    if (!list) return query.trim() ? res.songs : songs;
-    if (!query.trim()) return list.tracks;
+    if (!query.trim()) return sorted.tracks;
+    if (!list) return res.songs;
     const here = new Set(list.tracks.map((t) => t.trackKey));
     const seen = new Set<string>();
     return res.songs.filter((t) => here.has(t.trackKey) && !seen.has(t.trackKey) && seen.add(t.trackKey));
-  }, [list, query, res.songs, songs]);
+  }, [list, query, res.songs, sorted.tracks]);
   const listArtists = useMemo(() => (list ? groupArtists(list.tracks) : null), [list]);
   // `smart` (M9 WP6 round m9r4): the measured kinds join the filters; a = phrases in the sentence, b = chips, c = lenses.
   const m = useFilterModel(base, filters, query, smart ? { on: true, phrases: smart === 'a' } : undefined, list?.tracks);
@@ -422,6 +424,7 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
           )}
           <PlayAll tracks={smartShown} source={listSource} label={listLabel} origin={listOrigin} before={list && whole ? () => reopenList(list) : undefined} />{/* the strip below carries "these N"; round pills stay Play / Shuffle */}
           {list && <ListKeys data={list} />}
+          {smart !== 'c' && !query.trim() && <SortKey s={sorted} />}
           <span className="mx-1 h-5 w-px shrink-0 bg-violet-300/30" aria-hidden />
         </>
       }
@@ -507,6 +510,7 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
       ) : (
         <SongList
           head={barAway ? listTop : undefined}
+          drag={sorted.dragOf(m.shown, narrowed || !!scan)}
           tracks={m.shown}
           source={listSource}
           label={listLabel}
@@ -772,7 +776,7 @@ function useRankSize() {
 
 function useListDiffers(shown: readonly Track[], label: string): boolean {
   const q = useQueue();
-  return useMemo(() => q.current !== null && !isSameList(q, shown.map(trackId), label), [q, shown, label]);
+  return useMemo(() => q.current !== null && !isSameSongs(q, shown.map(trackId), label), [q, shown, label]);
 }
 
 /**
@@ -812,6 +816,7 @@ function StillPlaying({ shown, label, origin }: { shown: readonly Track[]; label
   const actions: { id: string; label: string; run: () => void; gold?: boolean }[] = [
     { id: 'play', label: `Play these ${n}`, run: () => playInOrder(shown, source, o), gold: true },
     { id: 'shuffle', label: `Shuffle these ${n}`, run: () => shufflePlay(shown, source, o) },
+    ...(q.ended ? [] : [{ id: 'queue', label: `Add ${n} to queue`, run: () => queueMany(shown) }]),
     ...(canUpdate ? [{ id: 'update', label: 'Update the mix', run: update }] : []),
   ];
   return (
@@ -821,7 +826,7 @@ function StillPlaying({ shown, label, origin }: { shown: readonly Track[]; label
       </p>
       <div className="fx-still-btns">
         {actions.map((a) => (
-          <button key={a.id} type="button" onClick={a.run} className={`px-pill ${a.gold ? 'is-gold' : ''}`} title={a.id === 'update' ? 'Keep the playing song and what you heard; songs here join, songs not here leave' : undefined}>
+          <button key={a.id} type="button" onClick={a.run} className={`px-pill ${a.gold ? 'is-gold' : ''}`} title={a.id === 'update' ? 'Keep the playing song and what you heard; songs here join, songs not here leave' : a.id === 'queue' ? 'They play after everything that waits now' : undefined}>
             {a.label}
           </button>
         ))}
@@ -834,7 +839,7 @@ function StillPlaying({ shown, label, origin }: { shown: readonly Track[]; label
           <div role="menu" aria-label="Play these songs" className="px-menu">
             {actions.map((a) => (
               <button key={a.id} type="button" role="menuitem" className="px-menu-item" onClick={() => (setOpen(false), a.run())}>
-                {a.id === 'play' ? 'Play' : a.id === 'shuffle' ? 'Shuffle' : a.label}
+                {a.id === 'play' ? 'Play' : a.id === 'shuffle' ? 'Shuffle' : a.id === 'queue' ? 'Add to queue' : a.label}
               </button>
             ))}
           </div>

@@ -4,7 +4,8 @@
  * New MIT code written to the ClearSky rules (design-lessons-clearsky.md); nothing copied.
  */
 import { useBack } from '@/lib/back';
-import { useDragRows } from './dragRows';
+import { QueueList, type QSong } from './QueueList';
+import { QuickKey, QuickKeys } from './quick';
 import { paletteVars, useNowPalette } from '@/theme/nowPalette';
 import { Fragment, lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
@@ -21,9 +22,13 @@ import { library, libraryStore, useLibrary, useScanning, useScanProgress, type L
 import { Cover } from '@/library/ui/Cover';
 import { groupArtists, sortByTitle, type ArtistGroup } from '@/library/ui/groups';
 import { VirtualList } from '@/library/ui/VirtualList';
+import type { ListDrag } from '@/library/ui/listDrag';
 import { playlistsView } from '@/collections/playlistsView';
 import { forgetClosedTabs, handlePlayerKey, player, recoverCheckpoint, restoreResume, useCurrentId, usePlayer, usePlayerSel, useOwnQueue, useQueue, useTrack, type ListOpts } from '@/player/player';
-import { queueView, roundSongs, type ListOrigin, type QueueRow } from '@/player/queue';
+import { queueView, type ListOrigin } from '@/player/queue';
+import { listOrders } from '@/library/listOrder';
+import { useQueueName } from '@/collections/tempPlayerLink';
+import { queueNameText } from '@/player/queueName';
 import type { SourceKind } from '@/player/playLog';
 import { prefs, reducedMotion, usePrefs, type Prefs, type StagePref } from '@/prefs/prefs';
 import { LOADERS } from '@/stage/NowPlayingStage';
@@ -36,9 +41,10 @@ import { soundView } from '@/understand/ui/view';
 import { StageHost } from '@/stage/StageHost';
 import { openDownload } from '@/download/open';
 import { useDecks, type DeckModes } from './deck';
-import { ByTag, GuestTag } from '@/together/ui/GuestTag';
+import { GuestTag } from '@/together/ui/GuestTag';
 import { sessionLib, useRemoteKeys } from '@/together/sessionLib';
 import { SESSION_FOLDER } from '@/player/sessionTrack';
+import { nextLen } from '@/player/line';
 import { RemoteEmptyLink } from '@/together/ui/RemoteCard';
 import { setRelayOn } from '@/together/relay/relay';
 import { RELAY_LABEL, RelayStale, relayWords, useRelayOn } from '@/together/relay/RelaySwitch';
@@ -56,7 +62,7 @@ export function useBoot() {
   useEffect(() => {
     if (!booted) {
       booted = true;
-      void library.load().then(() => recoverCheckpoint()).then(() => restoreResume()).then(() => startUnderstanding());
+      void listOrders.load().then(() => library.load()).then(() => recoverCheckpoint()).then(() => restoreResume()).then(() => startUnderstanding());
       void collections().load();
       // M5 temporary playlists: stored ones, then follow the player (a List change or its end ends the current one).
       void tempPlaylists().load();
@@ -153,7 +159,7 @@ const listOpts = (source: SourceKind, o: ListOpts = {}): ListOpts => ({ label: o
 /** A tap on song `i` of a list. A one-song search tap while music plays is queued next (D4) and says so. */
 export function play(list: readonly Track[], i: number, source: SourceKind, o?: ListOpts) {
   void player.playList(list.map(trackId), i, source, listOpts(source, o)).then((r) => {
-    if (r === 'queued' && list[i]) toast(`“${list[i].title}” plays next`);
+    if (r === 'queued' && list[i]) toast(`“${list[i].title}” ${nextWords()}`);
   });
 }
 /** The Shuffle pill: this list, shuffle on, a random song first. */
@@ -167,13 +173,22 @@ export function playInOrder(list: readonly Track[], source: SourceKind, o?: List
 /** Play next / Add to queue, on the queue this device is on (Local or Remote), and the words for it. */
 export function queueSong(t: Track, next: boolean) {
   const o = player.addUpNext([trackId(t)], next);
-  if (!o.remote) toast(queueToast(o, t.title, next));
+  if (o.remote) return;
+  if (o.playing.length) toast(`“${t.title}” is playing now`);
+  else if (next) toast(`“${t.title}” ${nextWords()}`);
+  else toast(`${o.moved.length ? 'Moved' : 'Added'} “${t.title}” to the end of the queue`);
 }
-/** The toast after Play next / Add to queue: the queue holds a song once (D6 C), so an add may be a move. */
-export function queueToast(o: { moved: string[]; playing: string[] }, title: string, next: boolean): string {
-  if (o.playing.length) return `“${title}” is playing now`;
-  if (o.moved.length) return next ? `Moved “${title}” up: it plays next` : `Moved “${title}” to the end of Added by you`;
-  return next ? `“${title}” plays next` : `Added “${title}” to the queue`;
+/** Play next puts a song behind the ones queued that way before: when it has to wait, it says so. */
+function nextWords(): string {
+  const n = nextLen(player.ownQueue()) - 1;
+  return n > 0 ? `plays next, after ${n === 1 ? 'the one' : `the ${n}`} you queued before` : 'plays next';
+}
+/** All songs of a list on screen, to the end of the queue. */
+export function queueMany(list: readonly Track[]) {
+  const { before, remote, n } = player.addMany(list.map(trackId));
+  if (remote) return; // (the session says so itself)
+  if (!n) return toast('It is playing now');
+  toast(`Added ${n === 1 ? '1 song' : `${n} songs`} to the end of the queue`, { label: 'Undo', run: () => player.undoEdit(before) });
 }
 
 /**
@@ -404,7 +419,7 @@ export function RepeatButton() {
   const label = one
     ? 'Repeat one is on: every song loops until you turn it off'
     : repeat === 'all'
-      ? own && roundSongs(q).length === 1
+      ? own && q.items.length === 1
         ? 'Repeat (1 song)'
         : 'Repeat all is on'
       : 'Repeat is off';
@@ -531,6 +546,7 @@ export function SongMenu({ t, onArtist }: { t: Track; onArtist?: (name: string) 
         createPortal(
         <div ref={menu} role="menu" aria-label={`Actions for ${t.title}`} className={`px-menu ${open.up ? 'is-up' : ''}`} style={{ ...(open.up ? { right: open.x, bottom: open.y + 4 } : { right: open.x, top: open.y + 4 }), maxWidth: `calc(100cqw - ${Math.round(open.x) + 8}px)`, maxHeight: open.room, overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
           {ses?.only ? sesLines : <>
+          {item('Play now', () => void player.playNow(trackId(t)))}
           {item('Play next', () => queueSong(t, true))}
           {item('Add to queue', () => queueSong(t, false))}
           {item('Add to playlist…', () => openAdd?.(t, btn.current))}
@@ -581,37 +597,37 @@ export function RemoteAdd({ t, size = 18, className = '' }: { t: Track; size?: n
   if (!on || t.folderId === SESSION_FOLDER) return null;
   const there = on.inMix(t);
   return (
-    <button type="button" aria-label={there ? `${t.title} is in the remote mix` : `Add ${t.title} to the remote mix`} title={there ? 'In the remote mix' : 'Add to remote mix'} aria-pressed={there} onClick={(e) => (e.stopPropagation(), on.add([t], null, e.currentTarget))} className={`px-ibtn ${there ? 'is-gold' : ''} ${className}`}>
+    <button type="button" aria-label={there ? `${t.title} is in the remote mix` : `Add ${t.title} to the remote mix`} title={there ? 'In the remote mix' : 'Add to remote mix'} aria-pressed={there} onClick={(e) => (e.stopPropagation(), on.add([t], there ? null : 'end', e.currentTarget))} className={`px-ibtn ${there ? 'is-gold' : ''} ${className}`}>
       <RingsIcon size={size} on={there} />
     </button>
   );
 }
-/** The two keys of a wide row; a narrow one keeps the rings (the menu has every way). */
-function RemoteKeys({ t }: { t: Track }) {
+/** A row's own keys (wide rows; a narrow one has them in its menu). On Remote they are the remote queue's; on Local the
+ *  rings put the song there. */
+function RowKeys({ t, playing }: { t: Track; playing: boolean }) {
   const on = useRemoteKeys();
-  if (!on || t.folderId === SESSION_FOLDER) return null;
-  const there = on.inMix(t);
+  const d = useDecks();
+  if (t.folderId === SESSION_FOLDER) return null;
+  const far = d.connected && d.side === 'remote';
+  const there = !!on?.inMix(t);
   return (
     <>
-      <span className="ss-keys">
-        <button type="button" className="px-pill" onClick={(e) => (e.stopPropagation(), on.add([t], 'end', e.currentTarget))} aria-label={`Add ${t.title} to the remote queue`}>
-          Remote queue
-        </button>
-        <button type="button" className={`px-pill${there ? ' is-in' : ''}`} aria-pressed={there} onClick={(e) => (e.stopPropagation(), on.add([t], null, e.currentTarget))} aria-label={there ? `${t.title} is in the remote mix` : `Add ${t.title} to the remote mix`}>
-          {there ? 'In remote mix ✓' : 'Remote mix'}
-        </button>
-      </span>
-      <RemoteAdd t={t} className="ss-narrow" />
+      {(!playing || (on && !far)) && (
+        <QuickKeys title={t.title} now={() => void player.playNow(trackId(t))} next={() => queueSong(t, true)} end={() => queueSong(t, false)}>
+          {on && !far && <QuickKey icon={<RingsIcon size={18} on={there} />} word={there ? 'In remote mix' : 'Add to remote'} title={t.title} on={there} onClick={(el) => on.add([t], there ? null : 'end', el)} />}
+        </QuickKeys>
+      )}
+      {!far && <RemoteAdd t={t} className="ss-narrow" />}
     </>
   );
 }
 
-export function SongRow({ t, index, onPlay, onArtist, showIndex = true, extra, lead, tail, current }: { /** It plays, though not from this row's own entry (the remote mix while the host plays its own playlist). */ current?: boolean; t: Track; index: number; onPlay: () => void; onArtist?: (name: string) => void; showIndex?: boolean; extra?: ReactNode; lead?: ReactNode; tail?: ReactNode }) {
+export function SongRow({ t, index, onPlay, onArtist, showIndex = true, extra, lead, tail, current, grip }: { /** The row can be dragged (listDrag.ts). */ grip?: boolean; /** It plays, though not from this row's own entry (the remote mix while the host plays its own playlist). */ current?: boolean; t: Track; index: number; onPlay: () => void; onArtist?: (name: string) => void; showIndex?: boolean; extra?: ReactNode; lead?: ReactNode; tail?: ReactNode }) {
   const isCur = useCurrentId() === trackId(t) || !!current;
   return (
     // Enter plays the row; Space is left to the player's play / pause (2026-12-18: a clicked row kept focus and Space replayed it).
     <div role="button" tabIndex={0} onClick={onPlay} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), onPlay())} className={`px-row ${index % 2 ? 'is-odd' : ''} ${isCur ? 'is-current' : ''}`}>
-      {showIndex && <span className="px-row-n">{isCur ? <span className="px-eq" aria-label="Playing"><i /><i /><i /></span> : index + 1}</span>}
+      {showIndex && <span className={`px-row-n${grip ? ' has-grip' : ''}`}>{grip && <Grip title={t.title} />}<span className="px-row-i">{isCur ? <span className="px-eq" aria-label="Playing"><i /><i /><i /></span> : index + 1}</span></span>}
       <Cover coverId={t.coverId} size={40} label={t.title} />
       <div className="min-w-0 flex-1">
         <p className="px-row-t">{t.title}</p>
@@ -622,7 +638,7 @@ export function SongRow({ t, index, onPlay, onArtist, showIndex = true, extra, l
           {tail}
         </p>
       </div>
-      {extra ?? <RemoteKeys t={t} />}
+      {extra ?? <RowKeys t={t} playing={isCur} />}
       <span className="px-row-hide"><LikeToggle t={t} /></span>
       <SongMenu t={t} onArtist={onArtist} />
       <span className="px-row-d">{formatDuration(t.durationMs)}</span>
@@ -630,11 +646,11 @@ export function SongRow({ t, index, onPlay, onArtist, showIndex = true, extra, l
   );
 }
 
-export function SongList({ tracks, source, onArtist, className, empty = 'No songs.', label, origin, head, before }: { before?: () => void; tracks: readonly Track[]; source: SourceKind; onArtist?: (name: string) => void; className?: string; empty?: string; label?: string; origin?: ListOrigin; /** M14: content that scrolls away with the rows (VirtualList `head`). */ head?: ReactNode }) {
+export function SongList({ tracks, source, onArtist, className, empty = 'No songs.', label, origin, head, before, drag }: { drag?: ListDrag; before?: () => void; tracks: readonly Track[]; source: SourceKind; onArtist?: (name: string) => void; className?: string; empty?: string; label?: string; origin?: ListOrigin; /** M14: content that scrolls away with the rows (VirtualList `head`). */ head?: ReactNode }) {
   // While a scan adds songs, a list scrolled down keeps its top row in place (VirtualList `anchor`).
   const scanning = useScanning();
   if (tracks.length === 0) return <>{head}<p className="p-6 text-sm text-lilac">{empty}</p></>;
-  return <VirtualList items={tracks} rowHeight={56} className={className ?? 'h-full'} itemKey={trackId} anchor={scanning} head={head} render={(t, i) => <SongRow t={t} index={i} onPlay={() => (before?.(), play(tracks, i, source, { label, origin }))} onArtist={onArtist} />} />;
+  return <VirtualList items={tracks} rowHeight={56} className={className ?? 'h-full'} itemKey={trackId} anchor={scanning} head={head} drag={drag} render={(t, i) => <SongRow grip={!!drag} t={t} index={i} onPlay={() => (before?.(), play(tracks, i, source, { label, origin }))} onArtist={onArtist} />} />;
 }
 
 /** "Play" + "Shuffle" pills for a list header ("Play these N" while the music plays a different List: H3). */
@@ -652,8 +668,8 @@ export function PlayAll({ tracks, source, className, label, origin, these, run, 
         <I.shuffle size={14} /> {these ? `Shuffle these ${n}` : 'Shuffle'}
       </button>
       {rem && !run && !these && (
-        <button type="button" disabled={!n} onClick={(e) => rem.add(tracks, null, e.currentTarget)} className="px-pill shrink-0" title="Everyone in the session can then play these">
-          <RingsIcon size={16} on={false} /> Add all to remote mix
+        <button type="button" disabled={!n} onClick={(e) => rem.add(tracks, 'end', e.currentTarget)} className="px-pill shrink-0" title="Everyone in the session can then play these">
+          <RingsIcon size={16} on={false} /> Add all to remote
         </button>
       )}
     </div>
@@ -688,10 +704,9 @@ export function ArtistLinks({ t, onArtist, className = '' }: { t: Track; onArtis
 
 /**
  * The queue card (council spec H6, with the D1-D5 decisions): where the music comes from, the mode line, the Repeat one
- * line, "Added by you", "Next from {List}", what happens at the end (the list ends, or round N with its songs), and
+ * line, "Play next", "Next from {List}", "added to the queue", what happens at the end (the list ends, or round N with its songs), and
  * the removed footer. The card shows exactly what will play, in that order.
  */
-const LEFT_CAP = 200;
 const PREVIEW_CAP = 20;
 
 /** The handle a queue row is dragged by (dragRows.ts); Up and Down move the row from the keyboard. `no`: not allowed. */
@@ -702,74 +717,21 @@ export const Grip = ({ title, no }: { title: string; no?: string }) => (
 );
 
 /** `from` (M5): replaces the "Playing from ‹label›" line (the Queue card's button that opens the playlist). */
-export function QueuePanel({ onArtist, compact, from, bare }: { onArtist?: (name: string) => void; compact?: boolean; from?: ReactNode; /** Only the rows: inside the Queue card's Remote side. */ bare?: boolean }) {
+export function QueuePanel({ onArtist, compact, from, bare, find = '' }: { /** Only the songs that match (they cannot be dragged). */ find?: string; onArtist?: (name: string) => void; compact?: boolean; from?: ReactNode; /** Only the rows: inside the Queue card's Remote side. */ bare?: boolean }) {
   const q = useOwnQueue();
   const t = useTrack();
   const { byId } = useData();
   const v = useMemo(() => queueView(q), [q]);
+  const name = queueNameText(useQueueName());
   const title = (id: string | null) => (id && byId.get(id)?.title) || 'This song';
-  const repeatWord = v.repeat === 'one' ? 'Repeat one' : v.repeat === 'all' ? 'Repeat all' : 'Repeat off';
-  const jump = async (k: number) =>
-    void player.jumpTo(k).then((skipped) => {
-      if (skipped.length) toast(`Skipped ${skipped.length}`, { label: 'Undo', run: () => player.unskip(skipped) });
-    });
-  const remove = (r: QueueRow, k: number) => {
-    if (r.kind === 'left') {
-      player.removeUpcoming(k);
-      toast(`Removed “${title(r.id)}”`, { label: 'Undo', run: () => player.bringBack([r.id]) });
-    } else if (r.kind === 'added') {
-      const before = q.upNext;
-      player.removeUpcoming(k);
-      toast(`Removed “${title(r.id)}”`, { label: 'Undo', run: () => player.restoreUpNext(before) });
-    } else player.removeUpcoming(k);
+  const repeatWord = v.end.kind === 'one' || q.repeat === 'one' ? 'Repeat one' : q.repeat === 'all' ? 'Repeat all' : 'Repeat off';
+  const song = (id: string): QSong[] => {
+    const s = byId.get(id);
+    return s ? [{ id, title: s.title, artist: s.artist, coverId: s.coverId, lead: <GuestTag id={id} />, end: <RemoteAdd t={s} size={17} className="px-q-act" /> }] : [];
   };
-  const clear = () => {
-    const ids = player.clearUpNext();
-    if (ids.length) toast(`Cleared ${ids.length}`, { label: 'Undo', run: () => player.restoreUpNext(ids) });
-  };
-  // "Added by you" can be dragged into another order. A song may wait twice there: its key says which copy.
-  const drag = useDragRows({
-    onMove(order) {
-      const now = player.ownQueue().upNext;
-      const ids = order.map((k) => k.slice(k.indexOf('#') + 1));
-      if (now.length === ids.length && [...now].sort().join('\n') === [...ids].sort().join('\n')) player.restoreUpNext(ids); // (else: a song started meanwhile)
-    },
-  });
-  const added = drag.hold(v.added);
-  const copyOf = (list: readonly QueueRow[], i: number) => list.slice(0, i).filter((x) => x.id === list[i].id).length;
-  const row = (r: QueueRow, k: number, grip?: string) => {
-    const s = byId.get(r.id);
-    if (!s) return null;
-    return (
-      <li key={grip ?? `${r.kind}-${r.id}-${r.i}`} data-drag={grip} className={`px-q-row ${r.dup ? 'is-dim' : ''}`} style={{ ['--i' as string]: Math.min(k, 12) }}>
-        {grip && <Grip title={s.title} />}
-        <button type="button" onClick={() => void jump(k)} className="flex min-w-0 flex-1 items-center gap-3 text-left" aria-label={`Play ${s.title} now`}>
-          <Cover coverId={s.coverId} size={36} label={s.title} />
-          <span className="min-w-0">
-            <span className="block truncate text-sm text-paper">{s.title}</span>
-            <span className="block truncate text-xs text-lilac">
-              {r.dup && <ByTag parts={[{ text: 'also added by you', who: 'you' }]} />}
-              <GuestTag id={r.id} />
-              {s.artist}
-            </span>
-          </span>
-        </button>
-        <RemoteAdd t={s} size={17} className="px-q-act" />
-        {k > 0 && r.kind !== 'forward' && (
-          <button type="button" aria-label={`Play ${s.title} next`} onClick={() => player.promoteUpcoming(k)} className="px-ibtn px-q-act">
-            <I.up size={16} />
-          </button>
-        )}
-        <button type="button" aria-label={`Remove ${s.title} from the queue`} onClick={() => remove(r, k)} className="px-ibtn px-q-act">
-          <I.close size={16} />
-        </button>
-      </li>
-    );
-  };
-
-  if (!v.current && !v.added.length) return bare ? null : <p className="px-4 py-3 text-sm text-lilac">Play a song and its list shows here.</p>;
-  const nF = v.forward.length;
-  const nA = v.added.length;
+  const undo = (before: typeof q, words: string) => toast(words, { label: 'Undo', run: () => player.undoEdit(before) });
+  const songs = (n: number) => (n === 1 ? '1 song' : `${n} songs`);
+  if (!v.current && !v.upNextCount) return bare ? null : <p className="px-4 py-3 text-sm text-lilac">Play a song and its list shows here.</p>;
   const end = v.end;
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -785,106 +747,74 @@ export function QueuePanel({ onArtist, compact, from, bare }: { onArtist?: (name
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto pb-2">
-        {!bare && <div className="px-qhead">
-          {from ?? (
-            <p className="px-qfrom">
-              Playing from <b>{v.label}</b>
-            </p>
-          )}
-          <p className="px-qmeta">
-            {/* M11a: after Clear queue the List is empty and only Now is left. */}
-            {!q.source.length && !v.upNextCount && v.current && !v.ended ? `Queue cleared · this song plays to its end · ${repeatWord}` : `${v.shuffle ? 'Shuffled' : 'In order'} · ${v.left.length} left of ${v.listSize} · ${repeatWord}`}
-          </p>
-          {v.repeat === 'one' && v.current && (
-            <p className="px-qone">
-              Repeat one is on: <b>{title(v.current)}</b> loops
-            </p>
-          )}
-        </div>}
-        {v.ended && (
-          <p className="px-qend is-stop">
-            End of {v.label} · Press play to start again
-          </p>
-        )}
-        {!bare && <p className="px-qsec">
-          <span className="px-cap text-lilac">{v.upNextCount ? `Up next · ${v.upNextCount}` : end.kind === 'round' || end.kind === 'loop1' ? 'Up next · new round next' : 'Up next'}</span>
-        </p>}
-        {nF > 0 && (
-          <>
-            <p className="px-qsec">
-              <span className="px-qsub">Back where you were · {nF}</span>
-            </p>
-            <ol>{v.forward.map((r, i) => row(r, i))}</ol>
-          </>
-        )}
-        {nA > 0 && (
-          <>
-            <p className="px-qsec">
-              <span className="px-qsub">Added by you · {nA}</span>
-              <button type="button" onClick={clear} className="px-qlink">
-                Clear
-              </button>
-            </p>
-            <ol ref={drag.ref} className="dr-list">
-              {added.map((r, i) => row(r, nF + i, `${copyOf(added, i)}#${r.id}`))}
-            </ol>
-          </>
-        )}
-        {v.left.length > 0 && (
-          <>
-            <p className="px-qsec">
-              <span className="px-qsub">
-                Next from {v.label} · {v.left.length}
-              </span>
-            </p>
-            <ol>{v.left.slice(0, LEFT_CAP).map((r, i) => row(r, nF + nA + i))}</ol>
-            {v.left.length > LEFT_CAP && <p className="px-qend">+{v.left.length - LEFT_CAP} more</p>}
-          </>
-        )}
-        {!v.ended && v.current && (
-          <>
-            <p className="px-qend">
-              {end.kind === 'stops'
-                ? 'Then the list ends'
-                : end.kind === 'one'
-                  ? `Then ${title(v.current)} again`
-                  : end.kind === 'loop1'
-                    ? `Then ${title(roundSongs(q)[0] ?? null)} again (only 1 song)`
-                    : `Then round ${end.round}: ${v.label} again${end.shuffled ? ', shuffled' : ' from the top'}`}
-            </p>
-            {end.kind === 'round' && (
-              <ol aria-label={`Round ${end.round}`}>
-                {end.ids.slice(0, PREVIEW_CAP).map((id, i) => {
-                  const s = byId.get(id);
-                  if (!s) return null;
-                  return (
-                    <li key={`next-${id}`} className="px-q-row is-dim">
-                      <span className="flex min-w-0 flex-1 items-center gap-3">
-                        <Cover coverId={s.coverId} size={30} label={s.title} />
-                        <span className="min-w-0">
-                          <span className="block truncate text-sm text-paper">{s.title}</span>
-                          <span className="block truncate text-xs text-lilac">{s.artist}</span>
-                        </span>
-                      </span>
-                      <button type="button" aria-label={`Remove ${s.title} from this list`} onClick={() => (player.removeFromNextRound(i), toast(`Removed “${s.title}”`, { label: 'Undo', run: () => player.bringBack([id]) }))} className="px-ibtn px-q-act">
-                        <I.close size={16} />
-                      </button>
-                    </li>
-                  );
-                })}
-                {end.ids.length > PREVIEW_CAP && <li className="px-qend">+{end.ids.length - PREVIEW_CAP} more</li>}
-              </ol>
+        {!bare && !find.trim() && (
+          <div className="px-qhead">
+            {from ?? (
+              <p className="px-qfrom">
+                Playing from <b>{name}</b>
+              </p>
             )}
-          </>
+            <p className="px-qmeta">
+              {q.shuffle ? 'Shuffled' : 'In order'} · {v.upNextCount} left of {q.items.length} · {repeatWord}
+            </p>
+            {q.repeat === 'one' && v.current && (
+              <p className="px-qone">
+                Repeat one is on: <b>{title(v.current)}</b> loops
+              </p>
+            )}
+          </div>
         )}
-        {v.removed.length > 0 && (
-          <p className="px-qfoot">
-            {v.removed.length} removed ·{' '}
-            <button type="button" onClick={() => player.bringBack()} className="px-qlink">
-              Bring back
-            </button>
-          </p>
-        )}
+        {v.ended && <p className="px-qend is-stop">End of the queue · Press play to start again</p>}
+        <QueueList
+          prev={v.prev.flatMap(song)}
+          next={v.next.flatMap(song)}
+          rest={v.rest.flatMap(song)}
+          restName="After that"
+          find={find}
+          hands={{
+            now: (s) => void player.playNowHere(s.id),
+            next: (list) => (list.length === 1 && v.next.includes(list[0].id) ? player.promote(list[0].id) : void player.addUpNext(list.map((s) => s.id), true)),
+            remove: (list) => (player.removeSongs(list.map((s) => s.id)), undo(q, list.length === 1 ? `Removed “${list[0].title}”` : `Removed ${songs(list.length)}`)),
+            move: (ids, spot) => player.moveSongs(ids, spot),
+            clearNext: () => undo(player.clearUpNext(), `Cleared ${songs(v.next.length)}`),
+          }}
+          now={!v.ended && t && compact && (
+            <p className="px-qsec">
+              <span className="px-qsub">Now · {t.title}</span>
+            </p>
+          )}
+          end={
+            !v.ended &&
+            v.current && (
+              <>
+                <p className="px-qend">
+                  {end.kind === 'stops' ? 'Then the music stops' : end.kind === 'one' ? `Then ${title(v.current)} again` : end.kind === 'loop1' ? `Then ${title(v.current)} again (only 1 song)` : `Then the whole queue again${end.shuffled ? ', shuffled' : ' from the top'} (round ${end.round})`}
+                </p>
+                {end.kind === 'round' && (
+                  <ol aria-label={`Round ${end.round}`}>
+                    {end.ids.slice(0, PREVIEW_CAP).map((id) => {
+                      const s = byId.get(id);
+                      return (
+                        s && (
+                          <li key={`next-${id}`} className="px-q-row is-dim">
+                            <span className="flex min-w-0 flex-1 items-center gap-3">
+                              <Cover coverId={s.coverId} size={30} label={s.title} />
+                              <span className="min-w-0">
+                                <span className="block truncate text-sm text-paper">{s.title}</span>
+                                <span className="block truncate text-xs text-lilac">{s.artist}</span>
+                              </span>
+                            </span>
+                          </li>
+                        )
+                      );
+                    })}
+                    {end.ids.length > PREVIEW_CAP && <li className="px-qend">+{end.ids.length - PREVIEW_CAP} more</li>}
+                  </ol>
+                )}
+              </>
+            )
+          }
+        />
       </div>
     </div>
   );

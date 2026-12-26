@@ -46,12 +46,16 @@ function scrollerOf(el: HTMLElement): HTMLElement | null {
   return null;
 }
 
+/** What was just let go: its row, and whether every row already stands in its new place. */
+type Drop = { key: string; all: boolean } | null;
 type Opts = {
   /** The new order (all keys, headings too) after `key` was moved. Runs inside flushSync: the rows are drawn at once. */
   onMove: (order: string[], key: string) => void;
   /** False: nothing moves, and a press on a grip says why (`denied`). */
   can?: () => boolean;
   denied?: (key: string) => void;
+  /** The rows that go along with this one (itself included): several chosen songs. */
+  group?: (key: string) => readonly string[];
 };
 
 export function useDragRows(opts: Opts) {
@@ -62,7 +66,7 @@ export function useDragRows(opts: Opts) {
   const live = useRef(false);
   const held = useRef<unknown>(null);
   const focus = useRef<string | null>(null);
-  const quiet = useRef(false);
+  const quiet = useRef<Drop>(null);
   const was = useRef<{ keys: string; tops: Map<string, number> }>({ keys: '', tops: new Map() });
 
   // (the same function on every drawing: a new one would let go of the list, and of a row in the hand)
@@ -88,11 +92,12 @@ export function useDragRows(opts: Opts) {
       row?.scrollIntoView({ block: 'nearest' });
     }
     const drop = quiet.current;
-    quiet.current = false;
+    quiet.current = null;
     if (!old.keys || old.keys === keys) return;
     ol.classList.add('is-settled'); // (a row put elsewhere in the page would play its entrance again)
-    if (drop || still()) return;
+    if (drop?.all || still()) return;
     for (const el of kids) {
+      if (keyOf(el) === drop?.key) continue; // (it lies where it was let go)
       const from = old.tops.get(keyOf(el));
       if (from === undefined) el.animate([{ opacity: 0 }, { opacity: 1 }], 220);
       else if (from !== el.offsetTop) el.animate([{ transform: `translateY(${from - el.offsetTop}px)` }, { transform: 'none' }], SETTLE);
@@ -109,7 +114,7 @@ export function useDragRows(opts: Opts) {
   };
 }
 
-function attach(ol: HTMLOListElement, o: { current: Opts }, live: { current: boolean }, focus: { current: string | null }, quiet: { current: boolean }): () => void {
+function attach(ol: HTMLOListElement, o: { current: Opts }, live: { current: boolean }, focus: { current: string | null }, quiet: { current: Drop }): () => void {
   let stop: (() => void) | null = null; // the press or drag that is going on
 
   const down = (e: PointerEvent) => {
@@ -124,7 +129,7 @@ function attach(ol: HTMLOListElement, o: { current: Opts }, live: { current: boo
     const touch = e.pointerType !== 'mouse';
     let y = y0;
     let drag: ReturnType<typeof begin> | null = null;
-    const start = () => (clearTimeout(timer), (drag ??= begin(ol, row, y0, () => y, touch)), (live.current = true));
+    const start = () => (clearTimeout(timer), (drag ??= begin(ol, row, y0, () => y, touch, new Set(o.current.group?.(keyOf(row)) ?? []))), (live.current = true));
     const timer = touch && !grip ? setTimeout(start, HOLD_MS) : undefined;
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== id) return;
@@ -151,7 +156,7 @@ function attach(ol: HTMLOListElement, o: { current: Opts }, live: { current: boo
       void d.finish(drop).then((order) => {
         live.current = false;
         if (order && ol.isConnected) {
-          quiet.current = true;
+          quiet.current = { key: keyOf(row), all: !d.mates };
           flushSync(() => o.current.onMove(order, keyOf(row)));
         }
         d.clear();
@@ -204,8 +209,9 @@ function attach(ol: HTMLOListElement, o: { current: Opts }, live: { current: boo
 /** Nothing goes above a heading that opens the list. */
 const firstPlace = (kids: readonly HTMLElement[]) => (kids[0]?.dataset.fixed !== undefined ? 1 : 0);
 
-function begin(ol: HTMLElement, row: HTMLElement, y0: number, y: () => number, touch: boolean) {
+function begin(ol: HTMLElement, row: HTMLElement, y0: number, y: () => number, touch: boolean, group: ReadonlySet<string>) {
   const kids = kidsOf(ol);
+  const mates = kids.filter((el) => el !== row && group.has(keyOf(el)));
   const i = kids.indexOf(row);
   const boxes = kids.map((el) => ({ top: el.offsetTop, h: el.offsetHeight }));
   const min = firstPlace(kids);
@@ -225,6 +231,8 @@ function begin(ol: HTMLElement, row: HTMLElement, y0: number, y: () => number, t
   void ghost.offsetWidth; // (it starts here, not at the top of the list)
   ol.classList.add('is-dragging', 'is-settled');
   row.classList.add('is-held');
+  for (const el of mates) el.classList.add('is-mate');
+  if (mates.length) row.dataset.n = `${mates.length + 1} songs`;
   if (touch) navigator.vibrate?.(10);
 
   let to = i;
@@ -257,6 +265,7 @@ function begin(ol: HTMLElement, row: HTMLElement, y0: number, y: () => number, t
 
   return {
     update,
+    mates: mates.length,
     /** The row settles into the gap (or back where it was); the new order, null when nothing changed. */
     async finish(drop: boolean): Promise<string[] | null> {
       on = false;
@@ -270,7 +279,7 @@ function begin(ol: HTMLElement, row: HTMLElement, y0: number, y: () => number, t
       row.style.transform = `translate3d(0, ${gap - boxes[i].top}px, 0)`;
       row.classList.add('is-landing');
       if (!still()) await Promise.race([row.animate([{ transform: from }, { transform: row.style.transform }], SETTLE).finished.catch(() => {}), new Promise((r) => setTimeout(r, 400))]);
-      return to === i ? null : moved(kids.map(keyOf), i, to);
+      return to === i && !(drop && mates.length) ? null : moved(kids.map(keyOf), i, to);
     },
     /** In the same frame as the new order: no transitions, everything stands where it was seen last. */
     clear() {
@@ -278,6 +287,8 @@ function begin(ol: HTMLElement, row: HTMLElement, y0: number, y: () => number, t
       ol.classList.add('is-cut');
       ol.classList.remove('is-dragging');
       row.classList.remove('is-held', 'is-landing');
+      delete row.dataset.n;
+      for (const el of mates) el.classList.remove('is-mate');
       for (const el of kids) el.style.transform = '';
       void ol.offsetWidth;
       ol.classList.remove('is-cut');

@@ -185,7 +185,7 @@ describe('player: songs that cannot be played', () => {
     vi.resetModules(); P = await import('@/player/player');
     await P.restoreResume(); await flush();
     const s = P.playerStore.get();
-    expect([s.track?.title, s.position, s.queue.remaining.length]).toEqual(['Song S1', 10, 2]);
+    expect([s.track?.title, s.position, s.queue.items.map((x) => x.id.split('\u0000')[0])]).toEqual(['Song S1', 10, ['f2', 'f2', 'f2']]);
   });
   const silentSetup = async (videoPlay: (v: any) => Promise<void>) => {
     const node = (): any => new Proxy(function () {}, { get: (_t, k) => (k === 'gain' ? { value: 1 } : k === 'then' ? undefined : typeof k === 'string' && /Size|Constant|Count|Mode|Interp/.test(k) ? 0 : () => {}), set: () => true });

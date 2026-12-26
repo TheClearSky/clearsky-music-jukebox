@@ -51,13 +51,7 @@ export function matchRows(rows: readonly RowView[], q: string): RowView[] {
   });
 }
 
-/** What to play when row `i` is chosen: the list around it, within one message's 200 songs. */
+/** Songs in one message at most. */
 export const PLAY_MAX = 200;
-export function playWindow(sids: readonly string[], i: number, max = PLAY_MAX): { sids: string[]; index: number } {
-  if (sids.length <= max) return { sids: [...sids], index: i };
-  const from = Math.max(0, Math.min(i - 20, sids.length - max));
-  return { sids: sids.slice(from, from + max), index: i - from };
-}
-
 /** The quiet words after the artist: how much of the playing song is here. Nothing once it is whole. */
 export const arrivedWords = (share: number | null): string => (share === null || share >= 1 ? '' : share <= 0 ? ' · getting it' : ` · ${Math.floor(share * 100)} % here`);

@@ -10,7 +10,7 @@ import { attachSessionLibrary, type SessionLibrary, type ShareOutcome } from '@/
 import { KeepError, keptFileName, originalFile } from '@/together/library/keep';
 import { createOwnerTarget, type EditAnswer } from '@/together/library/ownerTarget';
 import type { LibRow, LibSource } from '@/together/library/protocol';
-import { arrivedWords, matchRows, ownerWords, playWindow, viewOf } from '@/together/library/sessionRows';
+import { arrivedWords, matchRows, ownerWords, viewOf } from '@/together/library/sessionRows';
 import { runShare, shareLine } from '@/together/library/shareFlow';
 import { createGovernor, rowWithSource, type GovernorDeps } from '@/together/library/sync';
 import type { Timeline } from '@/together/library/timeline';
@@ -150,13 +150,7 @@ describe('M13 WP-H session page rows', () => {
     expect(matchRows(vs, ' glass maya ').map((v) => v.row.title)).toEqual(['Glass Tide']);
     expect(matchRows(vs, 'glass desk')).toEqual([]);
   });
-  it('playing a row of a long list sends at most 200 songs, with the right one first up; received words go when whole', () => {
-    const sids = Array.from({ length: 500 }, (_, i) => `s${i}`);
-    for (const i of [0, 10, 250, 499]) {
-      const w = playWindow(sids, i);
-      expect(w.sids.length).toBe(200);
-      expect(w.sids[w.index]).toBe(`s${i}`);
-    }
+  it('received words go when whole', () => {
     expect([null, 0, 0.456, 1].map(arrivedWords)).toEqual(['', ' · getting it', ' · 45 % here', '']);
   });
 });
@@ -192,18 +186,27 @@ describe('M13 WP-H Play next / Add to queue', () => {
     return { g, sent };
   };
   const order = (g: ReturnType<typeof createGovernor>) => (g.dump().queue as LibRow[]).map((r) => r.src[0].sid);
-  it('idle: it plays; playing: next goes right after, end goes last; a waiting song moves instead of doubling', () => {
+  it('idle: Play next plays it, the end of the queue only takes it in; playing: next goes right after, end goes last; a waiting song moves instead of doubling', () => {
     const { g, sent } = mk();
     g.enqueue([at('q0001')], 'end');
-    expect(sent.at(-1)).toMatchObject({ phase: 'gate' });
+    expect(sent).toEqual([]);
+    expect(order(g)).toEqual(['q0001']);
+    g.request('play');
+    expect(sent.at(-1)).toMatchObject({ phase: 'gate', row: { src: [{ sid: 'q0001' }] } });
     const n = sent.length;
     g.enqueue([at('q0002')], 'end');
     g.enqueue([at('q0003')], 'next');
     expect(order(g)).toEqual(['q0001', 'q0003', 'q0002']);
-    g.enqueue([at('q0002')], 'next');
-    expect(order(g)).toEqual(['q0001', 'q0002', 'q0003']);
+    g.enqueue([at('q0002')], 'next'); // (behind the one that is there)
+    expect(order(g)).toEqual(['q0001', 'q0003', 'q0002']);
+    g.enqueue([at('q0004')], 'end');
+    g.editQueue('next', ['q0002']); // (its own key takes it to the top)
+    expect(order(g)).toEqual(['q0001', 'q0002', 'q0003', 'q0004']);
+    g.editQueue('next', ['q0004']); // (from the end: behind the ones in Play next)
+    expect(order(g)).toEqual(['q0001', 'q0002', 'q0003', 'q0004']);
+    expect(g.queueView().next.map((x) => !!x.h)).toEqual([true, true, true]);
     expect(sent.length).toBe(n); // nothing that plays was disturbed
-    expect(g.timeline()).toMatchObject({ i: 0, n: 3 });
+    expect(g.timeline()).toMatchObject({ i: 0, n: 4 });
   });
 });
 

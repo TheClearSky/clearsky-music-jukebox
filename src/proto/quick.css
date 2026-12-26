@@ -1,0 +1,67 @@
+/* The three keys of a song (QuickKeys): icons in a row; the one under the pointer opens and says its name. */
+.qk { display: none; flex-shrink: 0; align-items: center; gap: 2px; }
+@container (min-width: 640px) { .qk { display: inline-flex; } }
+.qk-b { display: inline-flex; align-items: center; height: 34px; padding: 0 8px; border-radius: 999px; color: #d8cdea; opacity: .6; white-space: nowrap; font: 600 12.5px/1 var(--font-ui);
+  transition: background-color .18s, color .18s, opacity .18s; }
+.qk-w { display: grid; grid-template-columns: 0fr; opacity: 0; transition: grid-template-columns .26s cubic-bezier(.2, 1.1, .3, 1), opacity .16s, margin .26s cubic-bezier(.2, 1.1, .3, 1); }
+.qk-w > span { overflow: hidden; min-width: 0; }
+.qk-b svg { flex-shrink: 0; transition: transform .26s cubic-bezier(.2, 1.6, .4, 1); }
+.qk-b:active svg { transform: scale(.82); }
+.qk-b:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 1px; opacity: 1; background: #f4e2a6; color: #0b0a08; }
+.qk-b:focus-visible .qk-w { grid-template-columns: 1fr; opacity: 1; margin-left: 6px; }
+.qk-b.is-in { color: #f4e2a6; opacity: 1; }
+@media (hover: hover) {
+  .px-row:hover .qk-b { opacity: 1; }
+  .qk-b:hover { background: #f4e2a6; color: #0b0a08; }
+  .qk-b:hover .qk-w { grid-template-columns: 1fr; opacity: 1; margin-left: 6px; }
+}
+[data-motion='reduced'] :is(.qk-b, .qk-w, .qk-b svg) { transition: none; }
+
+/* "already in the queue: now or next?" */
+.px-qask { width: 264px; padding: 12px; }
+.px-qask p { font-size: 13px; line-height: 1.4; }
+.px-qask-k { display: flex; gap: 6px; margin-top: 10px; }
+.px-qask-k button { flex: 1; min-height: 36px; padding: 0 8px; border: 1.5px solid currentColor; border-radius: 6px; font: 600 12.5px/1 var(--font-ui); white-space: nowrap; }
+.px-qask-k button.is-main { background: #d9a93c; border-color: #d9a93c; color: #0b0a08; }
+.px-qask-k button.is-dim { opacity: .6; }
+.px-qask-k button:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+@media (pointer: coarse) { .px-qask-k button { min-height: 44px; } }
+
+/* choosing several songs of the queue */
+.ql-bar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 9px 16px; background: #1b1440; color: #f4f1e8; border-bottom: 1px solid rgb(217 169 60 / .5); font-size: 13px; }
+.mk .pb-qcard:not(.snd-card) .ql-bar { background: #0b0a08; }
+.ql-bar .px-qlink { color: #f4e2a6 !important; } /* (every skin of the card inks its links; this bar is dark in all of them) */
+.ql-bar b { margin-right: auto; font-weight: 600; }
+.ql-bar .px-qlink:disabled { opacity: .5; text-decoration: none; }
+.ql-tick { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 20px; height: 20px; border: 1.5px solid currentColor; border-radius: 5px; font-size: 13px; line-height: 1; }
+.px-q-row.is-picked { background: rgb(217 169 60 / .22) !important; }
+.px-q-row.is-picked .ql-tick { background: #d9a93c; border-color: #d9a93c; color: #0b0a08; }
+.px-qlinks { display: inline-flex; flex-shrink: 0; gap: 14px; }
+.ql-fold { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; font-size: 12px; font-weight: 600; letter-spacing: .04em; color: inherit; }
+.ql-fold svg { transition: transform .2s; }
+.ql-fold[aria-expanded='true'] svg { transform: rotate(180deg); }
+.ql-fold:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+
+/* rows of a page's list that are dragged (library/ui/listDrag.ts) */
+.vl-aside { transition: transform .22s cubic-bezier(.2, 1.15, .35, 1); }
+.vl-held { z-index: 4; border-radius: 6px; background: #1b1440; box-shadow: 0 0 0 1px rgb(217 169 60 / .7), 0 14px 30px rgb(0 0 0 / .55); cursor: grabbing; }
+.vl-gap { position: absolute; left: 8px; right: 8px; border: 1.5px dashed rgb(217 169 60 / .7); border-radius: 6px; transition: top .18s; pointer-events: none; }
+[data-motion='reduced'] :is(.vl-aside, .vl-gap) { transition: none; }
+@media (prefers-reduced-motion: reduce) { .vl-aside, .vl-gap, .qk-w, .qk-b { transition: none; } }
+/* the grip stands where the number is, and shows when the row is under the pointer */
+.px-row-n.has-grip { position: relative; }
+.px-row-n .dr-grip { position: absolute; inset: 50% auto auto 50%; translate: -50% -50%; margin: 0; opacity: 0; }
+.px-row-n .dr-grip:focus-visible { opacity: 1; }
+.px-row-n .dr-grip:focus-visible ~ .px-row-i { opacity: 0; }
+@media (hover: hover) { .px-row:hover .px-row-n .dr-grip { opacity: 1; } .px-row:hover .has-grip .px-row-i { opacity: 0; } }
+@media (hover: none) { .px-row-n .dr-grip { opacity: .75; } .has-grip .px-row-i { opacity: 0; } }
+
+/* the sort key of a list */
+.so { position: relative; flex-shrink: 0; }
+.so .px-menu-item[aria-checked='true'] { font-weight: 700; }
+.so .px-menu-item::before { content: ''; display: inline-block; width: 18px; }
+.so .px-menu-item[aria-checked='true']::before { content: '✓'; }
+
+/* dragged with others */
+.dr-list > li.is-mate { opacity: .4; }
+.dr-list > li.is-held[data-n]::before { content: attr(data-n); position: absolute; top: -9px; right: 10px; z-index: 1; padding: 3px 9px; border-radius: 999px; background: #d9a93c; color: #0b0a08; font: 700 12px/1.2 var(--font-ui); }

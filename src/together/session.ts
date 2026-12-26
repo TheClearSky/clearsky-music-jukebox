@@ -8,6 +8,7 @@ import { togetherLog } from './debugLog';
 import { readKnobs } from './bytes/flag';
 import { sessionLib } from './sessionLib';
 import { getSessionGovernor, getSessionPlayer } from '@/player/sessionTrack';
+import type { LibPower, Power } from './powers';
 import { sessionNotes } from './sessionNotes';
 import type { Handoff, HandOffFn, TabClaim } from './tabs';
 import { watchLifecycle } from './lifecycle';
@@ -485,16 +486,37 @@ async function hostGone(l: Live) {
   guestNotices.push(`${who} didn’t come back, so the session ended here`);
 }
 
-/** Host: remove a guest from the session: it is out (and cannot come back in), its songs leave the list, and its device
- *  deletes what it got from the session. */
+/** Host: remove a guest from the session: it is out, its songs leave the list, and its device deletes what it got from the
+ *  session. A guest who is here cannot come back in; one who is away may ask again. */
 export async function removeGuest(id: string): Promise<void> {
   const l = live;
   if (l?.role !== 'host') return;
-  const name = state.guests.find((g) => g.id === id)?.name ?? 'The guest';
-  slog('guest removed', { member: id.slice(0, 6) });
-  await (await l.room.ready()).kick(id);
+  const guest = state.guests.find((g) => g.id === id);
+  const name = guest?.name ?? 'The guest';
+  slog('guest removed', { member: id.slice(0, 6), online: !!guest?.online });
+  await (await l.room.ready()).kick(id, { ban: guest?.online ?? true });
   sessionLib.get()?.forget(id);
   hostEvents.push(`${name} was removed from the session`);
+}
+
+/** Host: `id` (here, or knocking) is the person who was here as `old` in another browser: one row instead of two, with
+ *  the same rules. The songs the old one shared stay in the mix, as after a guest leaves. */
+export async function samePerson(old: readonly string[], id: string): Promise<void> {
+  const l = live;
+  if (l?.role !== 'host') return;
+  const room = await l.room.ready();
+  const isIn = () => !!l.room.getSnapshot().room?.members[id];
+  if (!isIn()) await l.room.approve(id);
+  if (live !== l || !isIn()) return; // (it stopped knocking: nothing is taken away)
+  const lib = sessionLib.get();
+  for (const o of old) {
+    if (state.guests.find((g) => g.id === o)?.online) continue; // (back meanwhile: then it is somebody else, or both are open)
+    for (const [p, v] of Object.entries(hostRules.get().exceptions[o] ?? {}) as [Power, boolean][]) if (hostRules.get().exceptions[id]?.[p] === undefined) hostRules.setGuestPower(id, p, v);
+    for (const [p, v] of Object.entries(lib?.guestRule(o) ?? {}) as [LibPower, boolean][]) if (lib?.guestRule(id)[p] === undefined) lib?.setGuest(id, p, v);
+    hostRules.clearGuest(o);
+    slog('guest is the same person', { old: o.slice(0, 6), now: id.slice(0, 6) });
+    await room.kick(o, { ban: false });
+  }
 }
 
 /** Leave (guest) or stop (host). The host's Stop ends the room for everyone (`leave({ end: true })`), so the guest sees

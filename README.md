@@ -37,12 +37,12 @@
 |---|---|
 | 📁 **Link a folder** | Point it at the folder where your music lives. Files are read where they are, never copied or uploaded. Songs appear while the folder is still being read. |
 | 🔎 **Find anything** | Fast, typo-tolerant search across titles, artists (featured ones too), albums and genres, plus filter chips for artist, vibe, length and playlist. |
-| 🎶 **A queue that makes sense** | Shuffle only mixes the songs still to come and never brings back what you've heard; turning it off puts them back in list order. Repeat all draws a fresh order every round and never plays the same song twice in a row. The queue says what it is playing from and what happens at the end. |
+| 🎶 **A queue that makes sense** | Shuffle only mixes the songs still to come and never brings back what you've heard; turning it off puts them back in list order. Repeat all draws a fresh order every round and never plays the same song twice in a row. Songs you add play in every round. Drag one song or several, or press Play next. The queue says what it is playing from and what happens at the end. |
 | 🌌 **A stage for the song** | A 3D Now Playing stage (turntable, orrery, constellation) that moves with the music: kicks, snares, hi-hats and swells each drive their own motion, coloured from the cover art. |
 | 🎚️ **Sound** | A ten-band equalizer, presets (Slow+reverb, Big hall, Lo-fi radio…), echo, reverb, speed and pitch with a keep-pitch lock. |
 | 👥 **Several artists** | Songs with more than one artist list each one, and each name opens its own page. |
 | 📻 **Songs like this** | "More like this" and an endless Song radio from any song, from the audio itself: tempo, loudness, brightness and timbre measured on your device. Optionally an AI model that hears mood and instruments, and search by description ("rainy night piano"). |
-| 🎧 **Listen together** | Start a session, send the link, and listen at the same moment on several devices, browser to browser. Everyone adds songs from their own device to one shared playlist, the remote mix; each song plays with the effects of whoever added it. The host decides who may pause, skip, queue or add songs. |
+| 🎧 **Listen together** | Start a session, send the link, and listen at the same moment on several devices, browser to browser. Everyone adds songs from their own device to one shared queue, the remote mix, and you can import the queue you were playing; each song plays with the effects of whoever added it. The host decides who may pause, skip, queue or add songs. |
 
 ## Privacy
 

@@ -9,7 +9,7 @@ import { mergeScanned, uniqueTracks } from '@/library/store';
 import { NO_FILTERS, allOptions, applyFilters, facetCounts, filtersOrigin, suggestFilters, toggle, type Ctx } from '@/library/filters';
 import { createCollections, once } from '@/collections/collections';
 import { openLibraryDb } from '@/library/db';
-import { addOutcome, addUpNext, emptyQueue, next, playAll, playFrom, queueRows, queueRules, queueView, removeUpcoming, upcoming } from '@/player/queue';
+import { addOutcome, addUpNext, emptyQueue, next, playAll, playFrom, queueView, type QueueState, upcoming } from '@/player/queue';
 import { resolveTarget } from '@/chat/resolve';
 import type { ChatDeps } from '@/chat/deps';
 
@@ -204,32 +204,27 @@ describe('WP5 queue: one copy (D6 C), a second add moves', () => {
   const L = ['s1', 's2', 's3', 's4', 's5'];
   const start = () => playFrom(emptyQueue(), L, 0, 1, { label: 'All songs' });
 
-  it('the switch is on by default', () => expect(queueRules.oneCopy).toBe(true));
+  const shown = (q: QueueState) => [queueView(q).next, queueView(q).rest];
 
-  it('Play next on a song further down the List moves it to the top of Added by you (D6 dry run)', () => {
-    let q = addUpNext(start(), ['x1'], false); // Now s1 | Added [x1] | Left [s2 s3 s4 s5]
+  it('Play next on a song further down the List moves it into Play next, behind what is there', () => {
+    let q = addUpNext(start(), ['x1'], true); // Now s1 | Added [x1] | Left [s2 s3 s4 s5]
     expect(addOutcome(q, ['s3'])).toEqual({ added: [], moved: ['s3'], playing: [] });
     q = addUpNext(q, ['s3'], true);
-    expect(q.upNext).toEqual(['s3', 'x1']);
-    expect(q.remaining).toEqual(['s2', 's4', 's5']);
-    expect(queueRows(q).map((r) => r.id)).toEqual(['s3', 'x1', 's2', 's4', 's5']);
-    expect(q.removed).toEqual([]); // not Removed: out of Left for this round only (G4)
+    expect(shown(q)).toEqual([['x1', 's3'], ['s2', 's4', 's5']]);
   });
 
-  it('Add to queue on a song already in Added by you moves it to the end, never a second copy', () => {
-    let q = addUpNext(start(), ['x1', 'x2', 'x3'], false);
-    q = addUpNext(q, ['x1'], false);
-    expect(q.upNext).toEqual(['x2', 'x3', 'x1']);
+  it('Play next on a song already in Play next moves it behind the others, never a second copy', () => {
+    let q = addUpNext(start(), ['x1', 'x2', 'x3'], true);
+    q = addUpNext(q, ['x1'], true);
+    expect(shown(q)[0]).toEqual(['x2', 'x3', 'x1']);
     q = addUpNext(q, ['x3', 'x3'], true);
-    expect(q.upNext).toEqual(['x3', 'x2', 'x1']);
+    expect(shown(q)[0]).toEqual(['x2', 'x1', 'x3']);
   });
 
-  it('the playing song is already in the queue: adding it changes nothing (after the list ended it may be queued)', () => {
+  it('the playing song is already in the queue: adding it changes nothing', () => {
     const q = start();
     expect(addUpNext(q, ['s1'], true)).toBe(q);
     expect(addOutcome(q, ['s1']).playing).toEqual(['s1']);
-    const ended = { ...q, ended: true, remaining: [] };
-    expect(addUpNext(ended, ['s1'], true).upNext).toEqual(['s1']);
   });
 
   it('every song plays once: a moved song is heard once and the List carries on', () => {
@@ -242,23 +237,11 @@ describe('WP5 queue: one copy (D6 C), a second add moves', () => {
     expect(heard).toEqual(['s1', 's4', 's2', 's3', 's5']);
   });
 
-  it('a new List that holds a song waiting in Added by you shows it once (the Added copy) and plays it once', () => {
-    let q = addUpNext(start(), ['n2'], false);
+  it('a new list that holds a song waiting in Play next has it once', () => {
+    let q = addUpNext(start(), ['n2'], true);
     q = playAll(q, ['n1', 'n2', 'n3'], { shuffle: false, label: 'New list' }, 3);
-    expect(q.upNext).toEqual(['n2']);
-    expect(queueRows(q).map((r) => `${r.kind}:${r.id}`)).toEqual(['added:n2', 'left:n3']);
-    expect(queueRows(q, false).map((r) => `${r.kind}:${r.id}`)).toEqual(['added:n2', 'left:n2', 'left:n3']); // switch off: dimmed copy
+    expect([q.current, ...shown(q)]).toEqual(['n1', ['n2'], ['n3']]);
     expect(upcoming(q, 9)).toEqual(['n2', 'n3']);
-    expect(queueView(q).left.map((r) => r.id)).toEqual(['n3']);
-    // Removing the Added copy brings its List place back.
-    q = removeUpcoming(q, 0);
-    expect(queueRows(q).map((r) => r.id)).toEqual(['n2', 'n3']);
-  });
-
-  it('switch off: the queue as before D6 C (a second add is a second copy)', () => {
-    const q = addUpNext(addUpNext(start(), ['x1'], false, false), ['x1'], false, false);
-    expect(q.upNext).toEqual(['x1', 'x1']);
-    expect(addOutcome(q, ['x1'], false)).toEqual({ added: ['x1'], moved: [], playing: [] });
   });
 });
 

@@ -5,7 +5,7 @@ import { hostEvents, hostRules, useHostEvent, useHostRules } from '../hostRules'
 import { useSessionLib } from '../sessionLib';
 import { guestNotices, remoteApi, useGuestNotice } from '../remote';
 import { allowPowerRequest, denyPowerRequest, type TogetherState } from '../session';
-import { Avatar, RemoveGuest } from './parts';
+import { Avatar } from './parts';
 import { useM12Look } from './m12Look';
 import './remote.css';
 
@@ -138,7 +138,6 @@ function GuestException({ id, name }: { id: string; name: string }) {
           Back to the session rule for {name}
         </button>
       )}
-      <RemoveGuest id={id} name={name} />
     </div>
   );
 }

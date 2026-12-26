@@ -1,12 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { Track } from '@/library/model';
 import type { LibRow, LibSource } from '@/together/library/protocol';
 import { adderOf, sessionTrackOf } from '@/together/library/remotePlay';
 import { byWords } from '@/together/library/sessionRows';
-import { actionOfOp, createGovernor, reorder, rowWithSource, type GovernorDeps } from '@/together/library/sync';
+import { actionOfOp, createGovernor, rowWithSource, type GovernorDeps } from '@/together/library/sync';
 import { QROW_CHARS, queueMsg, SYNC_MAX_CHARS, SyncMsgSchema, type QRow, type Timeline } from '@/together/library/timeline';
-import { playlistOf } from '@/together/ui/session/seed';
 
 /**
  * Release 4, the remote mix (made-up songs and devices only): the remote queue as everyone sees it, the changes to it,
@@ -23,7 +21,7 @@ function rig(p: Partial<GovernorDeps> = {}) {
     now: () => 1000, me: () => 'host', members: () => [], rowOf: (sid: string) => rowWithSource(rows, sid), publish: (t: Timeline) => void sent.push(t), beat: (t: Timeline) => void sent.push(t),
     media: () => null, queued: () => void o.queued++, knobs: {}, log: () => {}, epoch: 'ep01', ...p,
   } as unknown as GovernorDeps);
-  const v = () => { const q = g.queueView(); return [q.next, q.song, q.end].map((l) => l.map((x) => x.sid)); };
+  const v = () => { const q = g.queueView(); return q.next.map((x) => x.sid); };
   return { g, sent, o, v, now: () => g.timeline().row?.src[0] };
 }
 
@@ -31,46 +29,47 @@ describe('the remote queue', () => {
   it('shows what waits after the playing song', () => {
     const r = rig();
     r.g.setQueue(rows, 1);
-    expect(r.v()).toEqual([['s0003', 's0004'], [], []]);
+    expect(r.v()).toEqual(['s0003', 's0004']);
     expect(r.g.queueView().next[0]).toMatchObject({ ti: 'Song 3', ar: 'Kestrel Vane', ow: 'host', by: 'maya' });
     expect(r.o.queued).toBeGreaterThan(0);
   });
   it('with nothing on, a queued song starts for everyone; the next ones wait behind it', () => {
     const r = rig();
-    r.g.enqueue([rows[0]], 'end', 'maya');
+    r.g.enqueue([rows[0]], 'next', 'maya');
     expect([r.now()?.sid, r.g.timeline().phase]).toEqual(['s0001', 'gate']);
     r.g.enqueue([rows[1]], 'end', 'host');
     r.g.enqueue([rows[2]], 'next', 'host');
-    expect(r.v()).toEqual([['s0003', 's0002'], [], []]);
+    expect(r.v()).toEqual(['s0003', 's0002']); // (s0002 was only added to the end)
+    expect(r.g.queueView().next.map((x) => !!x.h)).toEqual([true, false]);
   });
   it('a list goes in piece by piece; what was queued by hand stays in front; a song already there is not doubled', () => {
     const r = rig();
     r.g.setQueue([rows[0]], 0);
     r.g.enqueue([rows[3]], 'next', 'maya');
-    r.g.append([rows[1]]);
-    r.g.append([rows[1], rows[2]]);
-    expect(r.v()[0]).toEqual(['s0004', 's0002', 's0003']);
+    r.g.reconcile([rows[0], rows[3], rows[1]]);
+    r.g.reconcile(rows);
+    expect(r.v()).toEqual(['s0004', 's0002', 's0003']);
     expect(r.g.timeline().n).toBe(4);
   });
   it('next / out / clear change only what waits', () => {
     const r = rig();
     r.g.setQueue(rows, 0);
-    expect(r.g.editQueue('next', 's0004')).toBe(true);
-    expect(r.v()[0]).toEqual(['s0004', 's0002', 's0003']);
-    expect(r.g.editQueue('out', 's0002')).toBe(true);
-    expect(r.v()[0]).toEqual(['s0004', 's0003']);
-    expect(r.g.editQueue('out', 's0001')).toBe(false); // it plays: not a waiting song
-    expect(r.g.editQueue('next', 'nope0')).toBe(false);
+    expect(r.g.editQueue('next', ['s0004'])).toBe(true);
+    expect(r.v()).toEqual(['s0004', 's0002', 's0003']);
+    expect(r.g.editQueue('out', ['s0002'])).toBe(true);
+    expect(r.v()).toEqual(['s0004', 's0003']);
+    expect(r.g.editQueue('out', ['s0001'])).toBe(false); // it plays: not a waiting song
+    expect(r.g.editQueue('next', ['nope0'])).toBe(false);
     expect(r.g.editQueue('clear')).toBe(true);
-    expect(r.v()).toEqual([[], [], []]);
+    expect(r.v()).toEqual([]);
     expect(r.now()?.sid).toBe('s0001');
   });
   it('now plays the song at once and the others keep waiting', () => {
     const r = rig();
     r.g.setQueue(rows, 0);
-    r.g.editQueue('now', 's0003');
+    r.g.editQueue('now', ['s0003']);
     expect(r.now()?.sid).toBe('s0003');
-    expect(r.v()[0]).toEqual(['s0002', 's0004']);
+    expect(r.v()).toEqual(['s0002', 's0004']);
   });
   // 2026-12-24: songs queued with Play next are their own part of the queue, and songs can be dragged in and between both.
   const parts = (r: ReturnType<typeof rig>) => r.g.queueView().next.map((x) => (x.h ? '+' : '') + x.sid);
@@ -83,14 +82,14 @@ describe('the remote queue', () => {
   it('move: within a part, into Play next, and back into the list', () => {
     const r = rig();
     r.g.setQueue(rows, 0);
-    expect(r.g.editQueue('move', 's0002', { after: 's0004', hand: false })).toBe(true);
+    expect(r.g.editQueue('move', ['s0002'], { after: 's0004', next: false })).toBe(true);
     expect(parts(r)).toEqual(['s0003', 's0004', 's0002']);
-    r.g.editQueue('move', 's0002', { after: null, hand: true });
-    r.g.editQueue('move', 's0004', { after: 's0002', hand: true });
+    r.g.editQueue('move', ['s0002'], { after: null, next: true });
+    r.g.editQueue('move', ['s0004'], { after: 's0002', next: true });
     expect(parts(r)).toEqual(['+s0002', '+s0004', 's0003']);
-    r.g.editQueue('move', 's0002', { after: 's0004', hand: true });
+    r.g.editQueue('move', ['s0002'], { after: 's0004', next: true });
     expect(parts(r)).toEqual(['+s0004', '+s0002', 's0003']);
-    r.g.editQueue('move', 's0004', { after: 's0002', hand: false });
+    r.g.editQueue('move', ['s0004'], { after: 's0002', next: false });
     expect(parts(r)).toEqual(['+s0002', 's0004', 's0003']); // (first of the list, not the last of Play next)
     expect(r.now()?.sid).toBe('s0001');
     r.g.request('next');
@@ -100,23 +99,23 @@ describe('the remote queue', () => {
     const r = rig();
     r.g.setQueue(rows, 0);
     const before = parts(r);
-    expect(r.g.editQueue('move', 's0001', { after: null, hand: true })).toBe(false);
-    expect(r.g.editQueue('move', 'nope0', { after: null, hand: true })).toBe(false);
-    expect(r.g.editQueue('move', 's0002', { after: 'nope0', hand: true })).toBe(false);
-    expect(r.g.editQueue('move', 's0002', { after: 's0002', hand: false })).toBe(false);
+    expect(r.g.editQueue('move', ['s0001'], { after: null, next: true })).toBe(false);
+    expect(r.g.editQueue('move', ['nope0'], { after: null, next: true })).toBe(false);
+    expect(r.g.editQueue('move', ['s0002'], { after: 'nope0', next: true })).toBe(false);
+    expect(r.g.editQueue('move', ['s0002'], { after: 's0002', next: false })).toBe(false);
     expect(parts(r)).toEqual(before);
   });
   it('move: a song put back into the list keeps its new place when shuffle goes on and off', () => {
     const r = rig();
     r.g.setQueue(rows.slice(0, 3), 0);
     r.g.enqueue([rows[3]], 'next', 'maya');
-    r.g.editQueue('move', 's0004', { after: 's0002', hand: false });
+    r.g.editQueue('move', ['s0004'], { after: 's0002', next: false });
     r.g.setModes({ shuffle: true });
     r.g.setModes({ shuffle: false });
     expect(parts(r)).toEqual(['s0002', 's0004', 's0003']);
   });
   it('a guest’s move is a message every device can read, and needs the Reorder permission', () => {
-    expect(SyncMsgSchema.safeParse({ t: 'ctl', v: 1, id: 1, op: 'qmove', sids: ['s0002', 's0003'], on: true }).success).toBe(true);
+    expect(SyncMsgSchema.safeParse({ t: 'ctl', v: 1, id: 1, op: 'qmove', sids: ['s0002', 's0004'], after: 's0003', on: true }).success).toBe(true);
     expect(actionOfOp('qmove')).toBe('move');
   });
   it('needs the same permissions as the own queue', () => {
@@ -124,10 +123,118 @@ describe('the remote queue', () => {
   });
   it('a long queue fits one message; the rest is counted', () => {
     const many: QRow[] = Array.from({ length: 200 }, (_, i) => ({ sid: `sid-${i}-${'x'.repeat(20)}`, ti: 'T'.repeat(QROW_CHARS), ar: 'A'.repeat(QROW_CHARS), ms: 1, ow: 'host' }));
-    const m = queueMsg('ep01', 3, { next: many, song: [], end: many.slice(0, 5) });
+    const m = queueMsg('ep01', 3, { ord: many.map((x) => x.sid), i: 0, next: [...many, ...many.slice(0, 5)] });
     expect(JSON.stringify(m).length).toBeLessThanOrEqual(SYNC_MAX_CHARS);
-    expect(m.next.length + m.end.length + m.more).toBe(205);
+    expect(m.next.length + m.more).toBe(205);
     expect(SyncMsgSchema.safeParse(m).success).toBe(true);
+  });
+});
+
+/* 2026-12-26: "remote playlist and queue are the same thing": one queue, with the rules of player/line.ts. */
+describe('the remote mix is the remote queue', () => {
+  const ord = (r: ReturnType<typeof rig>) => { const q = r.g.queueView(); return q.ord.map((s, i) => (i === q.i ? '>' : '') + s.slice(-1)).join(' '); };
+  it('says every song: the previous ones, the playing one, what comes', () => {
+    const r = rig();
+    r.g.setQueue(rows, 0);
+    r.g.request('next');
+    r.g.request('next');
+    expect(ord(r)).toBe('1 2 >3 4');
+    r.g.request('prev');
+    expect(ord(r)).toBe('1 >2 3 4');
+  });
+  it('a song that comes into the library goes to the end, and starts nothing; one that goes out leaves; the playing one when it is over', () => {
+    const r = rig();
+    r.g.reconcile(rows.slice(0, 2));
+    expect([ord(r), r.g.timeline().phase]).toEqual(['1 2', 'idle']);
+    r.g.request('play');
+    r.g.reconcile(rows);
+    expect(ord(r)).toBe('>1 2 3 4');
+    r.g.reconcile(rows.slice(2));
+    expect(ord(r)).toBe('>1 3 4');
+    r.g.request('next');
+    r.g.reconcile(rows.slice(2));
+    expect(ord(r)).toBe('>3 4');
+  });
+  it('the owner’s copy went and somebody else has the same song: it keeps its place', () => {
+    const r = rig();
+    r.g.setQueue(rows, 0);
+    r.g.reconcile([rows[0], { ...rows[1], src: [{ ...rows[1].src[0], sid: 's0009' }] }, rows[2], rows[3]]);
+    expect(ord(r)).toBe('>1 9 3 4');
+  });
+  it('taking songs out, or clearing, says which ones went (they leave the library too)', () => {
+    const out: string[][] = [];
+    const r = rig({ removed: (s) => void out.push(s) });
+    r.g.setQueue(rows, 0);
+    r.g.editQueue('out', ['s0002', 's0001', 's0004']);
+    r.g.editQueue('clear');
+    expect([out, ord(r)]).toEqual([[['s0002', 's0004'], ['s0003']], '>1']);
+  });
+  it('several songs move together, in the order they wait', () => {
+    const r = rig();
+    r.g.setQueue(rows, 0);
+    r.g.editQueue('move', ['s0004', 's0003'], { after: null, next: true });
+    expect([ord(r), r.g.queueView().next.map((x) => !!x.h)]).toEqual(['>1 3 4 2', [true, true, false]]);
+  });
+  it('a tap in the list goes there and the order stays; Play now keeps the others waiting', () => {
+    const a = rig();
+    a.g.setQueue(rows, 0);
+    a.g.editQueue('go', ['s0003']);
+    expect(ord(a)).toBe('1 2 >3 4');
+    const b = rig();
+    b.g.setQueue(rows, 0);
+    b.g.editQueue('now', ['s0003']);
+    expect(ord(b)).toBe('1 >3 2 4');
+  });
+  it('part of the mix played: nothing leaves the queue; `fresh`: these are the whole queue', () => {
+    const r = rig();
+    r.g.setQueue(rows, 0);
+    r.g.setQueue([rows[2], rows[3]], 0);
+    expect(ord(r)).toBe('1 >3 4 2');
+    r.g.setQueue([rows[1], rows[2]], 1, false, { fresh: true });
+    expect(ord(r)).toBe('2 >3');
+  });
+  it('an import that is complete puts the order right and the song plays on', () => {
+    const r = rig();
+    r.g.setQueue([rows[2]], 0, false, { fresh: true });
+    r.g.reconcile([rows[2], rows[0], rows[1], rows[3]]);
+    const seq = r.g.timeline().seq;
+    r.g.setQueue(rows, 2, false, { fresh: true, keep: true });
+    expect([ord(r), r.g.timeline().seq]).toEqual(['1 2 >3 4', seq]);
+    // (somebody chose another song meanwhile: it is not interrupted either)
+    r.g.setQueue([rows[0], rows[1]], 0, false, { fresh: true, keep: true });
+    expect([ord(r), r.g.timeline().seq]).toEqual(['>3 1 2', seq]);
+  });
+  it('added songs play in every round, once', () => {
+    const r = rig({ repeat: 'all' });
+    r.g.setQueue(rows.slice(0, 2), 0);
+    r.g.enqueue([rows[2]], 'end');
+    r.g.enqueue([rows[0]], 'end'); // (it plays now: nothing changes)
+    const heard: string[] = [];
+    for (let i = 0; i < 7; i++) (heard.push(r.now()!.sid.slice(-1)), r.g.request('next'));
+    expect(heard.join('')).toBe('1231231');
+  });
+  it('shuffle off part way: the next round is in order again', () => {
+    const r = rig({ repeat: 'all' });
+    r.g.setQueue(rows, 0);
+    r.g.setModes({ shuffle: true });
+    r.g.request('next');
+    r.g.setModes({ shuffle: false });
+    for (let i = 0; i < 9 && r.g.queueView().i < 3; i++) r.g.request('next');
+    r.g.request('next');
+    expect(ord(r)).toBe('>1 2 3 4');
+  });
+  it('a queue with nothing on survives a host reload; one saved by the version before is read', () => {
+    const r = rig();
+    r.g.reconcile(rows);
+    const b = rig();
+    expect(b.g.resume(JSON.parse(JSON.stringify(r.g.dump())))).toBe(false); // (nothing plays)
+    expect(ord(b)).toBe('1 2 3 4');
+    const p = rig();
+    p.g.setQueue(rows, 1);
+    const { nexts: _, ...old } = p.g.dump();
+    const c = rig();
+    c.g.resume(JSON.parse(JSON.stringify({ ...old, places: [0, 1, null, 2] })));
+    expect(ord(c)).toBe('1 >2 3 4');
   });
 });
 
@@ -152,9 +259,9 @@ describe('owner and adder', () => {
   });
   it('a song that starts because nothing is on is known by who queued it; played from the mix, by the mix entry', () => {
     const a = rig();
-    a.g.enqueue([rows[0]], 'end', 'maya');
+    a.g.enqueue([rows[0]], 'next', 'maya');
     expect(a.sent.filter((t) => t.row).every((t) => t.row!.src[0].by === 'maya')).toBe(true);
-    a.g.setQueue([rows[0], rows[2]], 0);
+    a.g.setQueue([rows[0], rows[2]], 0, undefined, { fresh: true });
     expect(a.now()?.by).toBeUndefined();
     a.g.request('next');
     expect(a.now()?.by).toBe('maya');
@@ -177,18 +284,8 @@ describe('owner and adder', () => {
   });
 });
 
-describe('the host’s playlist goes into the mix', () => {
-  const t = (id: string, p: Partial<Track> = {}) => ({ trackKey: `key-${id}`, title: id, ...p }) as Track;
-  const byId = new Map([['a', t('a')], ['b', t('b')], ['c', t('c', { unplayable: true } as Partial<Track>)], ['d', t('d')], ['a2', t('a')]]);
-  it('from the playing song on, then round, each once, only songs that play', () => {
-    expect(playlistOf({ current: 'b', source: ['a', 'b', 'c', 'd', 'a2', 'gone'] }, byId).map((x) => x.title)).toEqual(['b', 'd', 'a']);
-    expect(playlistOf({ current: null, source: [] }, byId)).toEqual([]);
-    expect(playlistOf({ current: 'a', source: ['a', 'b', 'd'] }, byId, 2)).toHaveLength(2);
-  });
-});
-
 describe('shuffle and repeat of the remote mix (2026-12-20: "guest doesnt see shuffle and loop settings")', () => {
-  const ids = (r: ReturnType<typeof rig>) => r.v()[0];
+  const ids = (r: ReturnType<typeof rig>) => r.v();
   it('shuffle reorders only the list songs still to come, and off puts them back in order', () => {
     const r = rig();
     r.g.setQueue(rows.slice(0, 3), 0);
@@ -200,13 +297,6 @@ describe('shuffle and repeat of the remote mix (2026-12-20: "guest doesnt see sh
     expect(r.sent.at(-1)).toMatchObject({ sh: true, rp: 'off' });
     r.g.setModes({ shuffle: false });
     expect(ids(r)).toEqual(['s0004', 's0002', 's0003']);
-  });
-  it('reorder: a fixed random order, hand-queued songs stay', () => {
-    const items = [{ row: rows[0], n: 0 }, { row: rows[3], n: null }, { row: rows[1], n: 1 }, { row: rows[2], n: 2 }];
-    const out = reorder(items, true, () => 0);
-    expect(out[1].n).toBe(null);
-    expect(out.map((x) => x.n)).not.toEqual([0, null, 1, 2]);
-    expect(reorder(out, false).map((x) => x.n)).toEqual([0, null, 1, 2]);
   });
   it('repeat all starts the list again; off stops', () => {
     const r = rig();
@@ -236,7 +326,7 @@ describe('shuffle and repeat of the remote mix (2026-12-20: "guest doesnt see sh
     r.g.setQueue(rows, 0, true);
     expect(r.g.modes().shuffle).toBe(true);
     expect(ids(r)).toEqual(['s0002', 's0003', 's0004']); // (already shuffled by whoever sent it)
-    r.g.setQueue(rows, 2);
+    r.g.setQueue(rows, 2, undefined, { fresh: true });
     expect(r.now()?.sid).toBe('s0003');
     expect([...ids(r)].sort()).toEqual(['s0001', 's0002', 's0004']);
     r.g.setQueue(rows, 0, false);

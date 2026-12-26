@@ -66,6 +66,16 @@ export type GuestState = Peer & { online: boolean; link: GuestLink };
 export const guestLink = (o: { online: boolean; direct: boolean; seen: boolean; trying: boolean }): GuestLink => (!o.online ? (o.seen ? 'away' : 'off') : o.direct ? 'direct' : o.trying ? 'trying' : 'none');
 
 /**
+ * One person can be in the list twice: a link opened inside another app and then again in the real browser are two
+ * browsers, and nothing connects them but the name. `earlier`: guests of this name who are not here now. The host decides
+ * whether that is the same person: two people may share a name.
+ */
+const plainName = (n: string) => n.trim().toLocaleLowerCase();
+export const earlier = (guests: readonly GuestState[], who: Peer): GuestState[] => guests.filter((g) => g.id !== who.id && !g.online && plainName(g.name) === plainName(who.name));
+/** The guest who is here now under the name of `g`, who is not. */
+export const hereAs = (guests: readonly GuestState[], g: GuestState): GuestState | null => (g.online ? null : (guests.find((x) => x.online && x.id !== g.id && plainName(x.name) === plainName(g.name)) ?? null));
+
+/**
  * Host with two or more guests (2026-12-20: "for 2 or more guests make it a hover popover, and have the summary in the
  * connection status"): the summary over all of them. null with one guest or none (the line is about that guest then).
  */

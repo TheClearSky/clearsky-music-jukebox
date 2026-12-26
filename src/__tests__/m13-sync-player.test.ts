@@ -325,7 +325,20 @@ describe('Local and Remote are separate (real player)', () => {
     await settle();
     expect([cur().sessionMode, cur().track?.title, cur().playing, cur().queue.label]).toEqual([false, 'Tune B', true, 'My list']);
     expect(el().currentTime).toBe(42);
-    expect(cur().queue.remaining).toEqual(before.remaining);
+    expect(cur().queue.items).toEqual(before.items);
+  });
+
+  it('a song picked for Local starts at its beginning, also when the place of the song before was not taken yet', async () => {
+    await P.player.playList(['A', 'B', 'C'].map(id), 1, 'songs');
+    await settle();
+    el().currentTime = 42;
+    await sp().enterSession();
+    // As in a browser: a place set before the song's data is here waits for it, also when another song comes in between.
+    await sp().leaveSession(false); // (Tune B is back at 42 s, its data still on the way)
+    expect(el().currentTime).toBe(42);
+    await P.player.playList(['A', 'B', 'C'].map(id), 2, 'songs');
+    await settle();
+    expect([cur().track?.title, el().currentTime]).toEqual(['Tune C', 0]);
   });
 
   it('a song that was paused stays paused on Local', async () => {
@@ -362,12 +375,12 @@ describe('Local and Remote are separate (real player)', () => {
     await P.player.playList(['A'].map(id), 0, 'songs');
     await settle();
     expect(P.player.addUpNext([id('B')], true).remote).toBeUndefined();
-    expect(cur().queue.upNext).toEqual([id('B')]);
+    expect(cur().queue.items.map((x) => [x.id, !!x.next])).toEqual([[id('A'), false], [id('B'), true]]);
     await sp().enterSession();
     expect(P.player.addUpNext([id('C')], true).remote).toBe(true);
     expect(P.player.addUpNext([id('C')], false).remote).toBe(true);
     expect(queued).toEqual([[[id('C')], true], [[id('C')], false]]);
-    expect(P.player.ownQueue().upNext).toEqual([id('B')]);
+    expect(P.player.ownQueue().items).toHaveLength(2);
   });
 
   it('a session song before and after: its controls stay requests, the own queue never moves', async () => {

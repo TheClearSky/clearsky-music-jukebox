@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { asideBy, useListDrag, type ListDrag } from './listDrag';
 
 /**
  * Fixed-row-height windowing: only the rows in view (plus a margin) are in the DOM, so 5,000 songs
@@ -20,7 +21,9 @@ export function windowRange(scrollTop: number, viewH: number, n: number, rowHeig
   return { first: Math.max(0, Math.floor(top / rowHeight) - overscan), last: Math.min(n, Math.ceil(shown / rowHeight) + overscan) };
 }
 
-export function VirtualList<T>({ items, rowHeight, render, overscan = 8, className, itemKey, anchor = false, head, onRest }: {
+export function VirtualList<T>({ items, rowHeight, render, overscan = 8, className, itemKey, anchor = false, head, onRest, drag }: {
+  /** Rows can be dragged to another place (listDrag.ts). */
+  drag?: ListDrag;
   items: readonly T[];
   rowHeight: number;
   render: (item: T, index: number) => ReactNode;
@@ -105,15 +108,23 @@ export function VirtualList<T>({ items, rowHeight, render, overscan = 8, classNa
   }); // every commit: `prev` must also follow `anchor` turning off without new items
 
   const { first, last } = range;
+  const held = useListDrag(ref, body, items.length, rowHeight, drag);
+  // (the row in the hand stays, however far the list has moved under it)
+  const rows = items.slice(first, last).map((_, i) => first + i);
+  if (held && held.from < items.length && (held.from < first || held.from >= last)) rows.push(held.from);
   return (
     <div ref={ref} className={`overflow-y-auto ${className ?? ''}`} role={hasHead ? undefined : 'list'}>
       {hasHead && <div className="vl-head">{head}</div>}
       <div ref={body} role={hasHead ? 'list' : undefined} style={{ height: items.length * rowHeight, position: 'relative' }}>
-        {items.slice(first, last).map((item, i) => (
-          <div key={first + i} role="listitem" style={{ position: 'absolute', top: (first + i) * rowHeight, left: 0, right: 0, height: rowHeight }}>
-            {render(item, first + i)}
-          </div>
-        ))}
+        {held && <div className="vl-gap" style={{ top: held.to * rowHeight, height: rowHeight }} aria-hidden />}
+        {rows.map((i) => {
+          const by = asideBy(i, held, rowHeight);
+          return (
+            <div key={i} data-i={i} role="listitem" className={held ? (i === held.from ? 'vl-held' : 'vl-aside') : undefined} style={{ position: 'absolute', top: i * rowHeight, left: 0, right: 0, height: rowHeight, ...(held && i !== held.from ? { transform: by ? `translateY(${by}px)` : 'none' } : {}) }}>
+              {render(items[i], i)}
+            </div>
+          );
+        })}
       </div>
     </div>
   );
