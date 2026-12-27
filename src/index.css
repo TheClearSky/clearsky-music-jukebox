@@ -4,7 +4,7 @@
  *
  * The palette re-implements the ClearSky "Midnight Academy" look from its published rules: night
  * violets, gold for what matters, crystal for what is next, wax red for completion. This file is new
- * MIT code; no ClearSky (AGPL) CSS is copied (decision Q2 A, 2026-12-10). */
+ * No ClearSky CSS is copied (decision Q2 A, 2026-12-10). */
 @import 'tailwindcss' source('.');
 
 @theme static {

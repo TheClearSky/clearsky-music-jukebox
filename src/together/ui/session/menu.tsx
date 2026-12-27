@@ -1,5 +1,6 @@
 import { collections } from '@/collections/collections';
 import { openDownload } from '@/download/open';
+import { openAbout } from '@/understand/ui/openAbout';
 import type { Track } from '@/library/model';
 import { libraryStore } from '@/library/store';
 import { openAddToPlaylist, toast } from '@/proto/kit';
@@ -43,7 +44,7 @@ export function openShare(songs: readonly Track[] | null = null, from: HTMLEleme
 }
 
 /** Songs at most in one go (a whole library would be read and hashed for nothing). */
-export const MIX_MAX = 200;
+export const MIX_MAX = 500;
 const adding = new Set<string>();
 /** This device's songs into the remote mix, and then (if asked) into the remote queue. One tap once sharing was agreed to:
  *  the dialog only asks the first time, or shows progress for many songs. */
@@ -164,10 +165,11 @@ function sessionSong(lib: SessionLibrary, t: Track): MenuLine[] {
     { label: 'Play now', run: () => void lib.editQueue('now', [sid]) },
     { label: 'Play next', run: () => enqueueSession([sid], t.title, 'next') },
     { label: 'Add to end', run: () => enqueueSession([sid], t.title, 'end') },
-    ...(own ? [{ label: 'Add to playlist…', run: (from: HTMLElement) => openAddToPlaylist(own, from) }] : []),
+    { label: 'Add to playlist…', run: (from: HTMLElement) => openAddToPlaylist(own ?? t, from) },
     { label: liked ? 'Unlike' : 'Like', run: () => void collections().toggleLike(t.trackKey) },
     ...(mine ? [] : [{ label: 'Keep a copy', run: () => void keepCopy(sid, t.title) }]),
     { label: 'Download with effects…', run: (from: HTMLElement) => openDownload(own ?? t, from) },
+    { label: 'About this song', run: (from: HTMLElement) => openAbout(own ?? t, from) },
     { label: 'Take out of remote mix', run: () => void (mine ? stopSharing(sid, t.title) : lib.editQueue('out', [sid])) },
   ];
 }

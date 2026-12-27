@@ -136,6 +136,20 @@ export function SoundBlend({ star, lock, effects, presets = 'tiles', v2 = false 
             {ORBITS.map((c) => (
               <Track key={c.key} c={c} s={s} hot={hot} setHot={setHot} reset={v2} />
             ))}
+            {v2 && <Track c={CTL.pan} s={s} hot={hot} setHot={setHot} reset />}
+            {v2 && (
+              <label className="xb-auto">
+                <input type="checkbox" checked={s.autoPan} disabled={sound.locked} onChange={(e) => sound.set({ autoPan: e.target.checked })} />
+                <span className="xb-auto-box" aria-hidden>
+                  <svg viewBox="0 0 16 16" width="13" height="13">
+                    <path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </span>
+                <span>
+                  <b>Auto pan</b> <small>the music circles from ear to ear; best on headphones</small>
+                </span>
+              </label>
+            )}
           </div>
         )}
 
@@ -503,12 +517,17 @@ function Track({ c, s, hot, setHot, reset }: { c: Ctl; s: Sound; hot: CtlKey | n
     return (x - r.left) / r.width;
   };
   const drag = useDrag(
-    () => {
+    (e) => {
       setDragging(true);
       setHot(c.key);
-      return true;
+      // On the line: the knob goes where the hand is. Anywhere else on the box: it moves from where it stands.
+      return { line: !!lineRef.current?.contains(e.target as Node), from: c.pos(sound.get()) };
     },
-    (e) => setPos(c, toPos(e.clientX), sound),
+    (e, d) => {
+      if (d.data.line) return setPos(c, toPos(e.clientX), sound);
+      const by = (e.clientX - d.x - (e.clientY - d.y)) / (e.shiftKey ? ROW_PX * 5 : ROW_PX);
+      if (by !== 0) setPos(c, d.data.from + by, sound);
+    },
     () => {
       setDragging(false);
       setHot(null);

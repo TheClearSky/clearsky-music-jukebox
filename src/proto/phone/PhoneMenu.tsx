@@ -1,3 +1,5 @@
+import { useRefusal } from '@/together/may';
+import { pop, useBoth } from '@/ui/motion';
 import { useBack } from '@/lib/back';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -47,6 +49,7 @@ export function rootOf(el: HTMLElement | null): { root: HTMLElement; scale: numb
 /** A paper menu hung from its opener, above (`up`) or below it, in the shell root's own px. */
 export function PopMenu({ p, dir, label, className = '', children }: { p: ReturnType<typeof usePopup>; dir: 'up' | 'down'; label: string; className?: string; children: ReactNode }) {
   const [style, setStyle] = useState<CSSProperties | null>(null);
+  const boxRef = useBoth(p.box, pop);
   useLayoutEffect(() => {
     const r = rootOf(p.btn.current);
     if (!r || !p.btn.current) return;
@@ -60,7 +63,7 @@ export function PopMenu({ p, dir, label, className = '', children }: { p: Return
   const r = rootOf(p.btn.current);
   if (!r) return null;
   return createPortal(
-    <div ref={p.box} role="menu" aria-label={label} className={`ph-paper ph-menu ${className}`} style={style ?? { visibility: 'hidden' }}>
+    <div ref={boxRef} role="menu" aria-label={label} className={`ph-paper ph-menu ${className}`} style={style ?? { visibility: 'hidden' }}>
       {children}
     </div>,
     r.root,
@@ -151,7 +154,8 @@ export function MenuList({ items, close, className = '' }: { items: Item[]; clos
 export function BarMenu({ transport = false, ...c }: PhoneBarCtx & { transport?: boolean }) {
   const t = useTrack();
   const skip = (a: 'next' | 'prev') => void (a === 'next' ? player.next() : player.prev());
-  const dim = '';
+  const no = useRefusal()('next-song');
+  const dim = no ? ' is-dim' : '';
   const all = useBarItems(c);
   const items = transport ? all.filter((x) => x.id !== 'next' && x.id !== 'prev') : all;
   const p = usePopup();
@@ -160,13 +164,13 @@ export function BarMenu({ transport = false, ...c }: PhoneBarCtx & { transport?:
     <div className={`ph-row ph-a ${transport ? 'ph-a-tp' : ''}`}>
       <NowLine t={t} onOpen={c.onOpen} />
       {transport && (
-        <button type="button" className={`ph-key ph-tp${dim}`} aria-label="Previous" onClick={() => skip('prev')}>
+        <button type="button" className={`ph-key ph-tp${dim}`} aria-label="Previous" title={no} onClick={() => skip('prev')}>
           <I.prev size={20} />
         </button>
       )}
       <PlayButton size={44} />
       {transport && (
-        <button type="button" className={`ph-key ph-tp${dim}`} aria-label="Next" onClick={() => skip('next')}>
+        <button type="button" className={`ph-key ph-tp${dim}`} aria-label="Next" title={no} onClick={() => skip('next')}>
           <I.next size={20} />
         </button>
       )}

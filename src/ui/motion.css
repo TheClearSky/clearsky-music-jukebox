@@ -1,0 +1,9 @@
+/* An element on its way out (motion.ts): it plays nothing of its own again and takes no press. */
+.is-ghost, .is-ghost *, .is-ghost::before, .is-ghost::after, .is-ghost *::before, .is-ghost *::after { animation: none !important; transition: none !important; }
+.is-ghost { pointer-events: none !important; }
+/* the way in for dialogs that had none (their way out is `pop`) */
+.pop-in { animation: pop-in .2s cubic-bezier(.2, .8, .2, 1); }
+.scrim-in { animation: scrim-in .2s; }
+@keyframes pop-in { from { opacity: 0; translate: 0 10px; } }
+@keyframes scrim-in { from { opacity: 0; } }
+[data-motion='reduced'] :is(.pop-in, .scrim-in) { animation: none; }

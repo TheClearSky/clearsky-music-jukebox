@@ -9,13 +9,15 @@ import { useSyncExternalStore } from 'react';
  * preset shown as a live playlist; `id` is the preset's id. `session` (M13 WP-H): the remote mix, the session library's
  * songs (`id` 'songs'), drawn inside the shell like the Songs page (ProtoA3.tsx). (`remote`, the host's own queue as a
  * guest's page, is gone with the stream-only session, 2026-12-22.) */
-export type ListRef = { kind: 'temp' | 'saved' | 'folder' | 'smart' | 'session'; id: string };
+export type ListRef = { kind: 'temp' | 'saved' | 'folder' | 'smart' | 'session' | /** An old queue (queueHistory.ts). */ 'queue' | /** Made from the sound (autoLists.ts). */ 'auto'; id: string };
 export type PlaylistsViewState = { open: ListRef | null; seq: number };
 
 let view: PlaylistsViewState = { open: null, seq: 0 };
 /** Mounted playlist page hosts: only a shell with the Playlists tab can open one (older boards keep the plain line). */
 let hosts = 0;
 const listeners = new Set<() => void>();
+/** How a page change is shown: the shell puts its page transition here (kit.tsx `go`). */
+let via = (change: () => void) => change();
 const emit = () => listeners.forEach((l) => l());
 
 export const playlistsView = {
@@ -23,12 +25,18 @@ export const playlistsView = {
   subscribe: (l: () => void) => (listeners.add(l), () => void listeners.delete(l)),
   /** Open a playlist's page (and ask the shell for the Playlists tab: `seq` moves on every call). */
   open(ref: ListRef) {
-    view = { open: ref, seq: view.seq + 1 };
-    emit();
+    via(() => {
+      view = { open: ref, seq: view.seq + 1 };
+      emit();
+    });
   },
   /** After a reload: the page that was open, before anything is mounted (no `seq`: nobody has to switch). */
   restore(ref: ListRef) {
     if (!view.open && view.seq === 0) view = { ...view, open: ref };
+  },
+  showVia(f: typeof via) {
+    via = f;
+    return () => void (via = (change) => change());
   },
   /** A PlaylistPageHost mounts (returns its unmount). */
   host: () => (hosts++, () => void hosts--),

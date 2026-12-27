@@ -1,3 +1,4 @@
+import { fold as folds } from '@/ui/motion';
 import { useBack } from '@/lib/back';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { FACET_LABEL, activeCount, suggestFilters, type FacetKind, type Filters, type Suggestion } from '@/library/filters';
@@ -85,7 +86,7 @@ export function TokenSearch({ m, filters, query, onQuery, onAccept, onToggle, se
         {after}
       </div>
       {top && m.suggestions.length > 0 && (
-        <div className="fx-pills" role="listbox" aria-label="Suggested filters">
+        <div ref={folds} className="fx-pills" role="listbox" aria-label="Suggested filters">
           {m.suggestions.map((s, i) => (
             <button key={`${s.kind}:${s.value}`} id={`fx-sug-${i}`} role="option" aria-selected={i === active} type="button" className="fx-pill" onMouseDown={(e) => e.preventDefault()} onClick={() => onAccept(s)}>
               <KindIcon kind={s.kind} size={12} />

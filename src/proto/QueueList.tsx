@@ -1,3 +1,5 @@
+import { fold, useBoth } from '@/ui/motion';
+import { Fold } from '@/ui/Fold';
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useBack } from '@/lib/back';
 import type { Spot } from '@/player/queue';
@@ -10,7 +12,7 @@ import { NextIcon, QueueAsk, type Ask } from './quick';
  * The songs of a queue: this device's own and the remote one, in the same card with the same hands.
  *
  *   Previous songs   folded away; a tap brings one back
- *   (the playing one is drawn by the caller, `now`)
+ *   Now playing      a card of its own (NowCard, `now`): it stays where it is
  *   Play next        songs that were put there: first to play
  *   the rest         in the order it plays
  *
@@ -26,6 +28,8 @@ export type QSong = {
   lead?: ReactNode;
   tail?: ReactNode;
   end?: ReactNode;
+  /** The song of a queue that is over: it can only be played again. */
+  only?: boolean;
   /** More for the row itself (fetched when the pointer rests on it). */
   props?: Record<string, unknown>;
 };
@@ -36,7 +40,7 @@ export type QueueHands = {
   move(ids: readonly string[], spot: Spot): void;
   clearNext?(): void;
   /** Why something cannot be done here (its key is dim, and the hand above says so when it is used). */
-  no?(what: 'now' | 'next' | 'remove' | 'move'): string | undefined;
+  no?(what: 'now' | 'next' | 'remove' | 'move', /** How many songs. */ n?: number): string | undefined;
 };
 const LEFT_CAP = 200;
 const NEXT = 'head:next';
@@ -51,14 +55,63 @@ export function spotOf(order: readonly string[], id: string, mine: ReadonlySet<s
   return { after: order.slice(0, at).filter((k) => !HEADS.has(k) && !mine.has(k)).at(-1) ?? null, next: rest < 0 || at < rest };
 }
 
-type Props = { prev: readonly QSong[]; next: readonly QSong[]; rest: readonly QSong[]; /** Waiting songs that are not listed. */ more?: number; restName: string; hands: QueueHands; find?: string; now?: ReactNode; end?: ReactNode };
-export function QueueList({ prev, next, rest, more = 0, restName, hands, find = '', now, end }: Props) {
+/** The playing song: the same card for this device's queue and the remote one. A tap opens Now playing. */
+export function NowCard({ title, artist, lead, tail, coverId, src, playing, end }: { title: string; artist: string; lead?: ReactNode; tail?: ReactNode; coverId: string | null; src?: string | null; playing: boolean; end?: ReactNode }) {
+  return (
+    <div className="ql-now">
+      <button type="button" className="ql-now-go" aria-label={`Now playing: ${title}. Open it`} onClick={() => window.dispatchEvent(new CustomEvent('jukebox:now-playing', { detail: { open: true } }))}>
+        <Cover coverId={coverId} src={src} size={52} label={title} />
+        <span className="ql-now-w">
+          <span className="ql-now-k">
+            <span className={`px-eq${playing ? '' : ' is-still'}`} aria-hidden>
+              <i />
+              <i />
+              <i />
+            </span>
+            {playing ? 'Now playing' : 'Paused'}
+          </span>
+          <span className="ql-now-t">{title}</span>
+          <span className="ql-now-a">
+            {lead}
+            {artist}
+            {tail}
+          </span>
+        </span>
+      </button>
+      {end}
+    </div>
+  );
+}
+
+/** What the next round plays first, under the end of the queue. */
+export function NextRound({ songs, more }: { songs: readonly Pick<QSong, 'id' | 'title' | 'artist' | 'coverId'>[]; more: number }) {
+  if (!songs.length) return null;
+  return (
+    <ol aria-label="The next round">
+      {songs.map((s) => (
+        <li key={`next-${s.id}`} className="px-q-row is-dim">
+          <span className="flex min-w-0 flex-1 items-center gap-3">
+            <Cover coverId={s.coverId} size={30} label={s.title} />
+            <span className="min-w-0">
+              <span className="block truncate text-sm text-paper">{s.title}</span>
+              <span className="block truncate text-xs text-lilac">{s.artist}</span>
+            </span>
+          </span>
+        </li>
+      ))}
+      {more > 0 && <li className="px-qend">+{more} more</li>}
+    </ol>
+  );
+}
+
+type Props = { prev: readonly QSong[]; next: readonly QSong[]; rest: readonly QSong[]; /** Waiting songs that are not listed. */ more?: number; restName: string; hands: QueueHands; find?: string; now?: ReactNode; /** The song on that card, for the search. */ nowWords?: { title: string; artist: string } | null; end?: ReactNode };
+export function QueueList({ prev, next, rest, more = 0, restName, hands, find = '', now, nowWords, end }: Props) {
   const match = useMemo(() => queueFind(find), [find]);
   const [open, setOpen] = useState(false);
   const [ask, setAsk] = useState<Ask | null>(null);
   const [picked, setPicked] = useState<ReadonlySet<string> | null>(null);
   const [last, setLast] = useState<string | null>(null);
-  const no = (w: 'now' | 'next' | 'remove' | 'move') => hands.no?.(w);
+  const no = (w: 'now' | 'next' | 'remove' | 'move', n?: number) => hands.no?.(w, n);
 
   const waiting = [...next, ...rest];
   const all = [...prev, ...waiting];
@@ -93,6 +146,7 @@ export function QueueList({ prev, next, rest, more = 0, restName, hands, find = 
       hands.move(ids, spotOf(order, id, new Set(ids)));
     },
   });
+  const listRef = useBoth(drag.ref, fold);
   const shown = drag.hold({ next, rest: rest.slice(0, LEFT_CAP), over: Math.max(0, rest.length - LEFT_CAP) + more });
 
   const row = (s: QSong, i: number, part: 'prev' | 'next' | 'rest', loose = false) => {
@@ -101,11 +155,11 @@ export function QueueList({ prev, next, rest, more = 0, restName, hands, find = 
     const select = !!picked && part !== 'prev';
     const tap = (e: React.MouseEvent<HTMLElement>) => {
       if (part !== 'prev' && (select || e.ctrlKey || e.metaKey || (e.shiftKey && last))) return pick(s.id, e.shiftKey);
-      if (first || (no('now') && no('next'))) return hands.now(s);
+      if (first || s.only || (no('now') && no('next'))) return hands.now(s);
       setAsk({ id: s.id, title: s.title, from: e.currentTarget, played: part === 'prev' });
     };
     return (
-      <li key={s.id} {...s.props} data-drag={loose || part === 'prev' ? undefined : s.id} className={`px-q-row relative${on ? ' is-picked' : ''}`} style={{ ['--i' as string]: Math.min(i, 12) }}>
+      <li ref={part === 'prev' || loose ? fold : undefined} key={s.id} {...s.props} data-drag={loose || part === 'prev' ? undefined : s.id} className={`px-q-row relative${on ? ' is-picked' : ''}${ask?.id === s.id ? ' is-asked' : ''}`} style={{ ['--i' as string]: Math.min(i, 12) }}>
         {!loose && part !== 'prev' && <Grip title={s.title} no={no('move')} />}
         <button type="button" onClick={tap} {...(select ? { role: 'checkbox', 'aria-checked': on } : {})} className="flex min-w-0 flex-1 items-center gap-3 text-left" aria-label={select ? `Select ${s.title}` : first ? `Play ${s.title} now` : `Play ${s.title} now or next`}>
           {select && (
@@ -124,7 +178,7 @@ export function QueueList({ prev, next, rest, more = 0, restName, hands, find = 
           </span>
         </button>
         {s.end}
-        {!select && (
+        {!select && !s.only && (
           <>
             {first ? (
               <span className="px-ibtn px-q-act" aria-hidden />
@@ -147,13 +201,15 @@ export function QueueList({ prev, next, rest, more = 0, restName, hands, find = 
   if (match) {
     const parts = [['prev', 'Previous songs', prev], ['next', 'Play next', next], ['rest', restName, rest]] as const;
     const hits = parts.map(([part, name, songs]) => ({ part, name, at: songs.flatMap((s, i) => (match(s.title, s.artist) ? [{ s, i }] : [])) }));
-    const n = hits.reduce((a, h) => a + h.at.length, 0);
+    const nowHit = !!now && !!nowWords && match(nowWords.title, nowWords.artist);
+    const n = hits.reduce((a, h) => a + h.at.length, nowHit ? 1 : 0);
     return (
       <>
         <p className="px-qsec px-qmeta" role="status">
-          {foundLine(n, all.length)}
+          {foundLine(n, all.length + (now ? 1 : 0))}
           {more > 0 ? ` · ${more} more are not shown here` : ''}
         </p>
+        {nowHit && now}
         {hits.map((h) => h.at.length > 0 && (
           <Fragment key={h.part}>
             <p className="px-qsec">
@@ -170,29 +226,34 @@ export function QueueList({ prev, next, rest, more = 0, restName, hands, find = 
     );
   }
   const n = shown.next.length;
-  const select = waiting.length > 1 && !picked && (
-    <button type="button" className="px-qlink" onClick={() => setPicked(new Set())} title="Choose several songs to move, queue or remove together (or Ctrl + click them)">
-      Select
-    </button>
-  );
+  // One line for all the songs that wait: how many, and Select. While selecting, the same line holds what to do with them.
+  const head = waiting.length > 0 && (picked ? (
+    <div className="ql-bar is-on" role="toolbar" aria-label="Selected songs">
+      <b aria-live="polite">{mine.length > 1 ? `${mine.length} selected, drag together` : mine.length ? '1 selected' : 'Tap songs to select'}</b>
+      <span className="px-qlinks">
+        <button type="button" className={`px-qlink${no('next', mine.length) ? ' is-dim' : ''}`} disabled={!mine.length} title={no('next', mine.length)} onClick={() => (hands.next(mine), no('next', mine.length) || done())}>
+          Play next
+        </button>
+        <button type="button" className={`px-qlink${no('remove') ? ' is-dim' : ''}`} disabled={!mine.length} title={no('remove')} onClick={() => (hands.remove(mine), no('remove') || done())}>
+          Remove
+        </button>
+        <button type="button" className="px-qlink" onClick={done}>
+          Done
+        </button>
+      </span>
+    </div>
+  ) : (
+    <div className="ql-bar">
+      <b>Up next · {waiting.length + more}</b>
+      {waiting.length > 1 && (
+        <button type="button" className="px-qlink" onClick={() => setPicked(new Set())} title="Select several songs to move, queue or remove together (or Ctrl + click them)">
+          Select
+        </button>
+      )}
+    </div>
+  ));
   return (
     <>
-      {picked && (
-        <div className="ql-bar" role="toolbar" aria-label="Chosen songs">
-          <b>{mine.length ? `${mine.length} chosen · drag one to move ${mine.length > 1 ? 'them' : 'it'}` : 'Tap songs to choose them'}</b>
-          <span className="px-qlinks">
-            <button type="button" className="px-qlink" disabled={!mine.length} onClick={() => (hands.next(mine), done())}>
-              Play next
-            </button>
-            <button type="button" className="px-qlink" disabled={!mine.length} onClick={() => (hands.remove(mine), done())}>
-              Remove
-            </button>
-            <button type="button" className="px-qlink" onClick={done}>
-              Done
-            </button>
-          </span>
-        </div>
-      )}
       {prev.length > 0 && (
         <>
           <p className="px-qsec">
@@ -200,23 +261,25 @@ export function QueueList({ prev, next, rest, more = 0, restName, hands, find = 
               Previous songs · {prev.length} <I.chevronDown size={14} />
             </button>
           </p>
-          {open && <ol aria-label="Previous songs">{prev.slice(-LEFT_CAP).map((s, i) => row(s, i, 'prev'))}</ol>}
+          <Fold open={open}>
+            <ol aria-label="Previous songs">{open && prev.slice(-LEFT_CAP).map((s, i) => row(s, i, 'prev'))}</ol>
+          </Fold>
         </>
       )}
       {now}
+      {head}
       {waiting.length > 0 && (
-        <ol ref={drag.ref} className="dr-list">
+        <ol ref={listRef} className="dr-list">
           <li key={NEXT} data-fixed="" data-key={NEXT} className="px-qsec">
             <span className="px-qsub">Play next{n ? ` · ${n}` : ''}</span>
             <span className="px-qlinks">
               {n > 0 && hands.clearNext ? (
-                <button type="button" onClick={hands.clearNext} className="px-qlink">
+                <button type="button" onClick={hands.clearNext} title={no('remove')} className={`px-qlink${no('remove') ? ' is-dim' : ''}`}>
                   Clear
                 </button>
               ) : (
                 n === 0 && <span className="dr-hint">{no('move') ? 'Songs queued with Play next' : 'Drag songs up here'}</span>
               )}
-              {select}
             </span>
           </li>
           {shown.next.map((s, i) => row(s, i, 'next'))}

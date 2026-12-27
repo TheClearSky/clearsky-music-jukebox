@@ -1,3 +1,4 @@
+import type { Sound } from '@/player/sound';
 import type { Track } from '@/library/model';
 import type { ListOrigin } from '@/player/queue';
 import type { Panel } from './schema';
@@ -7,10 +8,14 @@ import type { Panel } from './schema';
  * fake (src/__tests__/chat-*.test.ts) and the app passes the real player, library and collections (browserDeps.ts).
  * Playback changes go ONLY through the player's public API (same code paths as the UI buttons).
  */
-export type PlayerView = { current: Track | null; position: number; duration: number; playing: boolean; upNext: Track[]; listLabel: string; shuffle: boolean };
+export type PlayerView = { current: Track | null; position: number; duration: number; playing: boolean; upNext: Pick<Track, 'title' | 'artist'>[]; listLabel: string; shuffle: boolean; /** This device is on Remote: what plays is the session's. */ remote?: boolean };
 export type ChatControl = 'next' | 'previous' | 'pause' | 'resume';
 /** The screen parts `panel` opens and closes (not `all`: that is closeAll). */
 export type ScreenPanel = Exclude<Panel, 'all'>;
+
+/** `asked`: on Remote the session's own question is open, nothing has started yet. `remote`: it goes to the remote mix
+ *  (which may still ask, or refuse: nothing is promised). */
+export type Asked = { asked?: boolean; remote?: boolean } | void;
 
 export type ChatDeps = {
   /* reading (never changes playback) */
@@ -28,23 +33,27 @@ export type ChatDeps = {
   /** The measured auto playlists (High energy, Calm, tempo bands). */
   autoLists(): Promise<{ name: string; keys: string[] }[]>;
   /** The song's sections (M9), or null until it has been analysed. */
+  /** Where the part that stays in the head begins; null: not found, or not sure. */
+  hook?(trackKey: string): Promise<number | null>;
   sections(trackKey: string): Promise<{ label: string; start: number }[] | null>;
   player(): PlayerView;
 
   /* playback changes (only after approval) */
-  playList(ids: string[], o: { label: string; origin: ListOrigin; shuffle: boolean }): Promise<void>;
+  playList(ids: string[], o: { label: string; origin: ListOrigin; shuffle: boolean }): Promise<Asked>;
   /** Play one song now, keeping the List (everything that waits stays). */
-  playOne(id: string): Promise<void>;
+  playOne(id: string): Promise<Asked>;
   queue(ids: string[], next: boolean): void;
   /** Everything coming up becomes `ids`; the playing song keeps playing. */
-  replaceUpcoming(ids: string[], o: { label: string; origin: ListOrigin }): Promise<void>;
+  replaceUpcoming(ids: string[], o: { label: string; origin: ListOrigin }): Promise<Asked>;
   seek(sec: number): void;
-  radio(trackKey: string): Promise<{ label: string; songs: number }>;
+  radio(trackKey: string): Promise<{ label: string; songs: number } & Exclude<Asked, void>>;
   control(a: ChatControl): Promise<void>;
 
   /* undo */
+  /** Null: this change cannot be taken back here (on Remote it is everybody's). */
   snapshot(): unknown;
-  restore(s: unknown): Promise<void>;
+  /** False: not possible (any more). */
+  restore(s: unknown): Promise<void | boolean>;
 
   /* data, navigation, the log */
   openPlaylist(id: string, name: string): void;
@@ -70,6 +79,11 @@ export type ChatDeps = {
   effect(): { on: boolean; preset: string };
   /** A preset by id (`sound.preset`, the panel's tiles), or effects on/off keeping the preset (the panel's switch). */
   setEffect(e: { preset: string } | { on: boolean }): void;
+  /** The Sound sliders as they stand, and moving them (tune.ts). */
+  /** What is heard is a song somebody else added: it plays with that person's sound, which nobody here can change. */
+  soundIsOthers?(): boolean;
+  soundNow(): Sound;
+  tuneSound(s: Sound): void;
   /** The whole sound state before a change, and putting it back (Undo). */
   soundSnapshot(): unknown;
   restoreSound(s: unknown): void;

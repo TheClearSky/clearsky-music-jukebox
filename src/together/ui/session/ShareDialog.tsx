@@ -1,3 +1,4 @@
+import { fold, pop } from '@/ui/motion';
 import { useBack } from '@/lib/back';
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -136,8 +137,8 @@ export function ShareDialog({ songs, onClose, done }: { songs: readonly Track[] 
   const hostName = lib?.people().find((p) => p.host)?.name || 'The host';
 
   return (
-    <div className="cv-add-scrim fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={() => !busy && close.current()} role="presentation">
-      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Add songs to the remote mix" onClick={(e) => e.stopPropagation()} className="cv-add ss-share relative flex w-full max-w-sm flex-col rounded-xl border border-gold-500/40 bg-night-900 p-5 shadow-2xl outline-none">
+    <div ref={pop} className="cv-add-scrim scrim-in fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={() => !busy && close.current()} role="presentation">
+      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Add songs to the remote mix" onClick={(e) => e.stopPropagation()} className="cv-add pop-in ss-share relative flex w-full max-w-sm flex-col rounded-xl border border-gold-500/40 bg-night-900 p-5 shadow-2xl outline-none">
         <button type="button" aria-label="Close" title="Close (Esc)" onClick={() => close.current()} className="cv-add-x px-ibtn absolute top-[11px] right-[14px]">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
             <path d="M6 6l12 12M18 6L6 18" />
@@ -145,7 +146,7 @@ export function ShareDialog({ songs, onClose, done }: { songs: readonly Track[] 
         </button>
         <p className="cv-add-h pr-10 font-title text-sm tracking-[0.2em] text-gold-100 uppercase">Add to remote mix</p>
         {run ? (
-          <div className="mt-3 text-sm text-paper" aria-live="polite">
+          <div ref={fold} className="mt-3 text-sm text-paper" aria-live="polite">
             {busy ? (
               <>
                 <p>
@@ -192,7 +193,7 @@ export function ShareDialog({ songs, onClose, done }: { songs: readonly Track[] 
             )}
           </div>
         ) : !agreed ? (
-          <div className="mt-3 grid gap-2 text-sm text-paper">
+          <div ref={fold} className="mt-3 grid gap-2 text-sm text-paper">
             <p>The songs you pick play on everyone’s device in this session. Each device fetches a song from yours when it is about to play.</p>
             <p className="text-lilac">They see its title, artist, album and length, never your folders or file names.</p>
             <p className="text-lilac">Anyone here can keep a copy of a song you add. After you leave, what already reached the host can still be played there until the session ends.</p>
@@ -211,7 +212,7 @@ export function ShareDialog({ songs, onClose, done }: { songs: readonly Track[] 
           <>
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find songs in your library" aria-label="Find songs in your library" className="cv-add-in mt-3 rounded-md border border-violet-300/30 bg-night-950 px-3 py-1.5 text-sm" />
             {!dq.trim() && folders.length > 0 && (
-              <div className="mt-2 grid max-h-32 shrink-0 gap-1 overflow-y-auto" role="group" aria-label="Folders">
+              <div ref={fold} className="mt-2 grid max-h-32 shrink-0 gap-1 overflow-y-auto" role="group" aria-label="Folders">
                 {folders.map((f) => {
                   const left = tracksOf(f.items);
                   return (

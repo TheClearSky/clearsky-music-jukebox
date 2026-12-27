@@ -1,3 +1,4 @@
+import { fold, pop, useBoth } from '@/ui/motion';
 import { useBack } from '@/lib/back';
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -110,6 +111,7 @@ export function FilterSaveHost({ ctx }: { ctx: FilterSaveCtx }) {
 
 export function PaperPop({ anchor, onClose, label, role = 'menu', className = '', children }: { anchor: HTMLElement; onClose: () => void; label: string; role?: 'menu' | 'dialog'; className?: string; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
+  const boxRef = useBoth(box, pop);
   const root = anchor.closest<HTMLElement>('.px-root');
   const [style, setStyle] = useState<CSSProperties | null>(null);
   useBack(true, onClose);
@@ -135,7 +137,7 @@ export function PaperPop({ anchor, onClose, label, role = 'menu', className = ''
   }, [anchor, onClose, role]);
   if (!root) return null;
   return createPortal(
-    <div ref={box} role={role} aria-label={label} className={`ph-paper ph-menu fs-pop ${className}`} style={style ?? { visibility: 'hidden', left: 0, top: 0 }}>
+    <div ref={boxRef} role={role} aria-label={label} className={`ph-paper ph-menu fs-pop ${className}`} style={style ?? { visibility: 'hidden', left: 0, top: 0 }}>
       {children}
     </div>,
     root,
@@ -212,7 +214,7 @@ function PresetRows({ ctx, close, presets }: { ctx: FilterSaveCtx; close: () => 
       <p className="ph-paper-h">Your filters</p>
       {presets.length === 0 && <p className="fs-empty">None yet. Save the filters you use often, then apply them here in one tap.</p>}
       {presets.map((p) => (
-        <div key={p.id} className="fs-prow">
+        <div ref={fold} key={p.id} className="fs-prow">
           <button type="button" role="menuitem" className={`ph-mi fs-prow-go ${isPresetOn(p, ctx.filters, ctx.query) ? 'is-on' : ''}`} onClick={() => (close(), applyPreset(p))}>
             <span className="ph-mi-ic">
               <StarIcon />
@@ -304,7 +306,7 @@ export function SheetPresets({ ctx }: { ctx: FilterSaveCtx }) {
   const missing = useMissingWords();
   if (!st.presets.length) return null;
   return (
-    <div className="fs-sheet-top" role="group" aria-label="Your filters">
+    <div ref={fold} className="fs-sheet-top" role="group" aria-label="Your filters">
       <h3 className="fx-sec-h">
         <StarIcon /> Your filters <small>one tap applies</small>
       </h3>

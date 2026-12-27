@@ -1,6 +1,7 @@
 import { useBack } from '@/lib/back';
 import { useDecks } from '@/proto/deck';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Fold } from '@/ui/Fold';
 import { reducedMotion } from '@/prefs/prefs';
 import { usePlayerSel } from '@/player/player';
 import { I, useEscape } from '@/proto/kit';
@@ -107,7 +108,12 @@ function StripReconnect({ s }: { s: TogetherState }) {
 
 /** The strip under the search while a session runs. */
 const STRIP_SONG = false;
+/** It comes and goes with the header growing and shrinking. */
 export function SharedStrip() {
+  const strip = useStrip();
+  return <Fold open={!!strip}>{strip}</Fold>;
+}
+function useStrip(): ReactNode {
   const deck = useDecks().connected;
   const playsSilently = usePlayerSel((p) => p.silent > 0 && p.playing);
   const s = useTogether();

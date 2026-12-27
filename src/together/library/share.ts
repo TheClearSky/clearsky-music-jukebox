@@ -1,6 +1,6 @@
 import { blockCount, blockSizeFor, blockSpan, MAX_BLOCK, MAX_BLOCKS, MIN_BLOCK, sha256Hex, type Manifest } from '../bytes/blocks';
 import { newSid } from '../bytes/protocol';
-import type { ShareRow, SndRef } from './protocol';
+import { featOf, type ShareRow, type SndRef } from './protocol';
 import { Sha256 } from './sha256';
 import { manifestDigest } from './verify';
 
@@ -15,6 +15,7 @@ export type ShareInput = {
   blob: Blob;
   title: string;
   artist: string;
+  featuring?: readonly string[];
   album?: string | null;
   /** Duration in ms (the trackKey's 4 s bucket comes from it). */
   ms: number;
@@ -92,6 +93,7 @@ export async function prepareShare(x: ShareInput, snd: SndRef, block?: number, s
     sid,
     title: clip(x.title, 300),
     artist: clip(x.artist, 300),
+    ...featOf(x.featuring),
     ...(album ? { album } : {}),
     ms: Math.max(0, Math.min(24 * 3600 * 1000, Math.round(x.ms))),
     size: Math.max(1, x.blob.size),

@@ -1,3 +1,4 @@
+import { pop } from '@/ui/motion';
 import { useEffect, useMemo, useState } from 'react';
 import type { Track } from '@/library/model';
 import { tooLongToAnalyse } from '@/analysis/heavy';
@@ -63,7 +64,7 @@ export function openMoreLike(t: Track, close?: () => void) {
 export function startRadioFrom(t: Track) {
   void understanding
     .startRadio(t.trackKey)
-    .then((r) => toast(r.songs ? `${r.label}: ${r.songs} songs, more as it plays` : `${r.label}: songs join as they are measured`))
+    .then((r) => !r.asked && toast(r.songs ? `${r.label}: ${r.songs} songs, more as it plays` : `${r.label}: songs join as they are measured`))
     .catch((e: unknown) => toast(e instanceof Error ? e.message : String(e)));
 }
 
@@ -219,7 +220,7 @@ export function QueueEndPrompt({ force = false }: { force?: boolean }) {
   const t = s.t;
   const done = () => setGone(t.trackKey);
   return (
-    <div className="mlt-end" role="status">
+    <div ref={pop} className="mlt-end" role="status">
       <p className="mlt-end-text">
         <b>Queue ends after this song.</b> <span>Keep going with songs like “{t.title}”?</span>
         {s.state === 'measuring' && <span className="mlt-end-note"> (measuring it first)</span>}

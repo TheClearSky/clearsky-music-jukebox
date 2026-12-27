@@ -68,7 +68,7 @@ export function onOtherTabWrite(key: string, fn: () => void): void {
 
 /* ---------------- telling the other tabs ---------------- */
 
-export type Shared = 'temps' | 'filters' | 'lists' | 'listOrders';
+export type Shared = 'temps' | 'filters' | 'lists' | 'listOrders' | 'queues';
 let channel: BroadcastChannel | null | undefined;
 const heard = new Map<Shared, Set<() => void>>();
 function open(): BroadcastChannel | null {

@@ -46,8 +46,8 @@ export async function loadModel(c: ChatCandidate = CHAT_MODEL): Promise<number> 
   return r.type === 'loaded' ? r.loadMs : 0;
 }
 
-export async function generate(messages: ChatTurn[], onToken?: (t: string) => void, c: ChatCandidate = CHAT_MODEL, maxNewTokens = 160): Promise<LlmResult> {
-  const r = await ask({ type: 'generate', model: refOf(c), messages, tools: TOOLS_FOR_MODEL, maxNewTokens }, onToken);
+export async function generate(messages: ChatTurn[], onToken?: (t: string) => void, c: ChatCandidate = CHAT_MODEL, maxNewTokens = 160, tools: unknown[] = TOOLS_FOR_MODEL): Promise<LlmResult> {
+  const r = await ask({ type: 'generate', model: refOf(c), messages, tools, maxNewTokens }, onToken);
   if (r.type !== 'done') throw new Error('unexpected reply from the chat model');
   return r;
 }

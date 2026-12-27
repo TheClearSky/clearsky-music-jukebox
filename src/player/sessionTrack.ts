@@ -22,6 +22,7 @@ export type SessionTrack = {
   trackKey: string;
   title: string;
   artist: string;
+  featuring?: readonly string[];
   album: string | null;
   durationMs: number;
   /** The member whose device has the file, and its name (for "Playing <name>'s sound"). */
@@ -179,7 +180,7 @@ export function viewTrack(t: SessionTrack): Track {
     trackKey: t.trackKey,
     title: t.title,
     artist: t.artist,
-    featuring: [],
+    featuring: [...(t.featuring ?? [])],
     album: t.album,
     albumArtist: null,
     trackNo: null,

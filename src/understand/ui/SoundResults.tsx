@@ -1,8 +1,11 @@
+import { fold, pop, useBoth } from '@/ui/motion';
+import { playerStore } from '@/player/player';
+import { tempWhenHere } from '@/collections/tempWhenHere';
 import { useBack } from '@/lib/back';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Track } from '@/library/model';
 import { useLibrary } from '@/library/store';
-import { Cover, I, play, playInOrder, shufflePlay, SongRow, toast } from '@/proto/kit';
+import { AddAllRemote, Cover, I, play, playInOrder, shufflePlay, SongRow, toast } from '@/proto/kit';
 import { usePrefs } from '@/prefs/prefs';
 import { understanding, type SimilarSong } from '../api';
 import { useClapQueue } from '../clap/clapService';
@@ -131,6 +134,9 @@ function Results({ look, onClose }: { look: SoundLook; onClose: () => void }) {
     return () => playlistsView.canOpen() && playlistsView.open({ kind: 'temp', id });
   };
   const playing = (run: () => void) => {
+    // (on Remote the session asks first: a temporary playlist only if it then plays here)
+    if (v.kind === 'similar') tempWhenHere(playerStore.get().sessionMode ? { label, origin: 'other', make: () => void temp()() } : null);
+    if (playerStore.get().sessionMode) return run(), onClose();
     const go = temp();
     run();
     onClose();
@@ -138,15 +144,16 @@ function Results({ look, onClose }: { look: SoundLook; onClose: () => void }) {
   };
   const startRadio = () => {
     if (v.kind !== 'similar') return;
-    const go = temp(true);
+    const go = playerStore.get().sessionMode ? () => {} : temp(true); // (radio.ts makes it when it plays here)
     void understanding
       .startRadio(v.seedKey)
-      .then((s) => toast(s.songs ? `${s.label}: ${s.songs} songs, more as it plays` : `${s.label}: songs join as they are measured`))
+      .then((s) => !s.asked && toast(s.songs ? `${s.label}: ${s.songs} songs, more as it plays` : `${s.label}: songs join as they are measured`))
       .catch((e: unknown) => toast(e instanceof Error ? e.message : String(e)));
     onClose();
     go();
   };
   const pageRef = useBarGap(look === 'page' || look === 'deck');
+  const pageOut = useBoth(pageRef, pop);
   const head = (
     <>
       <p className="snd-kicker">{kicker}</p>
@@ -162,6 +169,7 @@ function Results({ look, onClose }: { look: SoundLook; onClose: () => void }) {
         <button type="button" className="px-pill" disabled={!r.songs.length} onClick={() => playing(() => shufflePlay(r.songs, 'radio', { label, origin: 'other' }))}>
           <I.shuffle size={14} /> Shuffle
         </button>
+        <AddAllRemote tracks={r.songs} />
         {v.kind === 'similar' && (
           <button type="button" className="px-pill" disabled={!r.songs.length} onClick={startRadio} title="An endless queue of songs like this one">
             Start radio
@@ -213,7 +221,7 @@ function Results({ look, onClose }: { look: SoundLook; onClose: () => void }) {
     );
   if (look === 'deck')
     return (
-      <section ref={pageRef} className="snd-page snd-deck" role="dialog" aria-label={kicker}>
+      <section ref={pageOut} className="snd-page snd-deck" role="dialog" aria-label={kicker}>
         <header className="va-titlecard snd-deck-card">
           <button type="button" aria-label="Back to the library" onClick={onClose} className="px-ibtn snd-deck-back">
             <I.back size={20} />
@@ -233,7 +241,7 @@ function Results({ look, onClose }: { look: SoundLook; onClose: () => void }) {
     );
   if (look === 'page')
     return (
-      <section ref={pageRef} className="snd-page" role="dialog" aria-label={kicker}>
+      <section ref={pageOut} className="snd-page" role="dialog" aria-label={kicker}>
         <header className="snd-page-card">
           <div className="snd-page-top">
             <button type="button" aria-label="Back to the library" onClick={onClose} className="px-ibtn">
@@ -294,7 +302,7 @@ export function DescribeRow({ query, noTextHits }: { query: string; noTextHits: 
   const q = query.trim();
   if (!p.clapText || q.length < 3) return null;
   return (
-    <button type="button" className="snd-describe" onClick={() => soundView.openDescribe(q)}>
+    <button ref={fold} type="button" className="snd-describe" onClick={() => soundView.openDescribe(q)}>
       <span className="snd-describe-star" aria-hidden>
         ✦
       </span>

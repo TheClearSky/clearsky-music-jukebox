@@ -4,6 +4,7 @@ import type { SessionBytes } from '@/together/bytes/attach';
 import { ByteServer } from '@/together/bytes/server';
 import { manifestFor } from '@/together/bytes/blocks';
 import { attachSessionLibrary, type LibraryOptions, type SessionLibrary } from '@/together/library/attach';
+import { KNOBS_KEY } from '@/together/bytes/flag';
 import { PERSIST_KEYS } from '@/together/library/persist';
 import { sessionNotes } from '@/together/sessionNotes';
 import { hostEvents, hostRules } from '@/together/hostRules';
@@ -621,5 +622,168 @@ describe('"search my library": a no stays a no, whatever order the answers arriv
     await until(() => a.x.wholeState('gm') === 'denied');
     expect(a.x.wholeState('gm')).toBe('denied');
     void h;
+  });
+});
+
+/**
+ * The smallest set of situations that shows every fault these behaviours can have (2026-12-21: "prove it using lean or
+ * something then add to tests"): proofs/Proofs/Scenarios.lean proves that these 54 are enough and that fewer are not.
+ * Each digit: R the device it happens to (host, guest) · S its side afterwards (local, remote) · W who has the song (host,
+ * guest, both) · P idle, playing, paused · E nothing, reload, reconnect, leave, switch side · A everything, listen only, DJ.
+ */
+const SCENARIOS = '010000 011022 012041 010012 001012 002010 010030 001032 002032 000122 011142 012101 000110 011112 002112 010132 011132 012132 010241 001201 002220 010212 011211 002211 000231 001232 002231 110001 101021 102040 110011 101010 102010 110030 101032 112031 110120 101141 112102 100110 111112 102112 110132 101131 102130 110240 111200 112222 100212 111210 102211 110231 101231 102232'.split(' ').map((r) => [...r].map(Number));
+describe('every situation of two devices (the proven set)', () => {
+  // (no device has a real player here, so nobody would ever be ready: the song starts without waiting)
+  beforeEach(() => void (g.localStorage = { ...store(), getItem: (k: string) => (k === KNOBS_KEY ? '{"syncGateMs":0}' : null) }));
+  afterEach(() => void delete g.localStorage);
+  it('is the proven set: 54, and every combination that a behaviour depends on is in it', () => {
+    const lost = (e: number) => (e === 1 ? 1 : e === 3 ? 2 : 0);
+    const views: ((r: number[]) => string)[] = [
+      ([R, S, , P]) => `${R}${S}${P}`, ([R, S, , , , A]) => `${R}${S}${A}`, ([R, S, W]) => `${R}${S}${W}`, ([R, , W, P]) => `${R}${W}${P}`, ([R, , , P, E]) => `${E}${R}${P}`,
+      ([R, , W, P, E]) => `${lost(E)}${W}${R}${P}`, ([, , , , E, A]) => `${E}${A}`,
+    ];
+    expect(SCENARIOS).toHaveLength(54);
+    expect(views.map((v) => new Set(SCENARIOS.map(v)).size)).toEqual([12, 12, 12, 18, 30, 54, 15]);
+  });
+  const words = ([R, S, W, P, E, A]: number[]) =>
+    `${['host', 'guest'][R]} ${['stays', 'reloads', 'reconnects', 'leaves', 'switches'][E]}, then ${['Local', 'Remote'][S]}; the song is the ${['host’s', 'guest’s', 'song of both'][W]}, ${['idle', 'playing', 'paused'][P]}; ${['everything', 'listen only', 'DJ'][A]}`;
+  it.each(SCENARIOS.map((r) => [words(r), r] as const))('%s', async (_, [R, S, W, P, E, A]) => {
+    hostRules.setPreset((['all', 'listen', 'dj'] as const)[A]);
+    const net = new Net();
+    const side = (['local', 'remote'] as const)[S];
+    let h = await dev(net, 'host', store());
+    let a = await dev(net, 'ga', store());
+    const w = await dev(net, 'gb', store()); // (somebody else, who only listens)
+    // (whoever may share: a host adds what a guest may not)
+    const x = share('Tin Harbour', 3);
+    if (W !== 1) await h.x.share([x]);
+    hostRules.setPreset('all');
+    if (W !== 0) await a.x.share([x]);
+    await h.x.share([share('Salt Wire', 5)]);
+    hostRules.setPreset((['all', 'listen', 'dj'] as const)[A]);
+    await until(() => w.x.list().rows.length === 2);
+    const rows = h.x.list().rows;
+    expect(rows.map((r) => r.src.length)).toEqual([W === 2 ? 2 : 1, 1]);
+    const sids = rows.map((r) => r.src[0].sid);
+    if (P) {
+      await h.x.play.play(sids, 0);
+      await until(() => !!h.x.line()?.playing && !!w.x.line()?.playing);
+      if (P === 2) (h.x.request('pause'), await until(() => !h.x.line()?.playing && !w.x.line()?.playing));
+    }
+
+    // What happens to R.
+    const me = () => (R ? a : h);
+    await me().x.setMode(E === 4 ? (S ? 'local' : 'remote') : side);
+    if (E === 1) {
+      const st = vanish(me());
+      const again = await dev(net, R ? 'ga' : 'host', st, { resume: 'ROOM1', local: !S } as LibraryOptions);
+      if (R) a = again;
+      else h = again;
+      await wait(120);
+    } else if (E === 2) {
+      const id = R ? 'ga' : 'host';
+      net.off.add(id);
+      net.touch();
+      await wait();
+      net.off.delete(id);
+      net.touch();
+      await wait(100);
+    } else if (E === 3) {
+      await me().x.end();
+      net.members.delete(R ? 'ga' : 'host');
+      net.touch();
+      await wait(100);
+      if (!R) {
+        // The host is gone: nobody can press anything through it, and what the others had stays as it was.
+        expect(w.x.line()?.playing ?? false).toBe(P === 1);
+        return;
+      }
+    } else if (E === 4) (await me().x.setMode(side), await wait());
+
+    // Everybody still there has the same list and the same song at the same state.
+    const there = [h, w, ...(E === 3 ? [] : [a])];
+    const alone = W === 1 && E === 3; // (nobody has the song any more: the other one plays)
+    // (it waits for a report of what the others hold first; nobody here sends one)
+    if (alone && P === 1) (await until(() => h.x.line()?.row.title === 'Salt Wire', 15_000), expect(h.x.line()?.row.title).toBe('Salt Wire'));
+    for (const d of there) {
+      await until(() => JSON.stringify(list(d.x)) === JSON.stringify(list(h.x)));
+      expect(list(d.x)).toEqual(list(h.x));
+      const line = d.x.line();
+      if (!P) expect(line?.playing ?? false).toBe(false);
+      else if (!alone) (await until(() => d.x.line()?.playing === (P === 1)), expect([d.x.line()?.row.title, d.x.line()?.playing]).toEqual(['Tin Harbour', P === 1]));
+      else {
+        const at = () => (d.x.line()?.playing ? d.x.line()!.row.title : 'Salt Wire');
+        await until(() => at() === 'Salt Wire');
+        expect(at()).toBe('Salt Wire');
+      }
+    }
+    if (E !== 3) expect(me().x.mode()).toBe(side);
+    expect(w.x.mode()).toBe('remote');
+    if (E === 3 || !P) return;
+    // Its press: allowed or refused as before, on either side (the mix goes on without the devices on Local).
+    const may = !R || A !== 1;
+    const was = h.x.line()!.playing;
+    me().x.request(was ? 'pause' : 'play');
+    if (may) await until(() => h.x.line()?.playing === !was);
+    else await wait(120);
+    expect(h.x.line()?.playing).toBe(may ? !was : was);
+  }, 20_000);
+});
+
+describe('hundreds of large songs were shared: a reload comes back without their hashes (2026-12-27)', () => {
+  it('the host can play every one at once, the hashes are made again, and each file is read whole only once', async () => {
+    const net = new Net();
+    const st = store();
+    const h = await dev(net, 'host', st);
+    const { took } = await h.x.share([share('Tin Harbour', 3), share('Salt Wire', 5), share('Low Orbit', 7)]);
+    const st2 = vanish(h);
+    const raw = JSON.parse(st2.m.get(PERSIST_KEYS.mine)!);
+    for (const x of raw.data.items) x.manifest.hashes = [];
+    st2.m.set(PERSIST_KEYS.mine, JSON.stringify(raw));
+    const h2 = await dev(net, 'host', st2, { resume: 'ROOM1' });
+    expect(took.map((sid) => !!h2.x.ownBlob(sid))).toEqual([true, true, true]);
+    await until(() => h2.bytes.offered.size === 3);
+    expect([...h2.bytes.offered.keys()].sort()).toEqual([...took].sort());
+    expect(list(h2.x)).toHaveLength(3);
+  });
+  it('the folder asks again: many changes of the library start one read, not one each', async () => {
+    const net = new Net();
+    const h = await dev(net, 'host', store());
+    lib.folders = [{ id: 'folder-1', access: 'granted', handle: {} }];
+    const { took } = await h.x.share([share('Tin Harbour', 3), share('Salt Wire', 5)]);
+    const st = vanish(h);
+    const raw = JSON.parse(st.m.get(PERSIST_KEYS.mine)!);
+    for (const x of raw.data.items) x.manifest.hashes = [];
+    st.m.set(PERSIST_KEYS.mine, JSON.stringify(raw));
+    const h2 = await dev(net, 'host', st, { resume: 'ROOM1' });
+    for (let i = 0; i < 20; i++) lib.subs.forEach((l) => l());
+    await until(() => h2.bytes.offered.size === 2);
+    expect([...h2.bytes.offered.keys()].sort()).toEqual([...took].sort());
+  });
+  it('a second folder opened while the first one is read: its songs come back too', async () => {
+    const net = new Net();
+    const h = await dev(net, 'host', store());
+    const two = share('Low Orbit', 7);
+    lib.files.set('folder-2', new Map([['Low Orbit.opus', lib.files.get('folder-1')!.get('Low Orbit.opus')!]]));
+    const { took } = await h.x.share([share('Tin Harbour', 3), { ...two, ref: { folderId: 'folder-2', fileKey: 'Low Orbit.opus' } }]);
+    const files = new Map([...lib.files].map(([k, m]) => [k, new Map(m)]));
+    const st = vanish(h);
+    lib.files.clear();
+    let slow = () => {};
+    const gate = new Promise<void>((r) => (slow = r));
+    const folder = (id: string): Folder => {
+      const f: Folder = { id, access: 'prompt', handle: { queryPermission: async () => f.access, requestPermission: async () => f.access, getFileHandle: async (n: string) => ({ getFile: async () => (id === 'folder-1' && (await gate), files.get(id)!.get(n)!) }) } } as Folder;
+      return f;
+    };
+    const [a, b] = (lib.folders = [folder('folder-1'), folder('folder-2')]);
+    const h2 = await dev(net, 'host', st, { resume: 'ROOM1' });
+    await until(() => h2.x.waitingForTap() === 2);
+    a.access = 'granted';
+    lib.subs.forEach((l) => l());
+    b.access = 'granted';
+    lib.subs.forEach((l) => l());
+    slow();
+    await until(() => h2.bytes.offered.size === 2);
+    expect([...h2.bytes.offered.keys()].sort()).toEqual([...took].sort());
   });
 });

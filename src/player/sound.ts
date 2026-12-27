@@ -26,6 +26,10 @@ export const SoundSchema = z.object({
   echoTime: z.number().min(0.05).max(1).default(0.35),
   drive: z.number().min(0).max(1).default(0),
   width: z.number().min(0).max(2).default(1),
+  /** Left -1, middle 0, right 1. */
+  pan: z.number().min(-1).max(1).default(0),
+  /** The sound travels from ear to ear by itself, around where `pan` stands. */
+  autoPan: z.boolean().default(false),
   speed: z.number().min(0.5).max(1.5).default(1),
   keepPitch: z.boolean().default(true),
   /** Pitch shift in semitones at the same speed (2026-12-11: "it needs to have a pitch control too"). */
@@ -69,12 +73,19 @@ export const fmtHz = (hz: number) => (hz >= 1000 ? `${+(hz / 1000).toFixed(hz >=
 /** Pre-gain in dB so EQ boosts do not clip: give back half of the largest boost (the limiter catches the rest). */
 export const headroomDb = (s: Sound) => -Math.max(0, ...s.eq) * 0.5 - s.drive * 4;
 
+/** Auto pan: seconds for one trip (left, right and back). */
+export const AUTO_PAN_SECONDS = 8;
+/** How far auto pan travels to each side of `pan`: all the way, but never past the end. */
+export const autoPanDepth = (s: Pick<Sound, 'on' | 'pan' | 'autoPan'>) => (s.on && s.autoPan ? 1 - Math.abs(s.pan) * 0.5 : 0);
+/** Panning folds one side into the other (up to twice the level in one ear): this much is given back. */
+export const panGain = (x: number) => 1 - 0.45 * Math.min(1, Math.abs(x));
+
 /** Reverb tail length in seconds for a room size 0-1 (small room 0.6 s -> cathedral 6 s). */
 export const reverbSeconds = (room: number) => 0.6 * 10 ** Math.min(1, Math.max(0, room));
 
 /** True when the settings change nothing (the UI shows "Flat"). */
 export const isNeutral = (s: Sound) =>
-  s.eq.every((g) => g === 0) && s.lowcut <= LOWCUT.min && s.highcut >= HIGHCUT.max && s.reverb === 0 && s.echo === 0 && s.drive === 0 && s.width === 1 && s.speed === 1 && s.pitch === 0;
+  s.eq.every((g) => g === 0) && s.lowcut <= LOWCUT.min && s.highcut >= HIGHCUT.max && s.reverb === 0 && s.echo === 0 && s.drive === 0 && s.width === 1 && s.pan === 0 && !s.autoPan && s.speed === 1 && s.pitch === 0;
 
 const KEY = 'clearsky-music-jukebox-sound-v1';
 function read(): Sound {

@@ -4,6 +4,8 @@ import { sectionAt } from '@/sections/sections';
 import type { ChatDeps, ScreenPanel } from './deps';
 import { effectName, EFFECT_PRESETS, findPreset } from './effects';
 import { fold, meansThis, resolveTarget, type TempList } from './resolve';
+import { FLAT } from '@/player/sound';
+import { changes, tune } from './tune';
 import { changesPlayback, type ToolCall, type ToolName } from './schema';
 
 /**
@@ -27,6 +29,9 @@ const clock = (sec: number) => formatDuration(Math.max(0, sec) * 1000);
 const quote = (s: string) => `“${s}”`;
 const songs = (n: number) => (n === 1 ? '1 song' : `${n} songs`);
 const SHOW = 8;
+const CHOOSE = 'You are on Remote: choose what to do in the question on screen.';
+const TO_MIX = 'You are on Remote: this goes to the remote mix.';
+const OTHERS_SOUND = { kind: 'reply', text: 'This song plays with the sound of the person who added it, so I left yours alone. Ask again on a song you added, or on Local.' } as const;
 
 function nameFor(args: { song?: string; artist?: string; playlist?: string; mood?: string; like?: string; query?: string }, label: string): string {
   const base = args.mood ?? args.artist ?? args.playlist ?? args.query ?? label;
@@ -134,10 +139,9 @@ export async function plan(call: ToolCall, deps: ChatDeps, ctx: ToolCtx): Promis
           kind: 'change', tool: 'playNow', songs: kind === 'song' ? undefined : shown,
           summary: `Play ${what} now?`,
           apply: async () => {
-            if (kind === 'song' && p.current) await deps.playOne(ids[0]);
-            else await deps.playList(ids, { label, origin, shuffle });
+            const r = kind === 'song' && p.current ? await deps.playOne(ids[0]) : await deps.playList(ids, { label, origin, shuffle });
             deps.log('playNow', what);
-            return `Playing ${what}.`;
+            return r?.asked ? CHOOSE : r?.remote ? TO_MIX : `Playing ${what}.`;
           },
         };
       }
@@ -146,22 +150,27 @@ export async function plan(call: ToolCall, deps: ChatDeps, ctx: ToolCtx): Promis
         if (!p.current) {
           return {
             kind: 'change', tool: 'queueNext', songs: shown, summary: `Nothing is playing: play ${what} now?`,
-            apply: async () => (await deps.playList(ids, { label, origin, shuffle }), deps.log('queueNext', `${what} (played: nothing was playing)`), `Playing ${what}.`),
+            apply: async () => {
+              const r = await deps.playList(ids, { label, origin, shuffle });
+              deps.log('queueNext', `${what} (played: nothing was playing)`);
+              return r?.asked ? CHOOSE : r?.remote ? TO_MIX : `Playing ${what}.`;
+            },
           };
         }
         return {
           kind: 'change', tool: 'queueNext', songs: kind === 'song' ? undefined : shown,
           summary: next ? `Queue ${what} after this song?` : `Add ${what} to the end of the queue?`,
-          apply: async () => (deps.queue(shuffle && kind !== 'playlist' ? shuffled(ids, deps.now()) : ids, next), deps.log('queueNext', `${what}, ${next ? 'next' : 'end'}`), next ? `Queued ${what} after this song.` : `Added ${what} to the end of the queue.`),
+          apply: async () => (deps.queue(shuffle && kind !== 'playlist' ? shuffled(ids, deps.now()) : ids, next), deps.log('queueNext', `${what}, ${next ? 'next' : 'end'}`), p.remote ? `You are on Remote: ${what} ${next ? 'plays next there' : 'goes to the end of the remote queue'}, if the session allows it.` : next ? `Queued ${what} after this song.` : `Added ${what} to the end of the queue.`),
         };
       }
       return {
         kind: 'change', tool: 'replaceQueue', songs: shown,
-        summary: p.current ? `Replace everything coming up with ${what}? ${quote(p.current.title)} keeps playing.` : `Play ${what} now?`,
+        summary: p.current && p.remote ? `Add ${what} to the end of the remote queue? What waits there stays.` : p.current ? `Replace everything coming up with ${what}? ${quote(p.current.title)} keeps playing.` : `Play ${what} now?`,
         apply: async () => {
-          if (p.current) await deps.replaceUpcoming(shuffle ? shuffled(ids, deps.now()) : ids, { label, origin });
-          else await deps.playList(ids, { label, origin, shuffle });
+          const r = p.current ? await deps.replaceUpcoming(shuffle ? shuffled(ids, deps.now()) : ids, { label, origin }) : await deps.playList(ids, { label, origin, shuffle });
           deps.log('replaceQueue', what);
+          if (r?.asked) return CHOOSE;
+          if (r?.remote) return p.current ? 'You are on Remote: these songs go to the end of the remote queue, and what waits there stays.' : TO_MIX;
           return p.current ? `Coming up now: ${what}.` : `Playing ${what}.`;
         },
       };
@@ -194,13 +203,15 @@ export async function plan(call: ToolCall, deps: ChatDeps, ctx: ToolCtx): Promis
       } else if (call.args.section) {
         const secs = await deps.sections(p.current.trackKey).catch(() => null);
         if (!secs || !secs.length) return { kind: 'error', text: `I don’t know this song’s parts yet (it is being analysed). Try a time instead, like “go to 1:30”.` };
+        const hook = call.args.section === 'hook' ? await deps.hook?.(p.current.trackKey).catch(() => null) : null;
+        // (no hook it is sure of: the chorus, and it says so)
         const want = call.args.section === 'hook' ? 'chorus' : call.args.section;
         // The next one after where we are, else the first.
         const all = secs.filter((s) => s.label === want);
-        const hit = all.find((s) => s.start > p.position + 1) ?? all[0];
+        const hit = typeof hook === 'number' ? { start: hook, label: 'hook' } : (all.find((s) => s.start > p.position + 1) ?? all[0]);
         if (!hit) return { kind: 'error', text: `This song has no ${call.args.section} that I can find.` };
         to = hit.start;
-        what = `the ${call.args.section} (${clock(to)})`;
+        what = `the ${hit.label} (${clock(to)})`;
       } else if (call.args.by !== undefined) {
         to = p.position + call.args.by;
         what = call.args.by >= 0 ? `${Math.round(call.args.by)} s ahead (${clock(Math.min(to, dur))})` : `${Math.round(-call.args.by)} s back (${clock(Math.max(0, to))})`;
@@ -221,6 +232,8 @@ export async function plan(call: ToolCall, deps: ChatDeps, ctx: ToolCtx): Promis
         apply: async () => {
           const r = await deps.radio(t.trackKey);
           deps.log('startRadio', t.title);
+          if (r.asked) return CHOOSE;
+          if (r.remote) return TO_MIX;
           return r.songs ? `${r.label}: ${songs(r.songs)} to start, more added as it plays.` : `${r.label} started; songs join as the library is measured.`;
         },
       };
@@ -238,7 +251,7 @@ export async function plan(call: ToolCall, deps: ChatDeps, ctx: ToolCtx): Promis
       const next = p.upNext[0];
       return {
         kind: 'change', tool: 'control',
-        summary: a === 'next' ? (next ? `Skip to ${quote(next.title)}?` : 'Skip this song? Nothing is queued after it.') : 'Go back to the previous song?',
+        summary: a === 'next' ? (next ? `Skip to ${quote(next.title)}${p.remote ? ', for everyone' : ''}?` : 'Skip this song? Nothing is queued after it.') : 'Go back to the previous song?',
         apply: async () => (await deps.control(a), deps.log('control', a), a === 'next' ? 'Skipped.' : 'Went back.'),
       };
     }
@@ -286,7 +299,23 @@ export async function plan(call: ToolCall, deps: ChatDeps, ctx: ToolCtx): Promis
     }
 
     /* ---------------- sound effects (no approval, undoable) ---------------- */
+    case 'tuneSound': {
+      if (deps.soundIsOthers?.()) return OTHERS_SOUND;
+      const cur = deps.effect();
+      const before = deps.soundSnapshot();
+      const from = deps.soundNow();
+      const to = tune(from, call.args);
+      const what = changes(from.on ? from : FLAT, to);
+      if (!what.length && (from.on || !call.args.feel?.length)) return { kind: 'reply', text: from.on ? 'The sound is already like that.' : 'Effects are off: this is the original sound.' };
+      const feel = call.args.feel?.join(' + ');
+      const text = `Sound: ${feel ? `${feel} (${what.join(', ')})` : what.join(', ')}.`;
+      return {
+        kind: 'change', tool: 'tuneSound', summary: text.slice(0, -1), undo: () => deps.restoreSound(before), undone: `Undone: back to ${cur.on ? effectName(cur.preset) : 'effects off'}.`,
+        apply: async () => (deps.tuneSound(to), deps.log('tuneSound', text.slice(7, -1)), text),
+      };
+    }
     case 'setEffect': {
+      if (deps.soundIsOthers?.()) return OTHERS_SOUND;
       const cur = deps.effect();
       const before = deps.soundSnapshot();
       const undo = () => deps.restoreSound(before);

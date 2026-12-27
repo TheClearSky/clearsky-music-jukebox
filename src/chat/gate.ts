@@ -58,5 +58,5 @@ export function policy(): PolicyStore {
 
 export const ACTION_NAME: Partial<Record<ToolName, string>> = {
   playNow: 'Play now', queueNext: 'Queue', replaceQueue: 'Replace the queue', seek: 'Seek', startRadio: 'Start a radio', control: 'Skip / back',
-  setEffect: 'Sound', mute: 'Sound',
+  setEffect: 'Sound', tuneSound: 'Sound', mute: 'Sound',
 };

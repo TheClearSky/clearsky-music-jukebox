@@ -1,3 +1,4 @@
+import { pop, useBoth } from '@/ui/motion';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useBack } from '@/lib/back';
@@ -25,12 +26,12 @@ export function QuickKey({ icon, word, title, onClick, on, dim }: { icon: ReactN
     </button>
   );
 }
-export function QuickKeys({ title, now, next, end, children }: { title: string; now: () => void; next: () => void; end?: () => void; children?: ReactNode }) {
+export function QuickKeys({ title, now, next, end, dim, children }: { /** Not allowed here (a press says so and offers to ask). */ dim?: { now: boolean; next: boolean; end: boolean }; title: string; now: () => void; next: () => void; end?: () => void; children?: ReactNode }) {
   return (
     <span className="qk" role="group" aria-label={`Queue ${title}`}>
-      <QuickKey icon={<NowIcon />} word="Play now" title={title} onClick={now} />
-      <QuickKey icon={<NextIcon />} word="Play next" title={title} onClick={next} />
-      {end && <QuickKey icon={<EndIcon />} word="Add to end" title={title} onClick={end} />}
+      <QuickKey icon={<NowIcon />} word="Play now" title={title} dim={dim?.now} onClick={now} />
+      <QuickKey icon={<NextIcon />} word="Play next" title={title} dim={dim?.next} onClick={next} />
+      {end && <QuickKey icon={<EndIcon />} word="Add to end" title={title} dim={dim?.end} onClick={end} />}
       {children}
     </span>
   );
@@ -41,9 +42,10 @@ export type Ask = { id: string; title: string; from: HTMLElement; played: boolea
 export function QueueAsk({ ask, dim, onNow, onNext, onClose }: { ask: Ask; /** Not allowed here: a press says so. */ dim?: { now: boolean; next: boolean }; onNow: () => void; onNext: () => void; onClose: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const [root] = useState(() => ask.from.closest<HTMLElement>('.px-root') ?? document.body);
-  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
+  const [at, setAt] = useState<{ left: number; top: number; caret: number; up: boolean } | null>(null);
   const close = useRef(onClose);
   close.current = onClose;
+  const boxRef = useBoth(box, pop);
   useBack(true, () => close.current());
   useLayoutEffect(() => {
     const el = box.current;
@@ -51,13 +53,21 @@ export function QueueAsk({ ask, dim, onNow, onNext, onClose }: { ask: Ask; /** N
     const rr = root.getBoundingClientRect();
     const r = ask.from.getBoundingClientRect();
     const k = rr.width / root.offsetWidth || 1;
-    const below = (r.bottom - rr.top) / k + 4;
-    const top = below + el.offsetHeight + 8 < root.offsetHeight ? below : (r.top - rr.top) / k - el.offsetHeight - 4;
-    setAt({ left: Math.max(8, Math.min(root.offsetWidth - el.offsetWidth - 8, (r.left - rr.left) / k + 24)), top: Math.max(8, top) });
+    const below = (r.bottom - rr.top) / k + 12;
+    const up = below + el.offsetHeight + 8 >= root.offsetHeight;
+    const top = up ? (r.top - rr.top) / k - el.offsetHeight - 12 : below;
+    // The arrow points at the song's cover, like the filter menus' at their phrase.
+    const c = (ask.from.firstElementChild ?? ask.from).getBoundingClientRect();
+    const x = (c.left + c.width / 2 - rr.left) / k;
+    const left = Math.max(8, Math.min(root.offsetWidth - el.offsetWidth - 8, x - 30));
+    setAt({ left, top: Math.max(8, top), caret: Math.max(12, Math.min(el.offsetWidth - 26, x - left - 7)), up });
     el.querySelector<HTMLElement>('.is-main')?.focus({ preventScroll: true });
   }, [ask, root]);
   useEffect(() => {
     const out = (e: Event) => !box.current?.contains(e.target as Node) && close.current();
+    // (the end of a scroll from before the tap may be told only now: it counts when the row really moves away)
+    const y = ask.from.getBoundingClientRect().top;
+    const roll = () => Math.abs(ask.from.getBoundingClientRect().top - y) > 4 && close.current();
     const key = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.preventDefault();
@@ -66,17 +76,17 @@ export function QueueAsk({ ask, dim, onNow, onNext, onClose }: { ask: Ask; /** N
       ask.from.focus({ preventScroll: true });
     };
     window.addEventListener('pointerdown', out, true);
-    window.addEventListener('scroll', out, true);
+    window.addEventListener('scroll', roll, true);
     window.addEventListener('keydown', key, true);
     return () => {
       window.removeEventListener('pointerdown', out, true);
-      window.removeEventListener('scroll', out, true);
+      window.removeEventListener('scroll', roll, true);
       window.removeEventListener('keydown', key, true);
     };
   }, [ask]);
   const go = (f: () => void) => () => (onClose(), f());
   return createPortal(
-    <div ref={box} role="dialog" aria-label={`${ask.title}: now or next?`} className="px-menu px-qask" style={{ right: 'auto', zIndex: 60, left: at?.left ?? 0, top: at?.top ?? 0, visibility: at ? undefined : 'hidden' }} onClick={(e) => e.stopPropagation()}>
+    <div ref={boxRef} role="dialog" aria-label={`${ask.title}: now or next?`} className={`px-menu px-qask${at?.up ? ' is-up' : ''}`} style={{ ['--caret' as string]: `${at?.caret ?? 24}px`, right: 'auto', zIndex: 60, left: at?.left ?? 0, top: at?.top ?? 0, visibility: at ? undefined : 'hidden' }} onClick={(e) => e.stopPropagation()}>
       <p>
         <b>“{ask.title}”</b> {ask.played ? 'has played already.' : 'is already in the queue.'} Play it now, or next?
       </p>

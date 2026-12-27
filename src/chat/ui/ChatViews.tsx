@@ -1,6 +1,7 @@
+import { fold, pop, useBoth } from '@/ui/motion';
 import { useBack } from '@/lib/back';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { usePrefs } from '@/prefs/prefs';
+import { prefs, usePrefs } from '@/prefs/prefs';
 import { useModelStatus } from '@/models/manager';
 import { formatDuration } from '@/lib/format';
 import { I } from '@/proto/kit';
@@ -59,6 +60,7 @@ function useAskKey(active: boolean) {
       const typing = el && (el.isContentEditable || /^(TEXTAREA|SELECT)$/.test(el.tagName) || (el.tagName === 'INPUT' && !/^(checkbox|radio|range|button|submit|reset|color|file)$/.test((el as HTMLInputElement).type)));
       if (typing) return;
       e.preventDefault();
+      prefs.set({ headerFolded: false }); // (the ask line is in the title card)
       chatUi.set(true);
       requestAnimationFrame(requestFocus);
     };
@@ -117,7 +119,7 @@ function UndoButton({ until, onUndo }: { until: number; onUndo: () => void }) {
   const left = Math.max(0, Math.ceil((until - now) / 1000));
   if (!left) return null;
   return (
-    <button type="button" className="ck-undo" onClick={onUndo} style={{ ['--ck-left' as string]: `${((until - now) / 10_000) * 100}%` }}>
+    <button ref={fold} type="button" className="ck-undo" onClick={onUndo} style={{ ['--ck-left' as string]: `${((until - now) / 10_000) * 100}%` }}>
       Undo <span aria-hidden>· {left} s</span>
     </button>
   );
@@ -130,13 +132,13 @@ function ActionCard({ m, chat }: { m: Extract<Msg, { role: 'action' }>; chat: Ch
       <p className="ck-action-cap">{m.status === 'pending' ? 'Needs your OK' : m.auto && m.status === 'done' ? 'Done (always allowed)' : name}</p>
       <p className="ck-action-q">{m.status === 'pending' || m.status === 'running' ? m.summary : m.status === 'denied' ? `Not done: ${m.summary.replace(/\?$/, '')}.` : m.status === 'undone' ? (m.undone ?? 'Undone: playback is back as it was.') : m.result}</p>
       {m.songs && m.songs.length > 0 && m.status === 'pending' && (
-        <p className="ck-action-songs">
+        <p ref={fold} className="ck-action-songs">
           {m.songs.slice(0, 4).map((s) => s.title).join(' · ')}
           {m.songs.length > 4 ? ' …' : ''}
         </p>
       )}
       {m.status === 'pending' && (
-        <div className="ck-action-btns">
+        <div ref={fold} className="ck-action-btns">
           <button type="button" className="ck-btn is-gold" onClick={() => void chat.approve(m.id)}>
             Approve
           </button>
@@ -327,7 +329,7 @@ export function ChatOrb() {
         </button>
       )}
       {isOpen && (
-        <section className="ck-card" role="dialog" aria-label="Ask the jukebox">
+        <section ref={pop} className="ck-card" role="dialog" aria-label="Ask the jukebox">
           <header className="ck-head">
             <AskIcon size={20} />
             <h2 className="ck-title">Ask the jukebox</h2>
@@ -351,7 +353,7 @@ export function ChatAskLine() {
   useAskKey(visible);
   if (!visible) return null;
   return (
-    <div className="ck-line">
+    <div ref={fold} className="ck-line">
       <span className="ck-line-icon" aria-hidden>
         <AskIcon size={18} />
       </span>
@@ -369,6 +371,7 @@ export function ChatStrip() {
   const [all, setAll] = useState(true);
   const [top, setTop] = useState(160);
   const ref = useRef<HTMLElement>(null);
+  const stripRef = useBoth(ref, pop);
   const close = () => (chatUi.set(false), setAll(true));
   useEsc(visible && isOpen, close);
   // Opens as soon as the ask line is clicked; with no messages yet it shows the suggestions.
@@ -394,7 +397,7 @@ export function ChatStrip() {
   if (!shown) return null;
   const earlier = s.msgs.map((m) => m.role).lastIndexOf('user') > 0;
   return (
-    <section ref={ref} className={`ck-strip ${all ? 'is-all' : ''}`} style={{ top }} role="region" aria-label="The jukebox’s answers">
+    <section ref={stripRef} className={`ck-strip ${all ? 'is-all' : ''}`} style={{ top }} role="region" aria-label="The jukebox’s answers">
       <header className="ck-strip-h">
         <span className="ck-strip-cap">The jukebox</span>
         {earlier && (

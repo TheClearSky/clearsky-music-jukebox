@@ -1,3 +1,5 @@
+import { Fold } from '@/ui/Fold';
+import { fold } from '@/ui/motion';
 import { lazy, Suspense, useSyncExternalStore } from 'react';
 import { reconnectNow, useTogether } from '../session';
 import { relayInUse, relayOn, relayStale, setRelayOn, subscribeRelay } from './relay';
@@ -19,7 +21,7 @@ export function RelayStale({ className, keyClass }: { className: string; keyClas
   const on = useRelayOn();
   if (s.role === 'none' || !stale) return null;
   return (
-    <p role="status" className={className} data-jb="relay-stale">
+    <p ref={fold} role="status" className={className} data-jb="relay-stale">
       This session still uses {inUse ? (on ? 'the settings from before' : 'the relay') : 'no relay'}.{' '}
       <button type="button" className={keyClass} data-jb="relay-reconnect" onClick={() => void reconnectNow()}>
         Reconnect now to {inUse && !on ? 'stop using it' : 'use it'}
@@ -44,11 +46,11 @@ export function RelayCheck({ start = false }: { start?: boolean }) {
           <small>{relayWords(on)}</small>
         </span>
       </label>
-      {on && (
+      <Fold open={on}>
         <Suspense fallback={<p className="tg-note">Loading…</p>}>
           <RelaySection look={start ? 'start' : 'popup'} />
         </Suspense>
-      )}
+      </Fold>
       <RelayStale className="tg-note" keyClass="tg-link-btn" />
     </div>
   );

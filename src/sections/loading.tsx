@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import type { BarAddon } from '@/proto/bar';
 import { usePrefs } from '@/prefs/prefs';
 import { useSongSections } from './useSongSections';
-import { RibbonA } from './variants';
+import { RibbonA } from './Ribbon';
 
 /**
  * M9-R2 (feedback on m9r1-a: "before sections load, if section is turned on, show normal bar but maybe add some skeleton

@@ -14,7 +14,7 @@
   <img alt="local-first" src="https://img.shields.io/badge/local--first-your%20files%20stay%20yours-d9a93c" />
   <img alt="no accounts" src="https://img.shields.io/badge/accounts-none-4b3d7a" />
   <img alt="static site" src="https://img.shields.io/badge/hosting-GitHub%20Pages-797979" />
-  <a href="./LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-797979" /></a>
+  <a href="./LICENSE"><img alt="AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-797979" /></a>
 </p>
 
 <p align="center">
@@ -53,7 +53,9 @@ turn on or start one of these:
 - **Listen together** (only after you press Start or Join): the music the host plays and the songs you share go straight
   to the people you let in, browser to browser and encrypted; names, song titles, covers and the queue go with them.
   Public relay servers help the browsers find each other and carry small encrypted messages, never your music. What you
-  received is deleted when the session ends, unless you keep a copy.
+  received is deleted when the session ends, unless you keep it: a copy in your downloads, or in the app itself when
+  you go on with the queue, save it as a playlist or download a song into one (Settings, Music folders, “From
+  sessions” deletes those).
   If you turn on a relay server of your own (for networks that block a direct link), the music may pass through that
   server, still encrypted; its address and password are kept in this browser only.
 - **Online lyrics** (a switch in Settings): the song's title, artist, album and length go to lrclib.net.
@@ -106,4 +108,8 @@ React, Vite, TypeScript, Tailwind CSS, three.js and the Web Audio API. Bundled t
 
 ## License
 
-MIT. See [`LICENSE`](./LICENSE).
+GNU Affero General Public License v3.0 (`AGPL-3.0-only`). See [`LICENSE`](./LICENSE). Copyright (C) 2026 Deepak Prasad.
+
+If you run a changed copy of this app for other people, offer them its source code too. Your music, playlists and
+downloads are yours: the license covers the code, not your files. Versions published before this change stay available
+under the MIT license they came with.

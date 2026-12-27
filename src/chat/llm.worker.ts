@@ -164,10 +164,11 @@ self.onmessage = async (event: MessageEvent<LlmRequest>) => {
     if (req.type === 'load') return post({ id: req.id, type: 'loaded', loadMs: await load(req.model) });
     const loadMs = await load(req.model);
     const t = await lib();
-    const opts = { tools: req.tools, ...(req.model.thinking ? { enable_thinking: false } : {}) };
+    const opts = { ...(req.tools.length ? { tools: req.tools } : {}), ...(req.model.thinking ? { enable_thinking: false } : {}) };
     const prompt = tok!.apply_chat_template(req.messages as TF.Message[], { ...opts, add_generation_prompt: true, tokenize: false }) as string;
     const ids = tok!.encode(prompt, { add_special_tokens: false }) as number[];
-    const cache = await prefixCache(t, prompt, ids);
+    // (a prompt without tools is a short one: read as it is, so the long one's prefix stays)
+    const cache = req.tools.length ? await prefixCache(t, prompt, ids) : null;
     const n = ids.length;
     const inputs = {
       input_ids: new t.Tensor('int64', BigInt64Array.from(ids.map(BigInt)), [1, n]),

@@ -1,3 +1,4 @@
+import { fold } from '@/ui/motion';
 import { useState } from 'react';
 import { useLibrary } from '@/library/store';
 import { models, useModelStatus } from '@/models/manager';
@@ -104,7 +105,7 @@ function ModelSwitch({ pref, label, hint }: { pref: ModelPref; label: string; hi
   return (
     <Switch label={label} hint={`${hint} About ${formatBytes(bytesOf(spec.files))}, downloaded only when you turn it on.`} value={on || ask} onChange={(v) => (v ? turnOn() : on ? turnOff() : setAsk(false))}>
       {ask && (
-        <div className="snd-box" role="group" aria-label={`Download ${spec.name}`}>
+        <div ref={fold} className="snd-box" role="group" aria-label={`Download ${spec.name}`}>
           <p>
             Downloads <b>{formatBytes(missingBytes)}</b>: {names(missing)}
             {missingBytes > ownMissing ? ', with the model engine from this site' : ''}. From huggingface.co, licence {spec.licence}. It stays in this browser and
@@ -122,7 +123,7 @@ function ModelSwitch({ pref, label, hint }: { pref: ModelPref; label: string; hi
         </div>
       )}
       {on && downloading && (
-        <div className="snd-box">
+        <div ref={fold} className="snd-box">
           <p>
             Downloading {formatBytes(got)} of {formatBytes(total)}
           </p>
@@ -135,7 +136,7 @@ function ModelSwitch({ pref, label, hint }: { pref: ModelPref; label: string; hi
         </div>
       )}
       {on && !downloading && missing.length > 0 && (
-        <div className="snd-box" role="status">
+        <div ref={fold} className="snd-box" role="status">
           <p>{error ? `The download stopped: ${error}` : `${names(missing)} not downloaded yet.`}</p>
           <div className="snd-btns">
             <button type="button" className="px-pill is-gold" onClick={() => void download()}>
@@ -148,7 +149,7 @@ function ModelSwitch({ pref, label, hint }: { pref: ModelPref; label: string; hi
         </div>
       )}
       {offerDelete && !on && (
-        <div className="snd-box" role="group" aria-label="Delete the downloaded model">
+        <div ref={fold} className="snd-box" role="group" aria-label="Delete the downloaded model">
           <p>
             Delete {names(offerDelete)} ({formatBytes(delBytes)}) from this browser? Keep {offerDelete.length > 1 ? 'them' : 'it'} to turn this back on without downloading again.
           </p>

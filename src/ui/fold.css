@@ -1,0 +1,14 @@
+/* A part that opens and closes (Fold.tsx). The same way in and out; `.is-still` = at rest. */
+.fold { display: grid; grid-template-rows: 0fr; opacity: 0; visibility: hidden; transition: grid-template-rows .26s cubic-bezier(.4, 0, .2, 1), opacity .18s, visibility 0s .26s; }
+.fold.is-open { grid-template-rows: 1fr; opacity: 1; visibility: inherit; transition: grid-template-rows .26s cubic-bezier(.4, 0, .2, 1), opacity .26s, visibility 0s; }
+.fold-in { min-width: 0; min-height: 0; overflow: hidden; }
+.fold.is-open.is-still > .fold-in { overflow: visible; }
+@starting-style { .fold.is-open:not(.is-still) { grid-template-rows: 0fr; opacity: 0; } }
+[data-motion='reduced'] .fold { transition: none; }
+
+/* A heading that opens and closes what is under it (Disclosure.tsx) */
+.dis-key { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; cursor: pointer; }
+.dis-key svg { flex: none; transition: transform .26s cubic-bezier(.4, 0, .2, 1); }
+.dis-key[aria-expanded='true'] svg { transform: rotate(90deg); }
+.dis-key:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+[data-motion='reduced'] .dis-key svg { transition: none; }

@@ -12,7 +12,9 @@ const APP = 'clearsky-music-jukebox';
  * its OWN license file copied byte for byte (never retyped). Same approach as
  * watch-together. The fonts are OFL-1.1; their license files ship in the packages.
  */
-function bundledLicenses(): Plugin {
+/** Packages met in the workers' own bundles: they are written into the main bundle's list. */
+const workerRoots = new Set<string>();
+function bundledLicenses(inWorker = false): Plugin {
   const packageRoot = (id: string): string | null => {
     let dir = dirname(id.split('?')[0]);
     for (let depth = 0; depth < 12; depth += 1) {
@@ -52,6 +54,8 @@ function bundledLicenses(): Plugin {
           if (root) roots.add(root);
         }
       }
+      if (inWorker) return roots.forEach((r) => workerRoots.add(r));
+      workerRoots.forEach((r) => roots.add(r));
       const entries = [...roots]
         .map((root) => {
           const json = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { name: string; version: string; license?: string };
@@ -83,7 +87,7 @@ export default defineConfig({
   // (the browser tests write their traces while they run, .html files among them: each one reloaded the page under test)
   server: { watch: { ignored: ['**/e2e/.out/**'] } },
   // Workers (scanner, analysis) are ES modules.
-  worker: { format: 'es' },
+  worker: { format: 'es', plugins: () => [bundledLicenses(true)] },
   // The browser tests (e2e/, playwright.config.ts) look through every source file for packages before the first page,
   // so the dev server never reloads a page in the middle of a test when it meets a new one.
   ...(process.env.VITE_E2E_RELAYS ? { optimizeDeps: { entries: ['index.html', 'src/**/*.{ts,tsx}', '!src/__tests__/**'] } } : {}),

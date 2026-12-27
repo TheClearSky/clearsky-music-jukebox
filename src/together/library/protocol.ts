@@ -39,6 +39,12 @@ import { TRACK_KEY_MAX } from '../protocol';
  */
 export const LIB_CHANNELS = { up: 'jb.lib.up', down: 'jb.lib.down', snd: 'jb.lib.snd' } as const;
 /** Every library message stays under this many JSON characters (the M12 budget; relays carry 64 KiB). */
+/** Featured artists told of one song. */
+export const FEAT_MAX = 8;
+export const featOf = (names: readonly string[] | undefined) => {
+  const ft = (names ?? []).slice(0, FEAT_MAX).flatMap((a) => a.trim().slice(0, 120) || []);
+  return ft.length ? { ft } : {};
+};
 export const LIB_MAX_CHARS = 24_000;
 /** Rows per share message (a member sharing a queue of 300 sends 8 messages). */
 export const SHARE_BATCH = 40;
@@ -73,11 +79,14 @@ export type SndRef = z.infer<typeof SndRefSchema>;
 /** The ref that asks a member for its sound as it is now, whatever its own ref is called. */
 export const SND_NOW = 'snd-now';
 
+/** The other artists of a song. */
+const feat = z.array(text(120)).max(FEAT_MAX).optional();
 /** One song a member shares (index row only: no bytes, no path, no file name). */
 export const ShareRowSchema = z.object({
   sid: sidStr,
   title: text(300),
   artist: text(300),
+  ft: feat,
   album: text(300).optional(),
   ms,
   size: bytes,
@@ -129,6 +138,7 @@ export const LibRowSchema = z.object({
   key: keyStr,
   title: text(300),
   artist: text(300),
+  ft: feat,
   album: text(300).optional(),
   ms,
   /** Every copy shared into the session, in share order; owners = the distinct `owner`s. */
@@ -137,7 +147,7 @@ export const LibRowSchema = z.object({
 export type LibRow = z.infer<typeof LibRowSchema>;
 
 /** A song of a member's WHOLE library (a Whole search answer): not shared, so no sid and no bytes. */
-export const WholeRowSchema = z.object({ key: keyStr, title: text(300), artist: text(300), album: text(300).optional(), ms, shared: z.boolean().optional() });
+export const WholeRowSchema = z.object({ key: keyStr, title: text(300), artist: text(300), ft: feat, album: text(300).optional(), ms, shared: z.boolean().optional() });
 export type WholeRow = z.infer<typeof WholeRowSchema>;
 
 export const FIND_MODES = ['added', 'whole'] as const;
@@ -171,9 +181,11 @@ const Unp = z.object({ t: z.literal('unp'), v: z.literal(1), sid: sidStr, why: z
 export const SRC_STATES = ['here', 'tap', 'gone', 'changed'] as const;
 export type SrcState = (typeof SRC_STATES)[number];
 const Src = z.object({ t: z.literal('src'), v: z.literal(1), id: reqId, n: rev, state: z.enum(SRC_STATES), sids: z.array(sidStr).min(1).max(UNSHARE_MAX) });
+/** Songs it can name: a full mix, and second copies of its songs (about 18 000 characters). */
+export const ONLY_MAX = 800;
 /** The remote mix becomes these songs: every other one goes, whoever shared it (the host decides: "Clear" power). */
 /** `rev`: the list its sender saw: a song shared after that stays (absent: every song counts). Answered by an ack. */
-const Only = z.object({ t: z.literal('only'), v: z.literal(1), id: reqId, rev: rev.optional(), keep: z.array(sidStr).min(1).max(400) });
+const Only = z.object({ t: z.literal('only'), v: z.literal(1), id: reqId, rev: rev.optional(), keep: z.array(sidStr).min(1).max(ONLY_MAX) });
 /** Every song nobody can play now goes out of the mix ("Clear" power). Answered by an ack (`gone` = how many). */
 const Tidy = z.object({ t: z.literal('tidy'), v: z.literal(1), id: reqId });
 export const LibUpSchema = z.discriminatedUnion('t', [Share, Unshare, Page, Find, WReq, WAns, WAdd, WFound, SndV, SndSet, Unp, Src, Only, Tidy]).refine(fits, 'library message too large');

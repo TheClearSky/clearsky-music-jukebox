@@ -1,3 +1,6 @@
+import { Disclosure } from '@/ui/Disclosure';
+import { Fold } from '@/ui/Fold';
+import { fold } from '@/ui/motion';
 import { useEffect, useState } from 'react';
 import { toast } from '@/proto/kit';
 import { CAP_CHOICES, effectivePowers, fullCards, hasException, isLibPower, minimisedCards, LIB_POWERS, LIB_POWERS_OFFERED, POWER_INFO, powerInfo, POWERS, PRESET_INFO, PRESET_POWERS, PRESETS, type Power, type PresetId } from '../powers';
@@ -134,7 +137,7 @@ function GuestException({ id, name }: { id: string; name: string }) {
           </div>
         ))}
       {own && (
-        <button type="button" className="tg-link-btn" onClick={() => (hostRules.clearGuest(id), LIB_POWERS.forEach((p) => lib?.setGuest(id, p, 'session')))}>
+        <button ref={fold} type="button" className="tg-link-btn" onClick={() => (hostRules.clearGuest(id), LIB_POWERS.forEach((p) => lib?.setGuest(id, p, 'session')))}>
           Back to the session rule for {name}
         </button>
       )}
@@ -147,7 +150,7 @@ function guestLine(id: string, lib: ReturnType<typeof useSessionLib>) {
   const p = effectivePowers(r.rule, r.exceptions[id]);
   const ex = hasException(r.exceptions[id]) || (!!lib && LIB_POWERS.some((x) => lib.guestRule(id)[x] !== undefined));
   const n = POWERS.filter((x) => p.has(x)).length + (lib ? LIB_POWERS_OFFERED.filter((x) => lib.guestMay(id, x)).length : 0);
-  return `${ex ? 'Own rule' : 'Session rule'} · ${n === 0 ? 'listen only' : `${n} of ${lib ? 11 : 9} powers`}`;
+  return `${ex ? 'Own rule' : 'Session rule'} · ${n === 0 ? 'listen only' : `${n} of ${POWERS.length + (lib ? LIB_POWERS_OFFERED.length : 0)} powers`}`;
 }
 
 function Guests({ s }: { s: TogetherState }) {
@@ -159,7 +162,7 @@ function Guests({ s }: { s: TogetherState }) {
     <div className="tg-pp-guests">
       <p className="tg-label">Guests · an exception wins over the session rule</p>
       {s.guests.map((g) => (
-        <div key={g.id} className="tg-pp-guest">
+        <div ref={fold} key={g.id} className="tg-pp-guest">
           <Avatar id={g.id} name={g.name} size={26} />
           <span className="tg-pp-guest-t">
             {g.name}
@@ -171,7 +174,9 @@ function Guests({ s }: { s: TogetherState }) {
           <button type="button" className="tg-btn" aria-expanded={open === g.id} onClick={() => setOpen(open === g.id ? null : g.id)}>
             {open === g.id ? 'Done' : 'Exception…'}
           </button>
-          {open === g.id && <GuestException id={g.id} name={g.name} />}
+          <Fold open={open === g.id} className="tg-pp-exfold">
+            <GuestException id={g.id} name={g.name} />
+          </Fold>
         </div>
       ))}
     </div>
@@ -249,7 +254,7 @@ function Cards({ s }: { s: TogetherState }) {
       {s.guests.map((g) => {
         const eff = effectivePowers(r.rule, r.exceptions[g.id]);
         return (
-          <div key={g.id} className="tg-pp-guest">
+          <div ref={fold} key={g.id} className="tg-pp-guest">
             <Avatar id={g.id} name={g.name} size={26} />
             <span className="tg-pp-guest-t">
               {g.name}
@@ -290,10 +295,9 @@ export function PowersPanel({ s }: { s: TogetherState }) {
           {look === 'b' ? (
             <Ledger s={s} />
           ) : (
-            <details className="tg-more">
-              <summary>One by one</summary>
+            <Disclosure title="One by one" className="tg-more">
               <PowerChecks />
-            </details>
+            </Disclosure>
           )}
         </>
       )}
@@ -310,9 +314,9 @@ export function PowerRequests() {
   const min = minimisedCards(r.book);
   if (!full.length && !min.length) return null;
   return (
-    <div className="tg-reqs" aria-label="Requests from guests">
+    <div ref={fold} className="tg-reqs" aria-label="Requests from guests">
       {full.map((c) => (
-        <div key={c.key} className="tg-req" role="group" aria-label={`${c.name} asks for ${powerInfo(c.power).name}`}>
+        <div ref={fold} key={c.key} className="tg-req" role="group" aria-label={`${c.name} asks for ${powerInfo(c.power).name}`}>
           <Avatar id={c.member} name={c.name} size={30} />
           <p className="tg-req-t">
             <b>{c.name}</b> asks for <b>{powerInfo(c.power).name}</b>
@@ -330,7 +334,7 @@ export function PowerRequests() {
         </div>
       ))}
       {min.length > 0 && (
-        <div className="tg-req-min" role="group" aria-label="Asked again after Not now">
+        <div ref={fold} className="tg-req-min" role="group" aria-label="Asked again after Not now">
           <span>
             Asked again after Not now:{' '}
             {min.map((c, i) => (

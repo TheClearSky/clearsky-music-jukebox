@@ -1,4 +1,5 @@
 import type { UnplayableWhy } from '@/player/sessionTrack';
+import { CTL_SIDS } from './timeline';
 import { outOfReach, type LibRow, type LibSource } from './protocol';
 
 /**
@@ -46,12 +47,12 @@ export function matchRows(rows: readonly RowView[], q: string): RowView[] {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return [...rows];
   return rows.filter((r) => {
-    const hay = `${r.row.title} ${r.row.artist} ${r.row.album ?? ''} ${r.owners}`.toLowerCase();
+    const hay = `${r.row.title} ${r.row.artist} ${(r.row.ft ?? []).join(' ')} ${r.row.album ?? ''} ${r.owners}`.toLowerCase();
     return words.every((w) => hay.includes(w));
   });
 }
 
 /** Songs in one message at most. */
-export const PLAY_MAX = 200;
+export const PLAY_MAX = CTL_SIDS;
 /** The quiet words after the artist: how much of the playing song is here. Nothing once it is whole. */
 export const arrivedWords = (share: number | null): string => (share === null || share >= 1 ? '' : share <= 0 ? ' · getting it' : ` · ${Math.floor(share * 100)} % here`);

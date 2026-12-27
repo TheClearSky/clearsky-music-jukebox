@@ -16,7 +16,7 @@ import type { SmartLook } from '@/understand/ui/SmartFilters';
 import type { AllFiltersAt } from '@/proto/filters/FilterModes';
 import '@/proto/menu-skins.css';
 import '@/proto/menu-mix.css';
-import { TogetherInCard, TogetherInRoot } from '@/together/ui/inApp';
+import { TogetherInCard, TogetherInCorner, TogetherInRoot } from '@/together/ui/inApp';
 import { menuSlots } from '@/proto/phone/PhoneMenu';
 import type { PhoneSlots } from '@/proto/phone/slots';
 import type { FolderLook } from '@/collections/folderPlaylists';
@@ -107,7 +107,7 @@ export function App({ folderLook, startTab, queueSave = APP_QUEUE_SAVE, startQue
   const shell = chatShellProps(APP_CHAT, APP_LYRICS, APP_SECTIONS, APP_LYRICS_SHEET);
   return (
     <div className="h-full">
-      <ProtoA3 keepPlace={!startTab && !startQueue} mode="tokens" sentence="paper" soundVariant="final" square stageVariant="j" soundLook={APP_SOUND_LOOK} playlists={APP_PLAYLISTS} menuSkin={APP_MENU_SKIN} smart={APP_SMART} allFilters={APP_ALL_FILTERS} {...shell} {...(APP_TOGETHER ? { cardAddon: <>{'cardAddon' in shell ? shell.cardAddon : null}<TogetherInCard /></>, rootAddon: <>{shell.rootAddon}<TogetherInRoot /></> } : {})} barAddon={{ ...shell.barAddon, top: <>{shell.barAddon.top}<QueueEndPrompt /></>, now: <TitleChip /> }} phone={APP_PHONE} folderLook={folderLook} startTab={startTab} queueSave={queueSave} startQueue={startQueue} filterSave={filterSave} />
+      <ProtoA3 keepPlace={!startTab && !startQueue} mode="tokens" sentence="paper" soundVariant="final" square stageVariant="j" soundLook={APP_SOUND_LOOK} playlists={APP_PLAYLISTS} menuSkin={APP_MENU_SKIN} smart={APP_SMART} allFilters={APP_ALL_FILTERS} {...shell} {...(APP_TOGETHER ? { cardAddon: <>{'cardAddon' in shell ? shell.cardAddon : null}<TogetherInCard /></>, cornerAddon: <TogetherInCorner />, rootAddon: <>{shell.rootAddon}<TogetherInRoot /></> } : {})} barAddon={{ ...shell.barAddon, top: <>{shell.barAddon.top}<QueueEndPrompt /></>, now: <TitleChip /> }} phone={APP_PHONE} folderLook={folderLook} startTab={startTab} queueSave={queueSave} startQueue={startQueue} filterSave={filterSave} />
     </div>
   );
 }

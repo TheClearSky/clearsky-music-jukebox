@@ -1,0 +1,61 @@
+/* The title card's head (ProtoA3): one row that is always there (kicker + corner), and the rest, which folds away.
+   Everything is laid out in rows and columns, so the song count, the switch and the seal cannot lie on each other. */
+.hd.ax-card { padding: 14px 24px 14px 26px !important; }
+.hd-top { display: flex; flex-wrap: wrap-reverse; align-items: center; gap: 6px 14px; }
+.hd-lead { flex: 1 1 190px; min-width: 0; min-height: 34px; display: flex; align-items: center; }
+.hd-lead .va-kicker { min-width: 0; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hd-corner { flex: none; margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.hd .hd-corner .tg-seal { position: relative; top: auto; right: auto; min-height: 34px; }
+.hd-key { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 34px; height: 34px; border: 1.5px solid #0b0a08; border-radius: 6px; background: #f4f1e8; color: #0b0a08; }
+.hd-key:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+@media (hover: hover) { .hd-key:hover { background: #e4dcc8; } }
+.hd-chev svg { transition: transform .26s cubic-bezier(.4, 0, .2, 1); transform: rotate(180deg); }
+.hd.is-mini .hd-chev svg { transform: none; }
+
+/* the fold: title and search beside the song count */
+.hd-body { display: flex; align-items: center; gap: 24px; }
+.hd-main { flex: 1; min-width: 0; }
+.hd .ax-title { margin-top: 0; }
+.hd-count { flex: none; min-width: 130px; padding-right: 12px; display: flex; justify-content: flex-end; }
+.hd .hd-count :is(.ax-rank, .fx-allf-count) { position: static !important; translate: none !important; margin: 0 !important; }
+
+/* folded: the title in small before the kicker */
+.hd-mini { display: grid; grid-template-columns: 0fr; opacity: 0; visibility: hidden; transition: grid-template-columns .26s cubic-bezier(.4, 0, .2, 1), opacity .18s, margin-right .26s, visibility 0s .26s; }
+.hd-mini > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 800 24px/1.3 'Shippori Mincho B1', 'Cormorant Garamond', serif; letter-spacing: -.02em; }
+.hd.is-mini .hd-mini { grid-template-columns: 1fr; opacity: 1; visibility: visible; transition-delay: 0s; }
+.hd.is-mini .hd-mini { flex: 0 1 auto; min-width: 0; margin-right: 16px; }
+.hd-sum { width: auto; max-width: 260px; padding: 0 10px; font: 600 13px/1 var(--font-ui); }
+.hd-sum svg { flex: none; }
+.hd-sum span { min-width: 0; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hd-sum b { display: none; font-weight: 700; }
+/* the session's line folds too, unless it holds a key this device waits for ("Tap to hear it", "Reload") */
+.hd-notes { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .26s cubic-bezier(.4, 0, .2, 1), visibility 0s; }
+.hd-notes > div { min-width: 0; min-height: 0; overflow: hidden; }
+.hd.is-mini .hd-notes:not(:has(.is-tap, .is-main)) { grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows .26s cubic-bezier(.4, 0, .2, 1), visibility 0s .26s; }
+.hd.is-mini .hd-notes:has(.is-tap, .is-main) .ck-line { display: none; }
+.hd-sum.is-missing { border-color: #a3141c; color: #8c1018; }
+/* the way back stands before the kicker, so the title and the search stay where they are on every page */
+.hd .ax-back { position: static !important; translate: none; flex: none; width: 34px; height: 34px; margin: 0 4px 0 -10px; }
+[data-motion='reduced'] .hd :is(.hd-mini, .hd-notes, .hd-chev svg) { transition: none; }
+
+@container (max-width: 767px) {
+  .hd.ax-card { padding: 10px 14px 12px 16px !important; }
+  .hd-top { gap: 6px 10px; }
+  .hd-lead .va-kicker { letter-spacing: .2em; }
+  .hd-corner { gap: 6px; }
+  .hd-body { gap: 12px; }
+  .hd-count { min-width: 0; padding-right: 0; align-self: center; }
+  .hd.is-mini .hd-lead { position: relative; flex: 1 1 90px; flex-direction: column; align-items: stretch; justify-content: center; }
+  .hd.is-mini .hd-lead:has(.ax-back) { padding-left: 28px; }
+  .hd.is-mini .ax-back { position: absolute !important; left: 0; top: 50%; translate: 0 -50%; }
+  .hd-lead .hd-mini { grid-template-columns: 1fr; grid-template-rows: 0fr; transition: grid-template-rows .26s cubic-bezier(.4, 0, .2, 1), opacity .18s, visibility 0s .26s; }
+  .hd.is-mini .hd-mini { margin-right: 0; }
+  .hd-mini > span { min-height: 0; font-size: 20px; line-height: 1.25; }
+  .hd.is-mini .hd-mini { grid-template-rows: 1fr; transition-delay: 0s; }
+  .hd:not(.is-mini) .hd-mini { width: 0; }
+  .hd-sum span { display: none; }
+  .hd-sum b { display: inline; }
+  .hd-top:has(.mx-sw) .hd-find { display: none; }
+  .hd-top .mx-sw button { padding: 0 11px; }
+}
+@media (pointer: coarse) { .hd-key { width: 40px; height: 40px; } .hd-sum { width: auto; } .hd .hd-corner .tg-seal { min-height: 40px; } }

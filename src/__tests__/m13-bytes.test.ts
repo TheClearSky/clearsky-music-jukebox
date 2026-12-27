@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { BLOCK_BYTES, blockCount, blockSizeFor, blockSpan, manifestFor, MAX_BLOCKS, runsOf, sha256Hex, verifyBlock, type Manifest } from '@/together/bytes/blocks';
+import { BLOCK_BYTES, SMALL_BLOCK, blockCount, blockSizeFor, blockSpan, manifestFor, MAX_BLOCKS, runsOf, sha256Hex, verifyBlock, type Manifest } from '@/together/bytes/blocks';
 import { SessionCache, type SpillStore } from '@/together/bytes/cache';
 import type { ChannelLike } from '@/together/bytes/channel';
 import { CHUNK_BYTES, decodeFrame, encodeFrame, FRAME_HEADER } from '@/together/bytes/frame';
@@ -134,14 +134,16 @@ describe('M13 WP-A blocks', () => {
     expect(blockSpan(2, 2.5 * BLOCK_BYTES, BLOCK_BYTES)).toEqual([2 * BLOCK_BYTES, 2.5 * BLOCK_BYTES]);
   });
   it('grows the block for huge files so the manifest stays small', () => {
-    expect(blockSizeFor(120e6)).toBe(BLOCK_BYTES);
+    expect(blockSizeFor(10e6)).toBe(SMALL_BLOCK); // (a seek waits for one block)
+    expect(blockCount(120e6, blockSizeFor(120e6))).toBeLessThanOrEqual(512); // (its list comes before the first byte)
+    expect(blockSizeFor(900e6)).toBe(BLOCK_BYTES);
     const b = blockSizeFor(10e9);
     expect(blockCount(10e9, b)).toBeLessThanOrEqual(MAX_BLOCKS);
     expect(b & (b - 1)).toBe(0);
   });
   it('hashes each block; a changed byte fails its block only', async () => {
     const data = bytesOf(2.5 * BLOCK_BYTES);
-    const m = await manifestFor('song-a1', new Blob([data]), 'audio/wav');
+    const m = await manifestFor('song-a1', new Blob([data]), 'audio/wav', BLOCK_BYTES);
     expect(m.hashes).toHaveLength(3);
     expect(m.hashes[0]).toBe(await sha256Hex(data.subarray(0, BLOCK_BYTES)));
     const b1 = data.slice(BLOCK_BYTES, 2 * BLOCK_BYTES);
@@ -341,7 +343,7 @@ describe('a device that holds a whole song serves it when its owner lost it', ()
   it('under another id, with the same blocks; not while a block is missing, nor once one is gone', async () => {
     const data = bytesOf(3.5 * BLOCK_BYTES, 9);
     const { owner, recv } = await setup();
-    await owner.server.offer('song-lost', new Blob([data]), 'audio/flac');
+    await owner.server.offer('song-lost', new Blob([data]), 'audio/flac', BLOCK_BYTES);
     expect(recv.keep('song-lost', 'keep-1')).toBe(false); // nothing of it here
     await recv.fetcher.open('song-lost', 'owner');
     await recv.fetcher.whole('song-lost');
@@ -365,7 +367,7 @@ describe('M13 WP-A transport', () => {
   it('reads a range in the middle without fetching the whole file first, then fills the rest', async () => {
     const data = bytesOf(5.5 * BLOCK_BYTES, 3);
     const { owner, recv } = await setup({ receiver: { fill: false } });
-    await owner.server.offer('song-mid', new Blob([data]), 'audio/flac');
+    await owner.server.offer('song-mid', new Blob([data]), 'audio/flac', BLOCK_BYTES);
     const m = await recv.fetcher.open('song-mid', 'owner');
     expect(m.hashes).toHaveLength(6);
     const at = 3 * BLOCK_BYTES + 1234;
@@ -385,7 +387,7 @@ describe('M13 WP-A transport', () => {
   it('a bad block is fetched again and never handed out', async () => {
     const data = bytesOf(4 * BLOCK_BYTES, 5);
     const { owner, recv, a } = await setup();
-    await owner.server.offer('song-bad', new Blob([data]), 'audio/wav');
+    await owner.server.offer('song-bad', new Blob([data]), 'audio/wav', BLOCK_BYTES);
     let corrupted = 0;
     a.tamper = (d) => {
       if (typeof d === 'string' || corrupted) return d;
@@ -410,7 +412,7 @@ describe('M13 WP-A transport', () => {
   it('a lying owner (every copy of a block bad) fails the song after three tries', async () => {
     const data = bytesOf(3 * BLOCK_BYTES, 9);
     const { owner, recv } = await setup();
-    const m = await manifestFor('song-lie', new Blob([data]), 'audio/wav');
+    const m = await manifestFor('song-lie', new Blob([data]), 'audio/wav', BLOCK_BYTES);
     owner.server.offerWith(new Blob([data]), { ...m, hashes: [m.hashes[0], 'e'.repeat(64), m.hashes[2]] });
     await recv.fetcher.open('song-lie', 'owner');
     await expect(recv.fetcher.read('song-lie', BLOCK_BYTES + 5, 10)).rejects.toThrow(/three times/);
@@ -421,7 +423,7 @@ describe('M13 WP-A transport', () => {
   it('resumes after the connection drops: verified blocks are kept, the rest comes over a new channel', async () => {
     const data = bytesOf(8 * BLOCK_BYTES, 11);
     const { owner, recv, a, b } = await setup();
-    await owner.server.offer('song-res', new Blob([data]), 'audio/wav');
+    await owner.server.offer('song-res', new Blob([data]), 'audio/wav', BLOCK_BYTES);
     await recv.fetcher.open('song-res', 'owner');
     void recv.fetcher.read('song-res', 0, 10).catch(() => {});
     await until(() => recv.fetcher.stats('song-res')!.held >= 3);
@@ -446,7 +448,7 @@ describe('M13 WP-A transport', () => {
   it('a read far away cancels the running fetch (a seek wins)', async () => {
     const data = bytesOf(10 * BLOCK_BYTES, 13);
     const { owner, recv } = await setup();
-    await owner.server.offer('song-seek', new Blob([data]), 'audio/wav');
+    await owner.server.offer('song-seek', new Blob([data]), 'audio/wav', BLOCK_BYTES);
     await recv.fetcher.open('song-seek', 'owner');
     void recv.fetcher.read('song-seek', 0, 10).catch(() => {});
     await until(() => recv.fetcher.stats('song-seek')!.held >= 1); // the run is under way (more frames on the wire)
@@ -472,7 +474,7 @@ describe('M13 WP-A transport', () => {
     owner.addPeer('to-2', 'two', a2);
     r1.addPeer('from-o', 'owner', b1);
     r2.addPeer('from-o', 'owner', b2);
-    await owner.server.offer('song-fair', new Blob([data]), 'audio/wav');
+    await owner.server.offer('song-fair', new Blob([data]), 'audio/wav', BLOCK_BYTES);
     await Promise.all([r1.fetcher.open('song-fair', 'owner'), r2.fetcher.open('song-fair', 'owner')]);
     const p1 = r1.fetcher.whole('song-fair');
     const p2 = r2.fetcher.whole('song-fair');
@@ -495,7 +497,7 @@ describe('M13 WP-A transport', () => {
   it('a per-receiver rate limit holds the owner to it', async () => {
     const data = bytesOf(3 * BLOCK_BYTES, 19);
     const { owner, recv } = await setup({ owner: { perPeerBps: 8 * 1024 * 1024 } });
-    await owner.server.offer('song-rate', new Blob([data]), 'audio/wav');
+    await owner.server.offer('song-rate', new Blob([data]), 'audio/wav', BLOCK_BYTES);
     await recv.fetcher.open('song-rate', 'owner');
     const t0 = performance.now();
     await recv.fetcher.whole('song-rate');
@@ -543,8 +545,8 @@ describe('M13 WP-A transport', () => {
     const old = bytesOf(8 * BLOCK_BYTES, 29);
     const now = bytesOf(3 * BLOCK_BYTES, 31);
     const { owner, recv } = await setup({ owner: { perPeerBps: 8 * 1024 * 1024 }, receiver: { fill: false } });
-    await owner.server.offer('song-old', new Blob([old]), 'audio/wav');
-    await owner.server.offer('song-new', new Blob([now]), 'audio/wav');
+    await owner.server.offer('song-old', new Blob([old]), 'audio/wav', BLOCK_BYTES);
+    await owner.server.offer('song-new', new Blob([now]), 'audio/wav', BLOCK_BYTES);
     await recv.fetcher.open('song-old', 'owner');
     await recv.fetcher.open('song-new', 'owner');
     await recv.fetcher.read('song-old', 0, 10); // the old song's run (blocks 0..8) is under way
@@ -560,7 +562,7 @@ describe('M13 WP-A transport', () => {
   it('a read the element dropped (SW body cancelled) stops waiting, so the song no longer counts as wanted', async () => {
     const data = bytesOf(4 * BLOCK_BYTES, 37);
     const { owner, recv } = await setup({ owner: { perPeerBps: 2 * 1024 * 1024 }, receiver: { fill: false } });
-    await owner.server.offer('song-abt', new Blob([data]), 'audio/wav');
+    await owner.server.offer('song-abt', new Blob([data]), 'audio/wav', BLOCK_BYTES);
     await recv.fetcher.open('song-abt', 'owner');
     const ac = new AbortController();
     const p = recv.fetcher.read('song-abt', 3 * BLOCK_BYTES, 10, 0, ac.signal);
@@ -574,7 +576,7 @@ describe('M13 WP-A transport', () => {
   it('a get that is not on block boundaries is refused', async () => {
     const data = bytesOf(2 * BLOCK_BYTES);
     const { owner, a, b } = await setup();
-    await owner.server.offer('song-ali', new Blob([data]), 'audio/wav');
+    await owner.server.offer('song-ali', new Blob([data]), 'audio/wav', BLOCK_BYTES);
     const answers: string[] = [];
     b.addEventListener('message', (e) => typeof (e as MessageEvent).data === 'string' && answers.push((e as MessageEvent).data));
     b.send(JSON.stringify({ t: 'get', v: 1, req: 5, sid: 'song-ali', start: 100, end: BLOCK_BYTES, prio: 0 }));
@@ -583,14 +585,16 @@ describe('M13 WP-A transport', () => {
     void a;
   });
 
-  it('end() wipes every received byte', async () => {
+  it('after end() the received songs wait for the question at the end; wipe() deletes every byte', async () => {
     const data = bytesOf(2 * BLOCK_BYTES);
     const { owner, recv } = await setup();
-    await owner.server.offer('song-end', new Blob([data]), 'audio/wav');
+    await owner.server.offer('song-end', new Blob([data]), 'audio/wav', BLOCK_BYTES);
     await recv.fetcher.open('song-end', 'owner');
     await recv.fetcher.whole('song-end');
     expect(recv.cache.stats().memBytes).toBe(2 * BLOCK_BYTES);
-    await recv.end();
+    recv.end();
+    expect((await recv.cache.whole('song-end'))?.size).toBe(2 * BLOCK_BYTES);
+    await recv.cache.wipe();
     expect(recv.cache.stats().memBytes).toBe(0);
     expect(recv.cache.held('song-end')).toEqual([]);
   });

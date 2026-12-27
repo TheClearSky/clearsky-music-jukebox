@@ -14,7 +14,7 @@ import { CHAT_MODEL } from './model';
  */
 const appModel: ChatModel = {
   ready: () => prefs.get().chat && models().isReady(CHAT_MODEL.id) && chatModelSupport().ok,
-  generate: (messages, onToken) => generate(messages, onToken),
+  generate: (messages, onToken, tools) => generate(messages, onToken, undefined, undefined, tools),
   stop: stopGenerating,
 };
 

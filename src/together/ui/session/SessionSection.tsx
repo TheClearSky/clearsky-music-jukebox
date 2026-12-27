@@ -1,3 +1,5 @@
+import { Disclosure } from '@/ui/Disclosure';
+import { fold } from '@/ui/motion';
 import { useEffect, useState } from 'react';
 import { library, libraryStore } from '@/library/store';
 import { toast } from '@/proto/kit';
@@ -26,7 +28,7 @@ export default function SessionSection() {
       {(lib.wholeRequests().length > 0 || lib.addAsks().length > 0) && (
         <div className="tg-reqs" aria-label="Requests about your library">
           {lib.wholeRequests().map((r) => (
-            <div key={r.from} className="tg-req" role="group" aria-label={`${r.name} asks to search your whole library`}>
+            <div ref={fold} key={r.from} className="tg-req" role="group" aria-label={`${r.name} asks to search your whole library`}>
               <Avatar id={r.from} name={r.name} size={30} />
               <p className="tg-req-t">
                 <b>{r.name}</b> wants to search your <b>whole library</b>
@@ -88,7 +90,7 @@ function AddCard({ a }: { a: AddAsk }) {
     toast(why ? `“${a.title}”: ${SHARE_WHY[why.why]}` : r ? `“${a.title}” is in the remote mix` : `“${a.title}” is not in your library any more`);
   };
   return (
-    <div className="tg-req" role="group" aria-label={`${a.name} asks for ${a.title}`}>
+    <div ref={fold} className="tg-req" role="group" aria-label={`${a.name} asks for ${a.title}`}>
       <Avatar id={a.from} name={a.name} size={30} />
       <p className="tg-req-t">
         <b>{a.name}</b> asks for <b>“{a.title}”</b> from your library
@@ -126,8 +128,7 @@ function Timing() {
   const [ms, setMs] = useState(readLatencyMs);
   const set = (v: number) => (setMs(v), writeLatencyMs(v));
   return (
-    <details className="tg-more ss-time">
-      <summary>Timing on this device</summary>
+    <Disclosure title="Timing on this device" className="tg-more ss-time">
       <p className="tg-note">If this device sounds later than the others (a Bluetooth speaker does), move this right until they match. It is kept on this device.</p>
       <label className="tg-vol ss-timing">
         <input type="range" min={-200} max={600} step={10} value={ms} onChange={(e) => set(Number(e.target.value))} aria-label="Play earlier on this device" aria-valuetext={timingWords(ms)} style={{ ['--pct' as string]: `${((ms + 200) / 800) * 100}%` }} className="tg-seek" />
@@ -140,7 +141,7 @@ function Timing() {
           </button>
         )}
       </p>
-    </details>
+    </Disclosure>
   );
 }
 const timingWords = (ms: number) => (ms === 0 ? 'No correction' : `Plays ${Math.abs(ms)} ms ${ms > 0 ? 'earlier' : 'later'}`);

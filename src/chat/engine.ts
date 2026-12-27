@@ -1,6 +1,7 @@
 import type { ChatDeps } from './deps';
 import { mustAsk, type PolicyStore } from './gate';
-import { buildMessages, parseAnswer, retryNote, type ChatTurn, type PromptContext } from './prompt';
+import { soundTopic } from './tune';
+import { buildMessages, buildSoundMessages, parseAnswer, retryNote, type ChatTurn, type PromptContext } from './prompt';
 import { COMMAND_HELP, parseCommand, quickParse, uiQuick } from './quick';
 import type { TempList } from './resolve';
 import { changesPlayback, type ToolCall, type ToolName } from './schema';
@@ -21,7 +22,7 @@ import { plan, type FollowUp, type SongLite } from './tools';
  *   the screen       (panel) answered at once like a read: nothing in the music changes.
  * Invalid model output is retried once with a note saying what was wrong, then answered with a polite failure.
  */
-export type ChatModel = { ready(): boolean; generate(messages: ChatTurn[], onToken: (t: string) => void): Promise<{ text: string }>; stop?(): void };
+export type ChatModel = { ready(): boolean; generate(messages: ChatTurn[], onToken: (t: string) => void, tools?: unknown[]): Promise<{ text: string }>; stop?(): void };
 export type ActionStatus = 'pending' | 'running' | 'done' | 'denied' | 'undone' | 'failed';
 export type Msg =
   | { id: number; role: 'user'; text: string }
@@ -60,7 +61,7 @@ export function createChat({ deps, policy, model = () => null, undoMs = 10_000 }
   const patch = (id: number, p: Partial<Msg>) => set({ msgs: state.msgs.map((m) => (m.id === id ? ({ ...m, ...p } as Msg) : m)) });
   const drop = (id: number) => set({ msgs: state.msgs.filter((m) => m.id !== id) });
   const pending = new Map<number, Apply>();
-  let undoable: { id: number; back: () => Promise<void>; timer: ReturnType<typeof setTimeout> } | null = null;
+  let undoable: { id: number; back: () => Promise<void | boolean>; timer: ReturnType<typeof setTimeout> } | null = null;
   const history: ChatTurn[] = [];
 
   function promptContext(): PromptContext {
@@ -84,9 +85,10 @@ export function createChat({ deps, policy, model = () => null, undoMs = 10_000 }
     }
     // Playback: the player's exact state before. Sound effects: the plan's own undo (the previous settings).
     const snap = undo ? null : deps.snapshot();
-    const back = undo ? async () => void (await undo()) : () => deps.restore(snap);
+    const back = undo ? async () => void (await undo()) : snap ? () => deps.restore(snap) : null;
     try {
       const result = await apply();
+      if (!back) return patch(id, { status: 'done', result });
       const until = deps.now() + undoMs;
       const timer = setTimeout(() => {
         if (undoable?.id === id) (undoable = null), patch(id, { undoUntil: undefined });
@@ -136,6 +138,15 @@ export function createChat({ deps, policy, model = () => null, undoMs = 10_000 }
       const v = visibleText(raw);
       if (v !== (state.msgs.find((x) => x.id === bot) as { text?: string } | undefined)?.text) patch(bot, { text: v });
     };
+    // How it should sound: the small question first; anything it does not answer goes the usual way.
+    if (soundTopic(text)) {
+      const calls = parseAnswer((await m.generate(buildSoundMessages(text), () => {}, [])).text).calls.filter((c) => c.name === 'tuneSound');
+      if (calls.length) {
+        drop(bot);
+        history.push({ role: 'user', content: text }, { role: 'assistant', content: 'Changed the sound.' });
+        return calls.slice(0, 1);
+      }
+    }
     let r = await m.generate(msgs, onTok);
     let p = parseAnswer(r.text);
     if (p.errors.length) {
@@ -240,7 +251,7 @@ export function createChat({ deps, policy, model = () => null, undoMs = 10_000 }
       const { back, timer } = undoable;
       clearTimeout(timer);
       undoable = null;
-      await back();
+      if ((await back()) === false) return patch(id, { undoUntil: undefined, result: 'This can’t be undone while you are on Remote.' }), false;
       const m = state.msgs.find((x) => x.id === id);
       deps.log('undo', m?.role === 'action' ? m.tool : '');
       patch(id, { status: 'undone', undoUntil: undefined });

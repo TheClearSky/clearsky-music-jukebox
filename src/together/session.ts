@@ -209,8 +209,9 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
   {
     void import('./bytes/swBridge').then((m) => m.registerSessionSw());
     const onHostGone = () => void hostGone(l);
-    l.bytes = import('./bytes/attach').then(
-      (m) => m.attachSessionBytes(room, slog, { resumed: !!resume }),
+    // (an open question of the session before this one is settled first: its bytes lie in the same place)
+    l.bytes = Promise.all([import('./bytes/attach'), import('./leftover').then((x) => x.settleMix()).catch(() => {})]).then(
+      ([m]) => m.attachSessionBytes(room, slog, { resumed: !!resume }),
       (e) => (slog('bytes: attach failed', { error: e instanceof Error ? e.message : String(e) }), null),
     );
     l.library = l.bytes.then((b) =>
@@ -223,7 +224,12 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
     const gone = () => live !== l;
     void Promise.all([l.library, import('./ui/session/menu'), import('./ui/session/onRemote')]).then(([x, m]) => {
       if (gone()) return;
-      if (x) return sessionLib.set(x, m.sessionUi);
+      if (x) {
+        sessionLib.set(x, m.sessionUi);
+        const c = l.room.getSnapshot().code ?? state.code;
+        void Promise.all([l.bytes, import('./leftover')]).then(([b, left]) => !gone() && ((l.left = left), left.watchMix(c ?? 'session', x, b ?? null)));
+        return;
+      }
       void libraryFailed(l); // its code did not load: there is no other way to take part
     }, () => !gone() && void libraryFailed(l));
   }
@@ -257,6 +263,8 @@ function refresh() {
   // Ended for good: a reload must not try to come back (the library has cleared its stored room too).
   if (l.role === 'guest' && (snap.status.kind === 'ended' || l.hostLeft) && readSaved()) save(null);
   if (snap.status.kind === 'kicked') forgetRoom(); // M13 WP-G: removed = out, also after a reload
+  // Over for this device: its queue can go on here (leftover.ts).
+  if (l.role === 'guest' && (snap.status.kind === 'ended' || snap.status.kind === 'kicked' || l.hostLeft)) askLeft(l, snap.status.kind === 'kicked');
   const view = deriveView({
     role: l.role,
     status: snap.status as ViewInputStatus,
@@ -335,6 +343,8 @@ function refresh() {
   void l.reconnector.check(notDirect);
   if (patch.guests || patch.versions || patch.reconnect || 'linkStatus' in patch || view.kind !== state.view.kind || view.direct !== state.view.direct || view.requests.length !== state.view.requests.length || view.peer?.id !== state.view.peer?.id || view.peer?.name !== state.view.peer?.name || code !== state.code || ('rttMs' in patch && patch.rttMs !== state.rttMs)) set(patch);
 }
+/** The question at a session's end. True: what was received waits for its answer. */
+const askLeft = (l: Live, removed = false) => l.left?.endMix({ removed, leave: async () => void (live === l && (await endSession())) }) ?? false;
 type ViewInputStatus = Parameters<typeof deriveView>[0]['status'];
 
 /* ---------------- what the UI calls ---------------- */
@@ -483,7 +493,9 @@ async function hostGone(l: Live) {
   if (live !== l) return;
   const who = (l.role === 'guest' ? l.hostName : null) ?? 'The host';
   await endSession();
-  guestNotices.push(`${who} didn’t come back, so the session ended here`);
+  const text = `${who} didn’t come back, so the session ended here`;
+  guestNotices.push(text);
+  if (!live) set({ error: text }); // (with "Copy debug log", where a session starts)
 }
 
 /** Host: remove a guest from the session: it is out, its songs leave the list, and its device deletes what it got from the
@@ -529,6 +541,7 @@ async function closeSession(how: 'leave' | 'silent'): Promise<void> {
   save(null);
   if (l) {
     slog('session end', { role: l.role, view: state.view.kind });
+    const keep = how === 'leave' && askLeft(l);
     sessionLib.set(null);
     if (playlistsView.get().open?.kind === 'session') playlistsView.close();
     // M12: the guest's powers go (guest); exceptions, requests and tags go (host; the rule stays, the last choice).
@@ -540,8 +553,8 @@ async function closeSession(how: 'leave' | 'silent'): Promise<void> {
     for (const t of l.timers) clearInterval(t);
     if (l.role === 'host') setOthersListen(false);
     for (const c of Object.values(l.ch)) c.close();
-    // M13: delete every received byte (memory + OPFS) when the session ends or this member leaves.
-    const wiped = [l.bytes?.then((b) => b?.end()), l.library?.then((x) => x?.end())].map((p) => p?.catch(() => {}));
+    // M13: delete every received byte (memory + OPFS) when the session ends or this member leaves (after the question).
+    const wiped = [l.bytes?.then((b) => b?.end({ keep })), l.library?.then((x) => x?.end())].map((p) => p?.catch(() => {}));
     if (l.hostId) l.room.clock(l.hostId).stop();
     if (how === 'silent') await Promise.resolve(l.room.session?.leave({ silent: true })).catch(() => {});
     else await l.room.leave(l.role === 'host' ? { end: true } : {}).catch(() => {});

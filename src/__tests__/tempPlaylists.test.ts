@@ -114,6 +114,8 @@ describe('temporary playlists: pure rules', () => {
     expect(s.current).toMatchObject({ id: 'x', bound: false });
     expect(s.recent.map((r) => r.id)).toEqual(['y']);
     expect(reopenTemp(s, 'nope', 4)).toBe(s);
+    const gone = { ...s.current!, id: 'old', bound: true, endedAt: 1 }; // (it fell off the end of Recent while the session asked)
+    expect(reopenTemp(s, 'old', 5, gone).current).toMatchObject({ id: 'old', bound: false, endedAt: undefined });
   });
 
   it('saving: the current stays current (marked); a recent one leaves Recent; a saved current is not added to Recent when it ends', () => {

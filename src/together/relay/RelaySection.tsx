@@ -1,3 +1,4 @@
+import { fold } from '@/ui/motion';
 import { use, useEffect, useId, useRef, useSyncExternalStore, type InputHTMLAttributes } from 'react';
 import { loadTogetherLib, useTogether } from '../session';
 import { relayFormOf } from './relayForm';
@@ -62,7 +63,7 @@ export default function RelaySection({ look = 'settings' }: { look?: 'settings' 
           }}
         />
         {problem && (
-          <p id={`${id + name}-why`} className={c.bad}>
+          <p ref={fold} id={`${id + name}-why`} className={c.bad}>
             {problem}
           </p>
         )}
@@ -97,7 +98,7 @@ export default function RelaySection({ look = 'settings' }: { look?: 'settings' 
         )}
       </div>
       {(check.kind === 'ok' || check.kind === 'bad') && (
-        <p role="status" className={c.note} data-jb="relay-said" data-kind={check.kind}>
+        <p ref={fold} role="status" className={c.note} data-jb="relay-said" data-kind={check.kind}>
           <span className={check.kind === 'ok' ? c.ok : c.bad}>{check.text}.</span>
           {check.detail && <span> {check.detail}</span>}
         </p>

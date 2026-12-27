@@ -9,7 +9,7 @@ import { HIGHCUT, LOWCUT, PITCH_MAX, fmtHz, fmtPitch, fromFreq, sound, toFreq, t
  * pointer drags with capture, the real filter response, and one spectrum loop that runs only while mounted + playing.
  */
 
-export type CtlKey = 'lowcut' | 'highcut' | 'reverb' | 'room' | 'echo' | 'echoTime' | 'drive' | 'width' | 'speed' | 'pitch';
+export type CtlKey = 'lowcut' | 'highcut' | 'reverb' | 'room' | 'echo' | 'echoTime' | 'drive' | 'width' | 'pan' | 'speed' | 'pitch';
 export type Ctl = {
   key: CtlKey;
   label: string;
@@ -46,6 +46,8 @@ export const pct = (v: number) => (v === 0 ? 'Off' : `${Math.round(v * 100)}%`);
 export const roomText = (room: number) => (room < 0.34 ? 'Small room' : room < 0.67 ? 'Hall' : 'Cathedral');
 export const widthText = (w: number) => (w === 0 ? 'Mono' : w === 1 ? 'Normal' : `${Math.round(w * 100)}%`);
 
+export const panText = (p: number) => (p === 0 ? 'Center' : `${Math.round(Math.abs(p) * 100)}% ${p < 0 ? 'left' : 'right'}`);
+
 export const CTL: Record<CtlKey, Ctl> = {
   lowcut: {
     key: 'lowcut', label: 'Low cut', hint: 'removes bass below (high-pass)', home: 0,
@@ -73,6 +75,13 @@ export const CTL: Record<CtlKey, Ctl> = {
   },
   drive: { key: 'drive', label: 'Drive', hint: 'warm to crunchy distortion', home: 0, pos: (s) => s.drive, at: (p) => ({ drive: +p.toFixed(3) }), text: (s) => pct(s.drive), reset: { drive: 0 } },
   width: { key: 'width', label: 'Stereo width', hint: 'mono to extra wide', home: 0.5, pos: (s) => s.width / 2, at: (p) => ({ width: +(p * 2).toFixed(2) }), text: (s) => widthText(s.width), reset: { width: 1 } },
+  pan: {
+    key: 'pan', label: 'Pan', hint: 'left ear to right ear', home: 0.5, steps: 40, // (5 % each: the middle is easy to find again)
+    pos: (s) => (s.pan + 1) / 2,
+    at: (p) => ({ pan: Math.round(p * 40 - 20) / 20 || 0 }),
+    text: (s) => panText(s.pan),
+    reset: { pan: 0 },
+  },
   speed: {
     key: 'speed', label: 'Speed', hint: 'faster or slower', home: 0.5,
     pos: (s) => s.speed - 0.5,

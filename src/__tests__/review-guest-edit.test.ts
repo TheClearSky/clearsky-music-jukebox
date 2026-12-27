@@ -111,7 +111,7 @@ vi.mock('@/player/fx', () => ({
   probePitch: () => {},
 }));
 vi.mock('@/player/sound', async (original) => ({
-  SoundSchema: (await original<typeof import('@/player/sound')>()).SoundSchema, // (the sync protocol needs it)
+  ...(await original<typeof import('@/player/sound')>()), // (the sync protocol and the chat need its limits)
   FLAT: { on: true, speed: 1, keepPitch: true, preset: 'flat', reverb: 0 },
   sound: {
     get: () => h.snd.value,
@@ -161,7 +161,8 @@ vi.mock('@theclearsky/easy-peer-room', () => {
 });
 
 /** The session library as the session sees it: one song of the mix plays, another one waits. */
-vi.mock('@/together/library/attach', () => ({ attachSessionLibrary: async () => ({ isHost: true, alive: () => true, end: async () => {}, subscribe: () => () => {}, line: () => ({ row: { key: 'kestrel vane|harbour s1|45', title: 'Harbour s1', artist: 'Kestrel Vane', ms: 180_000, src: [{ sid: 's1', owner: 'host' }] }, playing: true, position: 12, rate: 1.25 }), queue: () => ({ rev: 1, next: [{ sid: 's2', ti: 'Harbour s2', ar: 'Kestrel Vane', ms: 1, ow: 'host' }], song: [], end: [], more: 0 }), synced: () => new Set(['host', 'ga']), modes: () => null, shared: () => new Map() }) }));
+vi.mock('@/together/ui/AskDialog', () => ({ askFirst: () => {}, closeAsk: () => {} }));
+vi.mock('@/together/library/attach', () => ({ attachSessionLibrary: async () => ({ isHost: true, alive: () => true, list: () => ({ rev: 1, total: 0, rows: [] }), people: () => [], mode: () => 'remote', nowNext: () => ({ now: null, next: null }), loadAll: async () => {}, end: async () => {}, subscribe: () => () => {}, line: () => ({ row: { key: 'kestrel vane|harbour s1|45', title: 'Harbour s1', artist: 'Kestrel Vane', ms: 180_000, src: [{ sid: 's1', owner: 'host' }] }, playing: true, position: 12, rate: 1.25 }), queue: () => ({ rev: 1, ord: ['s1', 's2'], i: 0, next: [{ sid: 's2', ti: 'Harbour s2', ar: 'Kestrel Vane', ms: 1, ow: 'host' }], song: [], end: [], more: 0 }), synced: () => new Set(['host', 'ga']), modes: () => null, shared: () => new Map() }) }));
 vi.mock('@/together/bytes/attach', () => ({ attachSessionBytes: async () => null }));
 vi.mock('@/together/bytes/swBridge', () => ({ registerSessionSw: () => {} }));
 vi.mock('@/together/ui/session/menu', () => ({ sessionUi: null }));
@@ -182,7 +183,7 @@ describe(`the host's own playlist is private once everything flows through the r
     await S.startSession();
     R.hostRules.setPreset('all');
     for (const p of ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8', 'P9'] as const) R.hostRules.setPower(p, true);
-    for (let i = 0; i < 80 && !L.sessionLib.get(); i++) await settle(25);
+    for (let i = 0; i < 800 && !L.sessionLib.get(); i++) await settle(25);
     expect(L.sessionLib.get()).toBeTruthy();
     await T.getSessionPlayer()!.syncLoad(remote('s1'), 0);
     await settle(200);

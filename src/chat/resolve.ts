@@ -110,7 +110,7 @@ async function byMood(mood: string, deps: ChatDeps): Promise<Resolved | null> {
     if (hit) {
       const byKey = new Map(deps.tracks().map((t) => [t.trackKey, t]));
       const songs = hit.keys.map((k) => byKey.get(k)).filter((t): t is Track => !!t);
-      if (songs.length) return { songs, label: hit.name, origin: 'other', kind: 'mood', shuffle: true };
+      if (songs.length) return { songs, label: hit.name, origin: 'playlist', kind: 'mood', shuffle: true };
     }
   }
   if (m?.vibe) {

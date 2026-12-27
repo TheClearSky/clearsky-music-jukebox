@@ -1,3 +1,4 @@
+import { FEEL_NAMES, KNOB_NAMES, type Feel } from './tune';
 import { MODEL_TOOLS, validateCall, type ToolCall } from './schema';
 
 /**
@@ -22,8 +23,8 @@ const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60))
  * Now Playing on 2026-12-13 (prompt v4, not re-measured; the app answers those by rules before the model anyway). */
 const EXAMPLES = [
   ['put on something upbeat', 'playNow {"mood":"upbeat"}'],
-  ['Arijit ke gaane chalao', 'playNow {"artist":"Arijit"}'],
-  ['after this play some Arijit', 'queueNext {"artist":"Arijit","at":"next"}'],
+  ['Meera ke gaane chalao', 'playNow {"artist":"Meera"}'],
+  ['after this play some Meera', 'queueNext {"artist":"Meera","at":"next"}'],
   ['next mein kuch romantic daalo', 'queueNext {"mood":"romantic","at":"next"}'],
   ['add Floating to the end of the queue', 'queueNext {"song":"Floating","at":"end"}'],
   ['party wali playlist chalao', 'playNow {"playlist":"party"}'],
@@ -86,6 +87,33 @@ export function contextNote(ctx: PromptContext): string {
 export function buildMessages(ctx: PromptContext, user: string, history: ChatTurn[] = []): ChatTurn[] {
   return [{ role: 'system', content: systemPrompt() }, ...history.slice(-4), { role: 'user', content: `${contextNote(ctx)}\nRequest: ${user}` }];
 }
+
+/**
+ * "It should feel like a film in a giant hall": how the music should SOUND, in words the rules (tune.ts) do not know. One
+ * small question instead of the whole player: pick from the ready-made pieces. The answer reads like any other call.
+ */
+const FEEL_HELP: Record<Feel, string> = {
+  dreamy: 'floating, hazy', 'far away': 'from a distance', 'next room': 'through a wall, a neighbour, outside a club', close: 'right at the ear, intimate, no echo', warm: 'cosy, soft highs', dark: 'gloomy, night',
+  bright: 'clear, sparkling', soft: 'gentle, for sleep', punchy: 'powerful, hard beat, gym', epic: 'film score, giant, cinematic', spacious: 'open, wide, big room', spinning: '8D, moves around the head', dirty: 'distorted, rough',
+  telephone: 'phone line, megaphone', vintage: 'old times, old record', slow: 'slowed', fast: 'sped up',
+};
+export function soundPrompt(): string {
+  return [
+    'You set the sound of a music player. Read how the user wants the music to SOUND and answer with ONE line: tuneSound {"feel":"…","more":"…","less":"…"}. Leave out what is not needed.',
+    `feel = one or two of: ${FEEL_NAMES.map((f) => `${f} (${FEEL_HELP[f]})`).join('; ')}.`,
+    `more / less = parts to turn up or down: ${KNOB_NAMES.filter((k) => k !== 'pan').join(', ')}. "Hard to hear" = more of it; "too much", "too loud", "hurts" = less of it.`,
+    'Users write English or Hinglish: thoda = a little, zyada = more, kam = less, purana = old, door = far, awaaz = voice.',
+    'If the request is not about how the music sounds, answer only: none',
+    'Examples:',
+    'like I am at a stadium -> tuneSound {"feel":"epic, spacious"}',
+    'the drums hurt my ears -> tuneSound {"less":"treble"}',
+    'I cannot make out the words -> tuneSound {"more":"vocals"}',
+    'something for falling asleep, not so boomy -> tuneSound {"feel":"soft","less":"bass"}',
+    'lage ki koi purane radio pe baj raha hai -> tuneSound {"feel":"vintage"}',
+    'who made this song -> none',
+  ].join('\n');
+}
+export const buildSoundMessages = (user: string): ChatTurn[] => [{ role: 'system', content: soundPrompt() }, { role: 'user', content: user }];
 
 export const TOOLS_FOR_MODEL = MODEL_TOOLS;
 

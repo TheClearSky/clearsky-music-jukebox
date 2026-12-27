@@ -1,3 +1,4 @@
+import { SOUND_ASK, SOUND_WISH, tuneIn } from './tune';
 import type { ScreenPanel } from './deps';
 import { presetIn } from './effects';
 import { SECTIONS, validateCall, type ToolCall } from './schema';
@@ -267,7 +268,7 @@ export function uiQuick(text: string): QuickResult | null {
 
 /** UI actions (the screen, sound effects) from plain words, or null. Runs before the music rules. */
 function uiParse(t0: string): QuickResult | null {
-  const t = t0.replace(/[?!.]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const t = t0.replace(/[?!]+|\.(?!\d)/g, ' ').replace(/\s+/g, ' ').trim();
   // M11 WP3 saved filters: "apply my gym filters", "use the focus filters", "gym filters lagao", "show my saved filters".
   // Plural "filters" (or "filter preset") only: "apply the lo-fi filter" stays a sound effect.
   const pf = /^(?:please |can you |could you )?(?:apply|use|load|switch to|put on|set|turn on)\s+(?:my\s+|the\s+)?(?:saved\s+)?(.+?)\s+(?:filters|filter preset|preset filters)$/.exec(t) ?? /^(?:my\s+)?(.+?)\s+filters\s+(?:lagao|laga do|chalao|chala do|apply karo|apply kar do)$/.exec(t);
@@ -297,6 +298,13 @@ function uiParse(t0: string): QuickResult | null {
     if (panels.length > 1 && CLOSE_W.test(rest) && /\b(open|show|dikhao|kholo)\b/.test(rest)) return null;
     return calls(...panels.map((p) => call('panel', { panel: p, action })));
   }
+  // The sliders: "less bass", "pan left", "make it dreamy and far away". (Named presets below keep their own words:
+  // "more bass" is Bass boost, "make it sound like a hall" is Big hall.)
+  const named = presetIn(t, FX_CUE.test(t));
+  if (!(named && !leftover(named.rest, FX_FILLER) && !/\b(less|kam|reduce|lower|without|no)\b/.test(t))) {
+    const tn = tuneIn(bare);
+    if (tn && (!tn.feel || SOUND_ASK.test(t))) return calls(call('tuneSound', tn as Record<string, unknown>));
+  }
   // A preset by name.
   const verb = has(t, HAS_VERB);
   const hit = presetIn(t, FX_CUE.test(t));
@@ -315,6 +323,7 @@ export function quickParse(text: string): QuickResult | null {
   if (!t) return null;
   const ui = uiParse(t);
   if (ui) return ui;
+  if (SOUND_WISH.test(t) && !has(t, HAS_VERB)) return null;
   // Two requests: "play X, then Y" / "X bajao, uske baad Y".
   const two = /^(.*?)(?:,?\s*\bthen\b|,?\s*\buske baad\b|,?\s*\bphir\b)\s+(.+)$/.exec(t);
   if (two && has(two[1], HAS_VERB)) {

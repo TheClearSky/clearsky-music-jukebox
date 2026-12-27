@@ -25,7 +25,8 @@ export type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 export type Persist = {
   read<K extends keyof Slots>(k: K): Slots[K] | null;
   /** Write soon (at most every `everyMs`); `flush` writes what waits now (pagehide, a hand-over to another tab). */
-  write<K extends keyof Slots>(k: K, make: () => Slots[K]): void;
+  /** `small`: what is written when the whole does not fit. */
+  write<K extends keyof Slots>(k: K, make: () => Slots[K], small?: () => Slots[K]): void;
   flush(): void;
   /** Delete everything and write nothing more. */
   wipe(): void;
@@ -49,11 +50,13 @@ export function wipePersisted(store: Store | null = storeOf()) {
   }
 }
 
+/** A record above this is saved in its small form, when it has one (the storage holds about 5 million characters). */
+export const LARGE_CHARS = 1_500_000;
 /** `code` = the room this data belongs to (null until known: nothing is written yet, the writes wait). */
 export function createPersist(o: { code: () => string | null; store?: Store | null; everyMs?: number; log?: (e: string, d?: Record<string, unknown>) => void }): Persist {
   const store = o.store === undefined ? storeOf() : o.store;
   const every = o.everyMs ?? 300;
-  const due = new Map<keyof Slots, () => unknown>();
+  const due = new Map<keyof Slots, { make: () => unknown; small?: () => unknown }>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let dead = false;
   function flush() {
@@ -62,10 +65,18 @@ export function createPersist(o: { code: () => string | null; store?: Store | nu
     const code = o.code();
     if (dead || !store || !due.size) return;
     if (!code) return void (timer = setTimeout(flush, every));
-    for (const [k, make] of [...due]) {
+    for (const [k, { make, small }] of [...due]) {
       due.delete(k);
+      const put = (data: unknown) => store.setItem(PERSIST_KEYS[k], JSON.stringify({ v: 1, code, data }));
       try {
-        store.setItem(PERSIST_KEYS[k], JSON.stringify({ v: 1, code, data: make() }));
+        try {
+          const whole = make();
+          // (all of them share one small storage: the hashes, which can be made again, leave room for the queue and the list)
+          put(small && JSON.stringify(whole).length > LARGE_CHARS ? small() : whole);
+        } catch (e) {
+          if (!small) throw e;
+          put(small());
+        }
       } catch (e) {
         // Over the storage quota (thousands of songs) or refused: a reload then starts without it (members re-announce).
         o.log?.('library: not saved for a reload', { what: k, error: e instanceof Error ? e.name : String(e) });
@@ -87,9 +98,9 @@ export function createPersist(o: { code: () => string | null; store?: Store | nu
         return null;
       }
     },
-    write(k, make) {
+    write(k, make, small) {
       if (dead) return;
-      due.set(k, make);
+      due.set(k, { make, small });
       timer ??= setTimeout(flush, every);
     },
     flush,

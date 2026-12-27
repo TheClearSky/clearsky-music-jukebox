@@ -96,6 +96,11 @@
 .ms-sound-bpaper .pb-scard .xb-undo { background: transparent; color: var(--mk-ink); box-shadow: inset 0 0 0 1.5px var(--mk-ink); border-radius: 2px; }
 /* at home: no frame (the frame says it can be pressed); the glyph stays readable */
 .ms-sound-bpaper .pb-scard .xb-undo:disabled { opacity: 1; color: var(--mk-ink3); box-shadow: none; }
+.ms-sound-bpaper .pb-scard .xb-auto { background: transparent; border-radius: 0; color: var(--mk-ink); }
+.ms-sound-bpaper .pb-scard .xb-auto small { color: var(--mk-ink2); }
+.ms-sound-bpaper .pb-scard .xb-auto-box { border-color: var(--mk-ink); border-radius: 2px; }
+.ms-sound-bpaper .pb-scard .xb-auto input:checked + .xb-auto-box { background: var(--mk-ink); color: var(--mk-gold); }
+@media (hover: hover) { .ms-sound-bpaper .pb-scard .xb-auto:not(:has(input:disabled)):hover { background: rgb(11 10 8 / .05); } }
 @media (hover: hover) { .ms-sound-bpaper .pb-scard .xb-undo:not(:disabled):hover { color: var(--mk-gold); background: var(--mk-ink); } }
 /* pitch & speed: paper boxes framing their night windows; the lock is an ink padlock on a paper plate (gold on ink when locked) */
 .ms-sound-bpaper .pb-scard .xs-unit { background: transparent; border-radius: 2px; box-shadow: inset 0 0 0 1px rgb(11 10 8 / .3); }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  decide, expectedPos, GATE_MS, latencySec, LEAD_MIN_MS, leadMs, ReadyGate, SeekLead, SYNC_MAX_CHARS, SyncMsgSchema, TUNING_KEEP_PITCH, TUNING_PITCH_FREE, tuningFor,
+  decide, expectedPos, GATE_MS, latencySec, LEAD_MIN_MS, leadMs, ReadyGate, SeekLead, CTL_SIDS, SYNC_MAX_CHARS, SyncMsgSchema, TUNING_KEEP_PITCH, TUNING_PITCH_FREE, tuningFor,
   type DriftTuning, type Timeline,
 } from '@/together/library/timeline';
 import { createFollower, createGovernor, rowWithSource, actionOfOp, type FollowerDeps, type GovernorDeps } from '@/together/library/sync';
@@ -48,7 +48,7 @@ describe('M13 WP-E: the timeline messages', () => {
     const big = tl({ row: row('song0001', 'host-1', { key: 'k'.repeat(TRACK_KEY_MAX), title: 't'.repeat(300), artist: 'a'.repeat(300), album: 'b'.repeat(300) }) });
     expect(JSON.stringify(big).length).toBeLessThan(SYNC_MAX_CHARS);
     expect(SyncMsgSchema.safeParse(big).success).toBe(true);
-    expect(SyncMsgSchema.safeParse({ t: 'ctl', v: 1, id: 1, op: 'list', sids: Array.from({ length: 201 }, (_, i) => `song${1000 + i}`) }).success).toBe(false);
+    expect(SyncMsgSchema.safeParse({ t: 'ctl', v: 1, id: 1, op: 'list', sids: Array.from({ length: CTL_SIDS + 1 }, (_, i) => `song${1000 + i}`) }).success).toBe(false);
   });
 });
 

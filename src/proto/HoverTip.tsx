@@ -1,3 +1,4 @@
+import { pop, useBoth } from '@/ui/motion';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import '@/together/together.css';
@@ -68,6 +69,7 @@ export function HoverTip({ label, trigger, className = '', align = 'start', acti
     if (actions && open === 'pinned') requestAnimationFrame(() => tip.current?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true }));
   }, [actions, open]);
   useEffect(() => () => window.clearTimeout(leaveT.current), []);
+  const tipRef = useBoth(tip, pop);
   const hover = (on: boolean) => {
     window.clearTimeout(leaveT.current);
     if (on) setOpen((o) => o ?? 'hover');
@@ -95,7 +97,7 @@ export function HoverTip({ label, trigger, className = '', align = 'start', acti
       {open &&
         createPortal(
           <span
-            ref={tip}
+            ref={tipRef}
             id={id}
             role={actions ? 'dialog' : 'tooltip'}
             aria-label={actions ? label : undefined}

@@ -1,3 +1,4 @@
+import { fold } from '@/ui/motion';
 import { useMemo, useState } from 'react';
 import type { Track } from '@/library/model';
 import { trackId } from '@/library/search';
@@ -5,7 +6,7 @@ import { useLibrary } from '@/library/store';
 import { useOwnQueue } from '@/player/player';
 import type { QueueState } from '@/player/queue';
 import { askFirst, closeAsk } from '../AskDialog';
-import { sessionLib } from '../../sessionLib';
+import { sessionLib, useNoOwnSongs, useRemoteKeys } from '../../sessionLib';
 import { addToRemote, MIX_MAX } from './menu';
 
 /**
@@ -31,6 +32,13 @@ export const useOwnSongs = (): { byId: ReadonlyMap<string, Track>; n: number; q:
   return { q, byId, n: useMemo(() => partOf(q, byId, 'all').songs.length, [q, byId]) };
 };
 
+/** The import would bring songs in that this guest may not add (a press still offers to ask). */
+export function useImportDim(): boolean {
+  const on = useRemoteKeys();
+  const noOwn = useNoOwnSongs();
+  const { q, byId } = useOwnSongs();
+  return noOwn && !!on && partOf(q, byId, 'all').songs.some((t) => !on.inMix(t));
+}
 export const openImport = () => askFirst({ title: 'Import local queue', text: <Import />, actions: [] });
 
 const NAMES: Record<Part, string> = { all: 'Entire queue', rest: 'Current and future songs', one: 'Current song only' };
@@ -72,12 +80,12 @@ function Import() {
         ))}
       </div>
       {replace && part === 'all' && (
-        <label className="im-sw">
+        <label ref={fold} className="im-sw">
           <span className="flex-1">Start playing at current local song</span>
           <input type="checkbox" role="switch" className="px-switch" checked={here} onChange={(e) => setHere(e.target.checked)} />
         </label>
       )}
-      {songs.length > MIX_MAX && <p className="text-xs text-lilac">At most {MIX_MAX} songs go in at once{replace && here ? ', the current one among them' : ''}.</p>}
+      {songs.length > MIX_MAX && <p ref={fold} className="text-xs text-lilac">At most {MIX_MAX} songs go in at once{replace && here ? ', the current one among them' : ''}.</p>}
       <button type="button" disabled={!songs.length} onClick={go} className="cv-add-go min-h-[44px] rounded-md bg-gold-500 px-3 py-1.5 text-sm font-semibold text-black hover:bg-gold-200">
         {replace ? (has ? 'Replace the remote queue' : 'Import') : 'Add to the end'}
       </button>
