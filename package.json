@@ -22,6 +22,7 @@
     "@huggingface/transformers": "^4.3.2",
     "@theclearsky/easy-folder-management-ui": "^0.0.4",
     "@theclearsky/easy-peer-room": "^0.0.4",
+    "@theclearsky/react-blender-nodes": "^0.0.15",
     "idb": "^8.0.4",
     "minisearch": "^7.2.0",
     "music-metadata": "^13.2.2",

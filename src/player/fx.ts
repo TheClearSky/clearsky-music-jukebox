@@ -1,4 +1,6 @@
-import pitchWorkletUrl from './pitch.worklet.ts?worker&url';
+import { loadPitch } from './pitch';
+import { buildGraph, type Built } from './graph/build';
+import { graphActs } from './graph/effects';
 import { EQ_FREQS, FLAT, HIGHCUT, LOWCUT, autoPanDepth, AUTO_PAN_SECONDS, headroomDb, panGain, pitchRatio, reverbSeconds, type Sound } from './sound';
 
 /**
@@ -8,6 +10,7 @@ import { EQ_FREQS, FLAT, HIGHCUT, LOWCUT, autoPanDepth, AUTO_PAN_SECONDS, headro
  *      -> dry ------------------------------------------------\
  *      -> reverb send -> convolver (generated room) -----------+-> pan -> limiter -> out
  *      -> echo send -> delay <-> feedback (darkened) ----------/
+ * Advanced Effects (M15): a song's own graph stands between that and pan (graph/build.ts); without one there is nothing there.
  *
  * Flat settings make it transparent (the limiter sits at -1 dBFS and only acts on overs). Parameter moves glide over
  * ~20 ms so sliders never click. Works on an OfflineAudioContext too (the measured probe below).
@@ -21,16 +24,9 @@ export type Fx = {
   response(freqs: Float32Array<ArrayBuffer>): Float32Array;
   /** Resolves once the pitch worklet is loaded (true) or known to be unavailable (false). */
   ready: Promise<boolean>;
+  /** After `apply`: the graph's own worklets are loaded too (an offline render waits for it). */
+  graphReady(): Promise<void>;
 };
-
-/** addModule once per context (Nodestra lesson: a second addModule of the same file re-registers and throws). */
-const pitchModules = new WeakMap<BaseAudioContext, Promise<void>>();
-function loadPitch(ctx: BaseAudioContext): Promise<void> {
-  if (!ctx.audioWorklet) return Promise.reject(new Error('AudioWorklet unavailable'));
-  let p = pitchModules.get(ctx);
-  if (!p) pitchModules.set(ctx, (p = ctx.audioWorklet.addModule(pitchWorkletUrl)));
-  return p;
-}
 
 const db = (x: number) => 10 ** (x / 20);
 
@@ -123,6 +119,34 @@ export function createFx(ctx: BaseAudioContext, opts: { pitch?: boolean } = {}):
   for (const from of [panAt, swayDepth]) from.connect(panner.pan), from.connect(panCurve);
   panCurve.connect(panLevel.gain);
   mix.connect(panner).connect(panLevel).connect(limiter);
+  /** The graph now standing between `mix` and the panner (`fade`: only live, where another wiring must not click). */
+  let graph: (Built & { fade: GainNode }) | null = null;
+  const direct = ctx.createGain();
+  let viaDirect = false;
+  const applyGraph = (g: Sound['graph'], now: boolean) => {
+    const want = graphActs(g) ? g : null;
+    if (want && graph?.set(want, now)) return;
+    if (!want && !graph) return;
+    const old = graph;
+    graph = null;
+    if (want) {
+      const fade = ctx.createGain();
+      graph = { ...buildGraph(ctx, want), fade };
+      fade.gain.value = now ? 1 : 0;
+      mix.connect(graph.input);
+      graph.output.connect(fade).connect(panner);
+      if (!now) fade.gain.setTargetAtTime(1, ctx.currentTime, 0.02);
+    }
+    if (!viaDirect) (mix.disconnect(panner), mix.connect(direct).connect(panner), (viaDirect = true)); // (from now on the plain way can fade)
+    const to = want ? 0 : 1;
+    if (now) direct.gain.value = to;
+    else direct.gain.setTargetAtTime(to, ctx.currentTime, 0.02);
+    if (!old) return;
+    const drop = () => (old.dispose(), old.fade.disconnect());
+    if (now) return drop();
+    old.fade.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
+    setTimeout(drop, 200);
+  };
   panAt.start();
   sway.start();
 
@@ -220,6 +244,7 @@ export function createFx(ctx: BaseAudioContext, opts: { pitch?: boolean } = {}):
     glide(swayDepth.gain, autoPanDepth(s), 0.25); // (slower: it starts wherever its sine is)
     glide(dry.gain, 1 - 0.2 * s.reverb - 0.25 * s.echo);
     glide(revSend.gain, s.reverb * 1.25);
+    applyGraph(s.graph, now);
     glide(echoSend.gain, s.echo * 0.45);
     glide(delay.delayTime, s.echoTime);
     glide(feedback.gain, s.echo > 0 ? 0.25 + s.echo * 0.35 : 0);
@@ -241,7 +266,7 @@ export function createFx(ctx: BaseAudioContext, opts: { pitch?: boolean } = {}):
     return out;
   };
 
-  return { input, output: unMakeup, apply, response, ready };
+  return { input, output: unMakeup, apply, response, ready, graphReady: () => graph?.ready ?? Promise.resolve() };
 }
 
 /**

@@ -1,0 +1,93 @@
+import { expect, test } from '@playwright/test';
+import { SRC, device, type Device } from './helpers';
+
+/* M15 Advanced Effects: every effect measured in the real sound chain (offline, as a download renders it). */
+let one: Device | null = null;
+test.afterEach(async () => {
+  expect(one?.errors ?? []).toEqual([]);
+  await one?.page.context().close();
+});
+
+type Case = { t: string; v: Record<string, number> };
+/** Loudness, highest peak, level at some frequencies, and how far each ear is from the plain sound. */
+type Seen = { rms: [number, number]; peak: number; diff: number; at: Record<number, number>; tail: number; swing: number };
+
+test('each effect: neutral settings change nothing, and the others do what they say', async ({ browser }) => {
+  one = await device(browser);
+  const run = (list: Case[], hz = 440, seconds = 2) => one!.page.evaluate(async ([src, list, hz, seconds]) => {
+    const { buildGraph } = await import(/* @vite-ignore */ `${src}player/graph/build.ts`);
+    const RATE = 48000;
+    const render = async (nodes: { id: string; t: string; x: number; y: number; v: object }[]) => {
+      const off = new OfflineAudioContext(2, RATE * (seconds as number), RATE);
+      const osc = off.createOscillator(), amp = off.createGain();
+      osc.frequency.value = hz as number;
+      amp.gain.value = 0.25;
+      const ids = ['in', ...nodes.map((n) => n.id), 'out'];
+      const b = buildGraph(off, { nodes, wires: ids.slice(1).map((x, i) => [ids[i], x]) });
+      await b.ready;
+      osc.connect(amp).connect(b.input);
+      b.output.connect(off.destination);
+      osc.start();
+      osc.stop((seconds as number) * 0.75);
+      const buf = await off.startRendering();
+      return [buf.getChannelData(0), buf.getChannelData(1)];
+    };
+    const plain = await render([]);
+    const out: Seen[] = [];
+    for (const c of list as Case[]) {
+      const d = await render([{ id: 'n1', t: c.t, x: 0, y: 0, v: c.v }]);
+      const a = RATE * 0.5, z = RATE * (seconds as number) * 0.7;
+      const rms = (x: Float32Array, i = a, j = z) => { let s = 0; for (let n = i | 0; n < (j | 0); n++) s += x[n] * x[n]; return Math.sqrt(s / (j - i)); };
+      const at: Record<number, number> = {};
+      for (const f of [110, 220, 340, 440, 540, 880, 1320, 1760, 2200]) {
+        let re = 0, im = 0;
+        for (let n = a; n < a + RATE / 2; n++) (re += d[0][n] * Math.cos((2 * Math.PI * f * n) / RATE), im += d[0][n] * Math.sin((2 * Math.PI * f * n) / RATE));
+        at[f] = (2 * Math.hypot(re, im)) / (RATE / 2);
+      }
+      const parts = Array.from({ length: 36 }, (_, i) => rms(d[0], a + i * 1200, a + (i + 1) * 1200));
+      out.push({ rms: [rms(d[0]), rms(d[1])], peak: Math.max(...d.map((x) => x.reduce((m, y) => Math.max(m, Math.abs(y)), 0))), diff: Math.max(...d[0].subarray(0, z).map((x, i) => Math.abs(x - plain[0][i]))), at, tail: rms(d[0], RATE * (seconds as number) * 0.78, RATE * (seconds as number) * 0.95), swing: Math.max(...parts) / Math.max(1e-9, Math.min(...parts)) });
+    }
+    return out;
+  }, [SRC, list, hz, seconds] as const);
+
+  const flat: Case[] = [
+    { t: 'gain', v: { db: 0 } }, { t: 'eq3', v: {} }, { t: 'pan', v: {} }, { t: 'widener', v: {} }, { t: 'pitchShift', v: {} },
+    { t: 'chebyshev', v: { order: 1, wet: 1 } }, { t: 'tremolo', v: { depth: 0 } }, { t: 'autoPanner', v: { depth: 0 } },
+    ...['distortion', 'chebyshev', 'bitCrusher', 'chorus', 'phaser', 'vibrato', 'autoFilter', 'autoWah', 'delay', 'pingPong', 'reverb', 'jcReverb'].map((t) => ({ t, v: { wet: 0 } })),
+  ];
+  const same = await run(flat);
+  same.forEach((r, i) => expect([flat[i].t, r.diff < 0.001], `${flat[i].t} ${r.diff}`).toEqual([flat[i].t, true]));
+
+  const strong: Case[] = [
+    { t: 'gain', v: { db: -6 } }, { t: 'filter', v: { type: 0, hz: 110 } }, { t: 'filter', v: { type: 1, hz: 110 } }, { t: 'eq3', v: { mid: 6 } },
+    { t: 'compressor', v: { threshold: -40, ratio: 20 } }, { t: 'pan', v: { pan: 1 } }, { t: 'distortion', v: { amount: 0.8 } }, { t: 'chebyshev', v: { order: 3, wet: 1 } },
+    { t: 'bitCrusher', v: { bits: 3 } }, { t: 'chorus', v: { wet: 1 } }, { t: 'phaser', v: {} }, { t: 'tremolo', v: { rate: 4, depth: 1, shape: 1 } },
+    { t: 'vibrato', v: { depth: 1 } }, { t: 'autoFilter', v: { rate: 4, hz: 60, octaves: 5 } }, { t: 'autoWah', v: { hz: 60 } }, { t: 'autoPanner', v: { rate: 2 } },
+    { t: 'delay', v: { time: 0.2, feedback: 0.6, wet: 0.5 } }, { t: 'pingPong', v: { time: 0.2, feedback: 0.6, wet: 0.5 } }, { t: 'reverb', v: { wet: 1 } }, { t: 'jcReverb', v: { room: 0.9, wet: 1 } },
+    { t: 'freqShift', v: { shift: 100 } }, { t: 'pitchShift', v: { semitones: 12 } }, { t: 'widener', v: { width: 0 } }, { t: 'freqShift', v: { shift: -100 } },
+  ];
+  const r = await run(strong);
+  console.log(strong.map((c, i) => `${c.t.padEnd(12)} rms ${r[i].rms.map((x) => x.toFixed(3)).join(' ')} peak ${r[i].peak.toFixed(2)} tail ${r[i].tail.toFixed(4)} swing ${r[i].swing.toFixed(1)}`).join('\n'));
+  const by = (t: string, n = 0) => r[strong.map((c, i) => [c.t, i] as const).filter(([x]) => x === t)[n][1]];
+  const RMS = 0.25 / Math.SQRT2;
+  for (const [i, x] of r.entries()) expect([strong[i].t, Number.isFinite(x.peak), x.peak < 1.2]).toEqual([strong[i].t, true, true]); // (no broken numbers, nothing that grows without end)
+  expect(by('gain').rms[0]).toBeCloseTo(RMS / 2, 2);
+  expect(by('filter').rms[0]).toBeLessThan(RMS * 0.12);
+  expect(by('filter', 1).rms[0]).toBeGreaterThan(RMS * 0.9);
+  expect(by('eq3').rms[0]).toBeGreaterThan(RMS * 1.3);
+  expect(by('compressor').diff).toBeGreaterThan(0.02);
+  expect(by('pan').rms[0]).toBeLessThan(0.001);
+  expect(by('distortion').at[1320]).toBeGreaterThan(0.02);
+  expect(by('distortion').rms[0] / RMS).toBeLessThan(1.6); // (louder is not what it is for)
+  expect(by('chebyshev').at[1320]).toBeGreaterThan(0.02);
+  expect(by('chebyshev').rms[0] / RMS).toBeLessThan(1.6);
+  expect(by('bitCrusher').at[1320] + by('bitCrusher').at[2200]).toBeGreaterThan(0.01);
+  for (const t of ['chorus', 'phaser', 'vibrato']) expect([t, by(t).diff > 0.05]).toEqual([t, true]);
+  expect(by('tremolo').swing).toBeGreaterThan(8);
+  expect(by('autoFilter').swing).toBeGreaterThan(2);
+  expect(by('autoWah').rms[0]).toBeGreaterThan(RMS * 0.3); // (it opened: 60 Hz alone would leave almost nothing)
+  expect(by('autoPanner').swing).toBeGreaterThan(5);
+  for (const t of ['delay', 'pingPong', 'reverb', 'jcReverb']) expect([t, by(t).tail > 0.004]).toEqual([t, true]);
+  expect([by('freqShift').at[540] > 0.2, by('freqShift').at[340] < 0.01, by('freqShift', 1).at[340] > 0.2]).toEqual([true, true, true]);
+  expect(by('pitchShift').at[880]).toBeGreaterThan(by('pitchShift').at[440] * 4);
+});

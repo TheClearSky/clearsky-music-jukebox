@@ -138,7 +138,8 @@ export function tune(now: Sound, t: Tune): Sound {
   if (t.lowcut !== undefined) s = { ...s, lowcut: clamp(t.lowcut, LOWCUT.min, LOWCUT.max) };
   if (t.highcut !== undefined) s = { ...s, highcut: clamp(t.highcut, HIGHCUT.min, HIGHCUT.max) };
   if (t.echoTime !== undefined) s = { ...s, echoTime: clamp(t.echoTime, 0.05, 1), echo: s.echo || 0.25 };
-  return SoundSchema.parse({ ...s, on: true, preset: 'custom' });
+  // (said, also when there is none: wired effects that were off must not come back with it)
+  return { ...SoundSchema.parse({ ...s, on: true, preset: 'custom' }), graph: now.on ? now.graph : undefined };
 }
 
 const sign = (v: number) => (v > 0 ? `+${v}` : `${v}`.replace('-', '−'));

@@ -2,7 +2,7 @@ import { createFx } from '@/player/fx';
 import type { Sound } from '@/player/sound';
 import type { DownloadFormat } from './naming';
 import { encodeOpusWebm } from './opus';
-import { renderFrames, renderPlan, trimEnd, type RenderPlan } from './plan';
+import { fadeCutTail, renderFrames, renderPlan, trimEnd, type RenderPlan } from './plan';
 import { encodeWav } from './wav';
 
 /**
@@ -65,6 +65,7 @@ export async function renderAudio(source: Blob, settings: Sound, opts: Omit<Rend
   const pitchOk = await fx.ready;
   if (plan.pitchSemitones !== 0 && !pitchOk) throw new Error('This browser cannot shift pitch offline. Untick "Include speed and pitch", or try Chrome.');
   fx.apply(plan.fx, true);
+  await fx.graphReady();
   const src = new AudioBufferSourceNode(off, { buffer: buf });
   src.connect(fx.input);
   fx.output.connect(off.destination);
@@ -94,6 +95,7 @@ export async function renderAudio(source: Blob, settings: Sound, opts: Omit<Rend
   }
   report('render', 1);
   const channels = [out.getChannelData(0), out.getChannelData(1)];
+  fadeCutTail(channels, songFrames, plan);
   return { channels, frames: trimEnd(channels, songFrames, plan.outRate), rate: plan.outRate, plan, songFrames };
 }
 

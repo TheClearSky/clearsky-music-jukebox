@@ -1,0 +1,7 @@
+/* Sound card: the row of "Advanced Effects" (M15). On paper: ink frames; text at 7:1 or more. */
+.er-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.er-now { font-size: 13px; margin-right: 4px; }
+.er-chip, .er-open { min-height: 32px; padding: 5px 12px; border: 1.5px solid currentColor; border-radius: 2px; font-size: 13px; font-weight: 600; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.er-open { margin-left: auto; background: #0b0a08; color: #f4e2a6; border-color: #0b0a08; box-shadow: 0 0 0 1px rgb(244 226 166 / .35); }
+:is(.er-chip, .er-open):focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+@media (hover: hover) { .er-chip:hover { background: rgb(130 106 183 / .22); } .er-open:hover { background: #1d1a15; } }
