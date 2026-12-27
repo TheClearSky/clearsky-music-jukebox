@@ -1,4 +1,5 @@
 import { FLAT, reverbSeconds, type Sound } from '@/player/sound';
+import { graphTail } from '@/player/graph/effects';
 import { rateTarget } from '@/player/rate';
 
 /**
@@ -39,6 +40,9 @@ export type PlanOpts = {
 
 /** The longest tail kept after the song (a full echo at 1 s spacing rings for ~13 s). */
 export const MAX_TAIL = 12;
+/** With wired effects (a delay of 2 s can repeat for minutes); what still sounds then is faded out over the last seconds. */
+export const MAX_WIRED_TAIL = 60;
+export const TAIL_FADE = 4;
 
 export function renderPlan(s: Sound, o: PlanOpts): RenderPlan {
   const outRate = Math.round(o.outRate);
@@ -61,13 +65,22 @@ export function tailFor(s: Sound, pitched: boolean): number {
     const g = 0.25 + s.echo * 0.35; // fx.ts feedback gain
     t = Math.max(t, s.echoTime * (Math.log(0.001) / Math.log(g) + 1));
   }
+  const wired = graphTail(s.graph);
+  t += wired; // (it comes after them)
   if (t === 0 && !pitched) return 0;
-  return Math.min(MAX_TAIL, t + (pitched ? 0.15 : 0) + 0.05);
+  return Math.min(wired > 0 ? MAX_WIRED_TAIL : MAX_TAIL, t + (pitched ? 0.15 : 0) + 0.05);
 }
 
 /** How many output frames the render has: the song at its new speed, then the tail. */
 export function renderFrames(decodedFrames: number, p: RenderPlan): number {
   return decodedFrames + Math.ceil(p.tailSeconds * p.outRate);
+}
+
+/** A tail that was cut at the longest one kept ends softly (never touches the song itself). */
+export function fadeCutTail(channels: readonly Float32Array[], songFrames: number, p: RenderPlan): void {
+  if (p.tailSeconds < MAX_WIRED_TAIL) return;
+  const n = channels[0]?.length ?? 0, from = Math.max(songFrames, n - Math.round(TAIL_FADE * p.outRate));
+  for (const d of channels) for (let i = from; i < n; i++) d[i] *= (n - 1 - i) / Math.max(1, n - 1 - from);
 }
 
 /**

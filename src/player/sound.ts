@@ -1,6 +1,7 @@
 import { saveLocal } from '@/lib/keepStorage';
 import { useSyncExternalStore } from 'react';
 import { z } from 'zod';
+import { graphActs, GraphSchema } from './graph/effects';
 
 /**
  * Sound settings: EQ, filters and effects (2026-12-10: "an eq, easy to access and use, an effects thing, with
@@ -34,6 +35,8 @@ export const SoundSchema = z.object({
   keepPitch: z.boolean().default(true),
   /** Pitch shift in semitones at the same speed (2026-12-11: "it needs to have a pitch control too"). */
   pitch: z.number().min(-PITCH_MAX).max(PITCH_MAX).default(0),
+  /** Advanced Effects (M15): effects wired as nodes, after the ones above. None: exactly the sliders. */
+  graph: GraphSchema.optional(),
 });
 export type Sound = z.infer<typeof SoundSchema>;
 export const FLAT: Sound = SoundSchema.parse({});
@@ -59,7 +62,7 @@ export const PRESETS: Preset[] = [
 ];
 export function presetValues(id: string): Sound {
   const p = PRESETS.find((x) => x.id === id) ?? PRESETS[0];
-  return SoundSchema.parse({ ...FLAT, ...p.set, preset: p.id, on: true });
+  return { ...SoundSchema.parse({ ...FLAT, ...p.set, preset: p.id, on: true }), graph: undefined }; // (said, so that it goes)
 }
 
 /** Slider position 0-1 <-> frequency on a log scale (what ears hear as even steps). */
@@ -85,7 +88,7 @@ export const reverbSeconds = (room: number) => 0.6 * 10 ** Math.min(1, Math.max(
 
 /** True when the settings change nothing (the UI shows "Flat"). */
 export const isNeutral = (s: Sound) =>
-  s.eq.every((g) => g === 0) && s.lowcut <= LOWCUT.min && s.highcut >= HIGHCUT.max && s.reverb === 0 && s.echo === 0 && s.drive === 0 && s.width === 1 && s.pan === 0 && !s.autoPan && s.speed === 1 && s.pitch === 0;
+  s.eq.every((g) => g === 0) && s.lowcut <= LOWCUT.min && s.highcut >= HIGHCUT.max && s.reverb === 0 && s.echo === 0 && s.drive === 0 && s.width === 1 && s.pan === 0 && !s.autoPan && s.speed === 1 && s.pitch === 0 && !graphActs(s.graph);
 
 const KEY = 'clearsky-music-jukebox-sound-v1';
 function read(): Sound {

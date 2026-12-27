@@ -40,4 +40,14 @@ if (cycles.length > 0) {
   console.error(`[check-chunks] FAIL: circular imports between bundles (the site would crash on load):\n  ${cycles.join('\n  ')}`);
   process.exit(1);
 }
+// M15: the node editor (1.8 MB with its styles) loads only with its own page, never when the app starts.
+const start = new Set();
+const page = readFileSync(join(assets, '..', 'index.html'), 'utf8');
+for (const m of page.matchAll(/assets\/([^"']+\.(?:js|css))["']/g)) start.add(m[1]);
+for (const name of start) for (const dep of graph.get(name) ?? []) start.add(dep);
+const early = [...start].filter((name) => readFileSync(join(assets, name), 'utf8').includes('react-flow__'));
+if (early.length > 0) {
+  console.error(`[check-chunks] FAIL: the node editor is loaded when the app starts, in: ${early.join(', ')} (see manualChunks in vite.config.ts)`);
+  process.exit(1);
+}
 console.log(`[check-chunks] PASS: ${files.length} chunks, no circular static imports`);

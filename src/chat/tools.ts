@@ -1,3 +1,4 @@
+import { graphActs } from '@/player/graph/effects';
 import type { Track } from '@/library/model';
 import { formatDuration } from '@/lib/format';
 import { sectionAt } from '@/sections/sections';
@@ -310,27 +311,29 @@ export async function plan(call: ToolCall, deps: ChatDeps, ctx: ToolCtx): Promis
       const feel = call.args.feel?.join(' + ');
       const text = `Sound: ${feel ? `${feel} (${what.join(', ')})` : what.join(', ')}.`;
       return {
-        kind: 'change', tool: 'tuneSound', summary: text.slice(0, -1), undo: () => deps.restoreSound(before), undone: `Undone: back to ${cur.on ? effectName(cur.preset) : 'effects off'}.`,
+        kind: 'change', tool: 'tuneSound', summary: text.slice(0, -1), undo: () => deps.restoreSound(before), undone: `Undone: back to ${cur.on ? soundName(deps) : 'effects off'}.`,
         apply: async () => (deps.tuneSound(to), deps.log('tuneSound', text.slice(7, -1)), text),
       };
     }
     case 'setEffect': {
       if (deps.soundIsOthers?.()) return OTHERS_SOUND;
       const cur = deps.effect();
+      const own = graphActs(deps.soundNow().graph);
+      const nowName = soundName(deps);
       const before = deps.soundSnapshot();
       const undo = () => deps.restoreSound(before);
-      const undone = `Undone: back to ${cur.on ? effectName(cur.preset) : 'effects off'}.`;
+      const undone = `Undone: back to ${cur.on ? nowName : 'effects off'}.`;
       if (call.args.preset === undefined) {
         const on = call.args.on!;
-        if (on === cur.on) return { kind: 'reply', text: on ? `Effects are already on (${effectName(cur.preset)}).` : 'Effects are already off: this is the original sound.' };
+        if (on === cur.on) return { kind: 'reply', text: on ? `Effects are already on (${nowName}).` : 'Effects are already off: this is the original sound.' };
         return {
           kind: 'change', tool: 'setEffect', summary: on ? 'Effects on' : 'Effects off', undo, undone,
-          apply: async () => (deps.setEffect({ on }), deps.log('setEffect', on ? 'on' : 'off'), on ? `Effects on: ${effectName(cur.preset)}.` : 'Effects off: the original sound.'),
+          apply: async () => (deps.setEffect({ on }), deps.log('setEffect', on ? 'on' : 'off'), on ? `Effects on: ${nowName}.` : 'Effects off: the original sound.'),
         };
       }
       const p = findPreset(call.args.preset);
       if (!p) return { kind: 'error', text: `I don’t know an effect called ${quote(call.args.preset)}. The presets: ${EFFECT_PRESETS.map((e) => e.name).join(', ')}.` };
-      if (cur.preset === p.id && cur.on) return { kind: 'reply', text: p.id === 'flat' ? 'The sound is already Flat (no effects).' : `${p.name} is already on.` };
+      if (cur.preset === p.id && cur.on && !own) return { kind: 'reply', text: p.id === 'flat' ? 'The sound is already Flat (no effects).' : `${p.name} is already on.` };
       return {
         kind: 'change', tool: 'setEffect', summary: `Effect: ${p.name}`, undo, undone,
         apply: async () => (deps.setEffect({ preset: p.id }), deps.log('setEffect', p.name), p.id === 'flat' ? 'Effect: Flat. The sound is back to the original.' : `Effect: ${p.name}.`),
@@ -351,6 +354,13 @@ const CLOSABLE: ScreenPanel[] = ['lyrics', 'queue', 'sound', 'nowPlaying'];
 const PANEL_TEXT: Record<ScreenPanel, string> = { lyrics: 'the lyrics', queue: 'the queue', sound: 'Sound', nowPlaying: 'Now Playing', playlists: 'Playlists', sections: 'song sections' };
 const andList = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 
+/** What is on: the preset, the wired effects, or both. */
+function soundName(deps: ChatDeps): string {
+  const { preset } = deps.effect(), g = deps.soundNow().graph;
+  const wired = graphActs(g) ? (g.name ?? 'your wired effects') : null;
+  return !wired ? effectName(preset) : preset === 'flat' ? wired : `${effectName(preset)} and ${wired}`;
+}
+
 function panelReply(x: ScreenPanel, open: boolean, already: boolean, deps: ChatDeps, ctx: ToolCtx): string {
   if (x === 'sections') return open ? (already ? 'Song sections are already on the seek bar.' : 'Song sections are on the seek bar.') : already ? 'Song sections are already hidden.' : 'Song sections hidden.';
   if (x === 'playlists') {
@@ -368,7 +378,7 @@ function panelReply(x: ScreenPanel, open: boolean, already: boolean, deps: ChatD
     extra = next.length ? ` Next: ${next.map((t) => quote(t.title)).join(', ')}.` : ' Nothing is queued after this song.';
   } else if (x === 'sound') {
     const e = deps.effect();
-    extra = e.on ? ` Effect: ${effectName(e.preset)}.` : ' Effects are off.';
+    extra = e.on ? ` Effect: ${soundName(deps)}.` : ' Effects are off.';
   } else if (x === 'lyrics' && !deps.player().current) extra = ' Play a song to see its lyrics.';
   return `${already ? `${cap} ${x === 'lyrics' ? 'are' : 'is'} already open.` : `Opened ${name}.`}${extra}`;
 }

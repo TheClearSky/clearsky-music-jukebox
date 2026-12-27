@@ -150,6 +150,7 @@ vi.mock('@/together/bytes/flag', async (orig) => ({ ...((await orig()) as object
 vi.mock('@theclearsky/easy-peer-room', () => {
   const snap = { code: 'ROOM1', me: { memberId: 'host' }, status: { kind: 'in-room' }, room: { owner: 'host', members: { host: { id: 'host', name: 'Maya' }, ga: { id: 'ga', name: 'Ravi' } } }, online: new Set(['host', 'ga']), requests: [], departed: new Map() };
   const room = {
+    routeTo: () => [], // (asked every 5 s: a slow run gets that far)
     getSnapshot: () => snap, subscribe: () => () => {}, onPeer: () => () => {}, onStream: () => () => {}, isDirect: () => true, relaysInUse: [], clock: () => ({ rtt: 1, stop() {} }),
     create: async () => 'ROOM1', leave: async () => {}, sendStream: () => ({ stop() {}, peers: [] }),
     channel: (name: string, schema: { safeParse(d: unknown): { success: boolean } }) => {

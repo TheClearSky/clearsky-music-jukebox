@@ -1,0 +1,62 @@
+/* M15 "Advanced Effects": the title card on top (paper, ink frame), the node editor or the list of effects under it. */
+.ae { --ink: #0b0a08; --ink2: #3d362d; --paper: #f4f1e8; --gold: #f4e2a6; position: fixed; inset: 0; z-index: 39; display: flex; flex-direction: column; background: #0a0818; color: var(--paper); font-family: var(--font-ui, system-ui, sans-serif); outline: none; }
+.ae { user-select: none; } /* (Shift and a drag choose effects, not the words on the page) */
+.ae input { user-select: text; }
+.ae-head { margin: 12px 16px 0; padding: 14px 20px 12px; background: linear-gradient(180deg, #f4f1e8, #ece3cf); color: var(--ink); box-shadow: inset 0 0 0 4px #f4f1e8, inset 0 0 0 5.5px var(--ink); border-radius: 3px; }
+.ae-top { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 10px 20px; padding-bottom: 8px; border-bottom: 3px double var(--ink); }
+.ae-title { min-width: 0; }
+.ae-kicker, .ae-label { font: 800 12px/1.2 'Barlow Condensed', 'Arial Narrow', sans-serif; letter-spacing: .22em; text-transform: uppercase; }
+.ae-title h2 { font: 800 24px/1.15 'Shippori Mincho B1', Georgia, serif; overflow-wrap: anywhere; }
+.ae-keys { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ae-key { min-height: 34px; padding: 5px 13px; border: 1.5px solid var(--ink); border-radius: 2px; font-size: 13px; font-weight: 700; color: var(--ink); cursor: pointer; }
+.ae-key.is-main, .ae-key[aria-checked='true'] { background: var(--ink); color: var(--gold); }
+.ae-key:disabled { color: var(--ink2); border-style: dashed; cursor: not-allowed; }
+.ae-name { display: flex; gap: 6px; }
+.ae-name input { width: 170px; min-height: 34px; padding: 4px 8px; background: transparent; border: 0; border-bottom: 1.5px solid var(--ink); color: var(--ink); font-size: 14px; outline: none; }
+.ae-name input::placeholder { color: var(--ink2); }
+.ae-rows { display: grid; gap: 6px; margin-top: 9px; }
+.ae-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ae-label { color: var(--ink2); min-width: 92px; }
+.ae-chip { min-height: 30px; padding: 3px 11px; border: 1px solid var(--ink); border-radius: 2px; font-size: 13px; font-weight: 600; color: var(--ink); cursor: pointer; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ae-chip[aria-pressed='true'] { background: var(--ink); color: var(--gold); }
+.ae-row > span { flex-shrink: 0; }
+.ae-own { display: inline-flex; align-items: center; }
+.ae-x { width: 30px; height: 30px; font-size: 19px; line-height: 1; color: inherit; cursor: pointer; border-radius: 2px; }
+.ae-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 18px; }
+.ae-add { min-height: 34px; padding: 4px 10px; border-radius: 2px; border: 1px solid #d9a93c; background: #14102e; color: var(--gold); font-weight: 700; font-size: 13px; cursor: pointer; }
+.ae select option, .ae select optgroup { background: #14102e; color: #f4f1e8; }
+.ae-hint { font-size: 13px; color: #cfc6e2; flex: 1; min-width: 200px; }
+.ae-problem { font-size: 14px; font-weight: 700; color: #ffd2c9; flex: 1; min-width: 200px; }
+.ae-wait { padding: 30px 20px; color: #cfc6e2; font-size: 15px; }
+.ae-canvas { flex: 1; min-height: 0; position: relative; margin: 0 16px 12px; border: 1px solid rgb(217 169 60 / .45); border-radius: 3px; overflow: hidden; }
+.ae-canvas [class*='rbn:origin-top-left'][class*='rbn:scale-75'] { display: none; } /* (no groups here: nothing to walk through) */
+.ae-canvas ul[class*='rbn:min-w-48'] > li:not(:nth-last-child(2)) { display: none; } /* its right-click menu: only "Add Node" (loops, switches, frames and files are not for sound) */
+.ae-canvas { display: flex; flex-direction: column; }
+.ae-graph { position: relative; flex: 1; min-height: 0; }
+.ae-tools { display: flex; gap: 6px; padding: 7px 8px; background: #0a0818; border-bottom: 1px solid rgb(217 169 60 / .45); }
+.ae-tools button { min-height: 34px; padding: 4px 12px; border: 1px solid rgb(217 169 60 / .7); border-radius: 2px; background: #14102e; color: #f4e2a6; font-size: 13px; font-weight: 700; cursor: pointer; }
+.ae-tools button:disabled { color: #b9b2c9; border-color: rgb(185 178 201 / .4); font-weight: 500; cursor: default; }
+@media (pointer: coarse) { .ae-tools button { min-height: 42px; } }
+.ae-list { flex: 1; min-height: 0; overflow-y: auto; display: grid; align-content: start; gap: 10px; padding: 0 16px 16px; }
+.ae-card { padding: 12px 14px; border: 1px solid rgb(217 169 60 / .4); border-radius: 3px; background: #14102e; }
+.ae-card-h { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+.ae-card h3 { font: 800 17px/1.2 'Shippori Mincho B1', Georgia, serif; color: var(--gold); }
+.ae-card p { font-size: 13px; color: #cfc6e2; }
+.ae-card .ae-x { width: 40px; height: 40px; flex-shrink: 0; }
+.ae-knob { display: grid; grid-template-columns: 104px 1fr 56px; align-items: center; gap: 10px; min-height: 40px; font-size: 13px; }
+.ae-knob input { width: 100%; accent-color: #d9a93c; min-width: 0; }
+.ae-knob output { text-align: right; font-variant-numeric: tabular-nums; color: var(--gold); }
+.ae-knob select { grid-column: 2 / -1; min-height: 34px; background: #0a0818; color: #f4f1e8; border: 1px solid rgb(217 169 60 / .5); border-radius: 2px; padding: 0 8px; }
+.ae :is(button, select):focus-visible, .ae-knob input:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+@media (hover: hover) { :is(.ae-key, .ae-chip):not(:disabled, .is-main, [aria-checked='true'], [aria-pressed='true']):hover, .ae-head .ae-x:hover { background: rgb(11 10 8 / .09); } }
+@media (max-width: 699px) {
+  .ae-head { margin: 8px 8px 0; padding: 12px 14px 10px; }
+  .ae-row { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
+  .ae-label { min-width: 0; margin-right: 4px; white-space: nowrap; flex-shrink: 0; letter-spacing: .12em; }
+  .ae-chip { min-height: 36px; white-space: nowrap; }
+  .ae-key { min-height: 38px; }
+}
+@keyframes ae-in { from { opacity: 0; translate: 0 10px; } }
+.ae:not(.is-ghost) { animation: ae-in .17s ease-out; }
+[data-motion='reduced'] .ae { animation: none; }
+@media (prefers-reduced-motion: reduce) { .px-root:not([data-motion='full']) .ae { animation: none; } }

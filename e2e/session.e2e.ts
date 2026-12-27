@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { join as joinPath } from 'node:path';
-import { closePanel, device, header, join, openPanel, playing, row, rulesBroken, songs, start, together, tone, type Device } from './helpers';
+import { SRC, closePanel, device, header, join, openPanel, playing, row, rulesBroken, songs, start, together, tone, type Device } from './helpers';
 
 /**
  * Listen together on two devices (two browser profiles on one machine, our own relay): the things that broke for real
@@ -132,6 +132,28 @@ test('the guest hears the host’s song and pauses it for everyone; one press is
 
 type Win = { __jukeboxLibrary: { list(): { total: number; rows: { title: string; src: { sid: string }[] }[] }; enqueue(s: string[], w: 'next' | 'end'): boolean; modes(): { repeat: string } | null; queue(): { next: { sid: string; ti: string; h?: boolean }[] } | null } };
 const waiting = (p: Page) => p.evaluate(() => ((window as unknown as Win).__jukeboxLibrary.queue()?.next ?? []).map((x) => `${x.h ? '*' : ''}${x.ti}`));
+
+test('the guest hears the owner’s wired effects (M15), and sees their name read only', async ({ browser }) => {
+  [host, guest] = await Promise.all([device(browser), device(browser)]);
+  const [H, G] = [host.page, guest.page];
+  await songs(H, HOST_SONGS);
+  await join(G, await start(H, 'Desk'), 'Pocket', H);
+  await share(H);
+  await H.locator('.mx-sw button', { hasText: 'Remote' }).filter({ visible: true }).first().click();
+  await row(H, 'Salt Wire').click();
+  await expect(G.locator('.pb .pb-title').first()).toContainText('Salt Wire', { timeout: 30_000 });
+  await H.evaluate(async (src) => {
+    const { READY } = await import(/* @vite-ignore */ `${src}player/graph/ready.ts`);
+    (await import(/* @vite-ignore */ `${src}player/sound.ts`)).sound.set({ on: true, graph: READY.find((r: { graph: { name: string } }) => r.graph.name === 'Chopper').graph });
+  }, SRC);
+  const heard = () => G.evaluate(async (src) => ((await import(/* @vite-ignore */ `${src}player/player.ts`)).heardSound() as { graph?: { name?: string; nodes: { t: string }[] } }).graph ?? null, SRC);
+  await expect.poll(async () => (await heard())?.name, { timeout: 20_000 }).toBe('Chopper');
+  expect((await heard())!.nodes.map((n) => n.t)).toEqual(['tremolo']);
+  await closePanel(G);
+  await G.getByRole('button', { name: /^Sound: equalizer/ }).filter({ visible: true }).click();
+  await expect(G.locator('.er-now')).toContainText('Chopper');
+  await expect(G.locator('.er-open')).toHaveCount(0);
+});
 
 test('Play next is a part of its own in the queue; songs are dragged inside it, into it and out of it', async ({ browser }) => {
   [host, guest] = await Promise.all([device(browser), device(browser)]);

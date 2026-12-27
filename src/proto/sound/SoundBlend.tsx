@@ -1,3 +1,4 @@
+import { EffectsRow } from '@/effects/EffectsRow';
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { EQ_FREQS, EQ_MAX_DB, HIGHCUT, LOWCUT, PRESETS, fmtHz, isNeutral, type Sound } from '@/player/sound';
 import { CTL, TOUCH_PAN_Y, bandKey, dbText, rmsDb, setBand, setPos, shortHz, lockAria, sliderAria, sliderKey, useDrag, useSoundTarget, useSpectrumLoop, useTargetSound, xOfHz, type Ctl, type CtlKey } from './shared';
@@ -152,6 +153,8 @@ export function SoundBlend({ star, lock, effects, presets = 'tiles', v2 = false 
             )}
           </div>
         )}
+
+        {v2 && <EffectsRow />}
 
         <h3 className="xs-h">
           Pitch & speed <span>the lock decides whether speed moves the pitch</span>

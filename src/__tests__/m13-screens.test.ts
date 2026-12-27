@@ -296,16 +296,17 @@ describe('M13 WP-H wiring: powers, Whole and "ask to add"', () => {
     await wait(40);
     expect(a.addAsks()).toEqual([]);
     expect(await h.wantWhole('ga', true)).toBe('asking');
-    await wait(40);
+    await wait(200);
     a.answerWhole('host', false);
-    await wait(40);
+    await vi.waitFor(() => expect(h.wholeState('ga')).toBe('denied'), 5000); // (as long as a busy PC needs)
     expect([h.wholeState('ga'), a.wholeAnswers()]).toEqual(['denied', [{ from: 'host', name: 'Desk', ok: false }]]);
     a.answerWhole('host', true);
-    await wait(40);
+    await vi.waitFor(() => expect(h.wholeState('ga')).toBe('on'), 5000);
     expect(h.wholeState('ga')).toBe('on');
     h.askToAdd('ga', song);
     h.askToAdd('ga', { key: 'nova reed|not mine|45', title: 'Not Mine' });
-    await wait(40);
+    await vi.waitFor(() => expect(a.addAsks()).toHaveLength(1), 5000);
+    await wait(40); // (the second one was refused: it never comes)
     expect(a.addAsks()).toEqual([{ from: 'host', name: 'Desk', ...song }]);
     await a.answerAdd(a.addAsks()[0], false);
     expect([a.addAsks().length, a.shared().size, h.list().total]).toEqual([0, 0, 0]);

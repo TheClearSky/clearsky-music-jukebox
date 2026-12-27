@@ -1,3 +1,4 @@
+import { graphActs } from '@/player/graph/effects';
 import { fold, pop } from '@/ui/motion';
 import { useBack } from '@/lib/back';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -68,11 +69,12 @@ function estimate(fmt: DownloadFormat, seconds: number, rate: number): number {
 }
 
 /** What the settings do to the song, in a few words. */
-function soundSummary(s: Sound, whose: string): string {
+export function soundSummary(s: Sound, whose: string): string {
   if (!s.on) return 'Effects are off: the file will be the original sound.';
   if (isNeutral(s)) return 'Flat: no effects are set, so the file will sound like the original.';
   const preset = PRESETS.find((p) => p.id === s.preset);
-  if (preset) return `With ${whose} sound: ${preset.name}.`;
+  const wired = graphActs(s.graph) && (s.graph.name ?? 'wired effects');
+  if (preset) return `With ${whose} sound: ${!wired ? preset.name : preset.id === 'flat' ? wired : `${preset.name} and ${wired}`}.`;
   const on = [
     s.eq.some((g) => g !== 0) && 'EQ',
     s.lowcut > LOWCUT.min && 'low cut',
@@ -83,6 +85,7 @@ function soundSummary(s: Sound, whose: string): string {
     s.autoPan && 'auto pan',
     s.reverb > 0 && 'reverb',
     s.echo > 0 && 'echo',
+    wired,
   ].filter(Boolean);
   return `With ${whose} sound: Custom${on.length ? ` (${on.join(', ')})` : ''}.`;
 }

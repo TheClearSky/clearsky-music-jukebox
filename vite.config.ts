@@ -54,6 +54,18 @@ function bundledLicenses(inWorker = false): Plugin {
           if (root) roots.add(root);
         }
       }
+      // The node editor ships its own libraries inside its one file: they are found through its package.json, all the way down.
+      const inside = (root: string) => {
+        const { dependencies = {} } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { dependencies?: Record<string, string> };
+        for (const name of Object.keys(dependencies)) {
+          let dir = root, at = join(dir, 'node_modules', name);
+          while (!existsSync(join(at, 'package.json')) && dirname(dir) !== dir) (dir = dirname(dir)), (at = join(dir, 'node_modules', name));
+          if (!existsSync(join(at, 'package.json')) || roots.has(at)) continue;
+          roots.add(at);
+          inside(at);
+        }
+      };
+      for (const root of [...roots]) if (/react-blender-nodes$/.test(root)) inside(root);
       if (inWorker) return roots.forEach((r) => workerRoots.add(r));
       workerRoots.forEach((r) => roots.add(r));
       const entries = [...roots]
@@ -107,6 +119,8 @@ export default defineConfig({
           // a Together surface opens. It comes from npm (node_modules/@theclearsky/easy-peer-room; it was a file: link
           // to ../easy-peer-room until 0.0.1 was published, 2026-12-13); its own dependencies are named here too.
           if (/[\\/](easy-peer-room|trystero|@trystero-p2p|@noble|uqr)[\\/]/.test(id)) return undefined;
+          // M15 the node editor (its own libraries are inside its one file): only with its page ("Advanced Effects").
+          if (/[\\/]react-blender-nodes[\\/]/.test(id)) return undefined;
           return 'vendor';
         },
       },
