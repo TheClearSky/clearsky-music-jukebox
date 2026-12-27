@@ -112,7 +112,7 @@ vi.mock('@/player/fx', () => ({
   probePitch: () => {},
 }));
 vi.mock('@/player/sound', async (original) => ({
-  SoundSchema: (await original<typeof import('@/player/sound')>()).SoundSchema, // (the sync protocol needs it)
+  ...(await original<typeof import('@/player/sound')>()), // (the sync protocol and the chat need its limits)
   FLAT: { on: true, speed: 1, keepPitch: true, preset: 'flat', reverb: 0 },
   sound: {
     get: () => h.snd.value,

@@ -47,7 +47,7 @@
 .tg-field input::placeholder { color: var(--tg-fg2); opacity: 1; }
 /* "Use a relay server" (2026-12-23): the checkbox opens these, in line with its words. */
 .tg-relay { display: flex; flex-direction: column; gap: 10px; }
-.tg-all > .tg-relay { margin: 14px 0; }
+.tg-all > .fold > .fold-in > .tg-relay { margin: 14px 0; }
 .tg-relay > .tg-note { padding-left: 26px; }
 .tg-relay-f { display: flex; flex-direction: column; gap: 12px; padding-left: 26px; }
 .tg-relay-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; }
@@ -145,8 +145,8 @@
 .tg-switch input:checked + .tg-switch-ui::after { transform: translateX(16px); background: var(--tg-btn-fg); }
 .tg-switch input:focus-visible + .tg-switch-ui { outline: 2px solid #6fe3ff; outline-offset: 2px; }
 .tg-switch small { display: block; font-size: 13px; color: var(--tg-fg2); }
-.tg-more summary { cursor: pointer; font: 700 12px/1.2 'Barlow Condensed', sans-serif; letter-spacing: .24em; text-transform: uppercase; color: var(--tg-fg2); padding: 4px 0; }
-.tg-more[open] summary { margin-bottom: 8px; }
+.tg-more > .dis-key { font: 700 12px/1.2 'Barlow Condensed', sans-serif; letter-spacing: .24em; text-transform: uppercase; color: var(--tg-fg2); padding: 4px 0; }
+.tg-more > .fold > .fold-in { padding-top: 8px; }
 .tg-notes { display: flex; flex-direction: column; gap: 8px; }
 .tg-resume { gap: 8px; }
 
@@ -295,11 +295,6 @@
 .tg-seal-people .tg-av.is-away { border: 1.5px dashed var(--tg-ink); }
 .tg-wax { position: absolute; top: -3px; right: -3px; width: 10px; height: 10px; border-radius: 50%; background: var(--tg-wax); box-shadow: 0 0 0 2px #f4f1e8; }
 @container (max-width: 767px) { .tg-seal { top: 10px; right: 64px; padding: 4px 6px; } .tg-seal-w { display: none; } }
-/* M14 (2026-12-19): with 3-4 digits the title card's numeral ran under the seal. The card knows the numeral's size
-   (--rank-w / --rank-h, ProtoA3 useRankSize): on PC the seal keeps 16 px to the numeral's left (no numeral = its old place),
-   on phones it sits under the numeral at the card's right edge (left of a 3-5 digit numeral there is the kicker). */
-.va-titlecard:has(.va-rank) .tg-seal { right: calc(56px + var(--rank-w, 140px)); }
-@container (max-width: 767px) { .va-titlecard:has(.va-rank) .tg-seal { top: calc(22px + var(--rank-h, 40px)); right: 14px; } }
 .tg-strip-ink { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 6px 8px 6px 12px; min-height: 40px; background: var(--tg-ink); color: var(--tg-paper); border-radius: 2px; font-size: 14px;
   flex-wrap: wrap; row-gap: 6px; /* M14 phone survey: at 320 px the knock strip's buttons ran past the title card; they wrap only when they cannot fit */ }
 .tg-strip-ink.is-song { padding-left: 6px; }

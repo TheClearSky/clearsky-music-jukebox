@@ -108,9 +108,9 @@ export function startTemp(s: TempState, p: TempPlaylist, now: number): { state: 
 }
 
 /** Make a recent one current again (the user plays it from its page). Unknown id or already current: unchanged. */
-export function reopenTemp(s: TempState, id: string, now: number): TempState {
+export function reopenTemp(s: TempState, id: string, now: number, /** It may have fallen off the end of Recent since. */ kept?: TempPlaylist): TempState {
   if (s.current?.id === id) return s;
-  const r = s.recent.find((x) => x.id === id);
+  const r = s.recent.find((x) => x.id === id) ?? kept;
   if (!r || r.savedAs) return s;
   const base = endCurrent(s, now);
   return { ...base, current: { ...r, bound: false, pendingSince: now, endedAt: undefined, endedBy: undefined }, recent: base.recent.filter((x) => x.id !== id) };
@@ -245,6 +245,16 @@ export function settleTabs(raw: unknown, open: ReadonlySet<string>, now: number,
   return changed && base ? { v: 1, current: base.current, recent, tabs } : null;
 }
 
+/** Songs that have another key now: in every stored list, each list where it was. */
+export function rekeyTemps(raw: unknown, keys: ReadonlyMap<string, string>): PersistedTemps {
+  const f = rekeyOne(keys);
+  const base = raw && typeof raw === 'object' ? (raw as PersistedTemps) : null;
+  const tabs = parseTabs(raw);
+  return { v: 1, current: base?.current ? f(base.current) : null, recent: storedRecent(raw).map(f), tabs: Object.fromEntries(Object.entries(tabs).map(([id, t]) => [id, { ...t, current: t.current && f(t.current) }])) };
+}
+const rekeyOne = (keys: ReadonlyMap<string, string>) => (p: TempPlaylist): TempPlaylist =>
+  p.items.some((k) => keys.has(k)) || keys.has(p.seedKey ?? '') ? { ...p, items: [...new Set(p.items.map((k) => keys.get(k) ?? k))], seedKey: p.seedKey && (keys.get(p.seedKey) ?? p.seedKey) } : p;
+
 /* ---------------- store ---------------- */
 
 export type TempDeps = {
@@ -339,8 +349,8 @@ export function createTempPlaylists(deps: TempDeps) {
       set(r.state);
       return r.id;
     },
-    reopen(id: string) {
-      set(reopenTemp(state, id, now()));
+    reopen(id: string, kept?: TempPlaylist) {
+      set(reopenTemp(state, id, now(), kept));
     },
     reconcile(q: PlayingList) {
       if (!state.ready) return;
@@ -348,6 +358,13 @@ export function createTempPlaylists(deps: TempDeps) {
     },
     remove(id: string) {
       set(removeRecent(state, id));
+    },
+    rekey(keys: ReadonlyMap<string, string>): Promise<void> {
+      const f = rekeyOne(keys);
+      const next = { ...state, current: state.current && f(state.current), recent: state.recent.map(f) };
+      set(next, false);
+      if (state.ready && !demo) saving = saving.then(() => (deps.update ? deps.update((raw) => rekeyTemps(raw, keys)) : deps.write(toPersisted(next)))).catch(() => {});
+      return saving;
     },
     /** Save as a normal playlist named `name` (the temp name when blank). */
     async save(id: string, name: string): Promise<{ id: string; name: string } | null> {

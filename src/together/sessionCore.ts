@@ -146,6 +146,8 @@ type LiveBase = {
   loggedLink?: string;
   /** M13 WP-A/B: the byte transport + session cache, attached lazily. */
   bytes?: Promise<SessionBytes | null>;
+  /** Watches the remote queue, for the question at the end (set once the library is there). */
+  left?: typeof import('./leftover');
   /** M13 WP-C: the session library index (host) / list, shares, Whole search (every member). */
   library?: Promise<SessionLibrary | null>;
   /** M13 WP-G: this tab is the session's active one (released when it ends). */

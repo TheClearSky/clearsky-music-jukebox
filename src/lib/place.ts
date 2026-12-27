@@ -21,12 +21,17 @@ export type Place = {
   /** The remote mix page: whose library is shown (a member id). */
   where?: string | null;
   mixQ?: string;
+  /** More like this (a song's key) or Sounds like your words, open over the page. */
+  view?: { kind: 'similar'; seedKey: string } | { kind: 'describe'; text: string } | null;
 };
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
 const side = (v: unknown) => (v === 'local' || v === 'remote' ? v : undefined);
 const lists = (v: unknown): Record<string, string[]> | undefined =>
   isObj(v) ? Object.fromEntries(Object.entries(v).filter((e): e is [string, string[]] => Array.isArray(e[1]) && e[1].every((x) => typeof x === 'string'))) : undefined;
+
+const viewOf = (v: unknown): Place['view'] =>
+  !isObj(v) ? null : v.kind === 'similar' && str(v.seedKey) ? { kind: 'similar', seedKey: v.seedKey as string } : v.kind === 'describe' && str(v.text) ? { kind: 'describe', text: v.text as string } : null;
 
 /** Bad or old data is dropped field by field. */
 export function parsePlace(raw: string | null): Place {
@@ -41,7 +46,7 @@ export function parsePlace(raw: string | null): Place {
   const list = isObj(v.list) && str(v.list.id) !== undefined ? { id: v.list.id as string, q: str(v.list.q) ?? '', f: lists(v.list.f) ?? {} } : undefined;
   return {
     tab: str(v.tab), artist: str(v.artist) ?? null, open, q: str(v.q) ?? '', filters: lists(v.filters), list, np: v.np === true, sentence: v.sentence === true,
-    scroll: typeof v.scroll === 'number' && v.scroll > 0 ? v.scroll : undefined, side: side(v.side), heard: side(v.heard), where: str(v.where) ?? null, mixQ: str(v.mixQ) ?? '',
+    scroll: typeof v.scroll === 'number' && v.scroll > 0 ? v.scroll : undefined, side: side(v.side), heard: side(v.heard), where: str(v.where) ?? null, mixQ: str(v.mixQ) ?? '', view: viewOf(v.view),
   };
 }
 

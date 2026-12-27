@@ -1,3 +1,4 @@
+import { fold } from '@/ui/motion';
 import { useState } from 'react';
 import { useModelStatus } from '@/models/manager';
 import { formatBytes } from '@/models/registry';
@@ -35,7 +36,7 @@ export function LyricsModelSwitch() {
         <input type="checkbox" role="switch" checked={p.lyricsModel} onChange={(e) => change(e.target.checked)} className="px-switch" />
       </label>
       {offer !== null && !p.lyricsModel && (
-        <div className="flex flex-wrap items-center gap-2 pb-2 text-xs text-lilac" role="group" aria-label="Downloaded lyrics model">
+        <div ref={fold} className="flex flex-wrap items-center gap-2 pb-2 text-xs text-lilac" role="group" aria-label="Downloaded lyrics model">
           <span className="text-paper">Delete the downloaded Whisper model ({formatBytes(offer)})?</span>
           <button type="button" disabled={busy} className="px-pill !px-3 !py-1 text-xs" onClick={() => (setBusy(true), void deleteWhisper().finally(() => (setBusy(false), setOffer(null))))}>
             {busy ? 'Deleting…' : 'Delete'}

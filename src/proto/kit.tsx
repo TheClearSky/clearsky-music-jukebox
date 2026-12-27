@@ -1,30 +1,38 @@
+import { useRefusal } from '@/together/may';
 /**
  * M3 R3 prototype kit: the working pieces every app-shell prototype shares (data, search, rows, queue, preferences,
  * transport, stage). The prototypes differ in layout, navigation and skin; the behaviour lives here once.
- * New MIT code written to the ClearSky rules (design-lessons-clearsky.md); nothing copied.
+ * New code written to the ClearSky rules (design-lessons-clearsky.md); nothing copied.
  */
+import { Fold } from '@/ui/Fold';
+import { fold as folds, pop, quietly, useBoth } from '@/ui/motion';
 import { useBack } from '@/lib/back';
-import { QueueList, type QSong } from './QueueList';
+import { NextRound, NowCard, QueueList, type QSong } from './QueueList';
 import { QuickKey, QuickKeys } from './quick';
 import { paletteVars, useNowPalette } from '@/theme/nowPalette';
-import { Fragment, lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, Fragment, lazy, Suspense, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { canLinkFolders, pickFolder } from '@theclearsky/easy-folder-management-ui';
-import { collections, useCollections } from '@/collections/collections';
+import { collections, describeSongsWith, useCollections } from '@/collections/collections';
 import { settleClosedTabs, tempPlaylists } from '@/collections/tempPlaylists';
 import { linkTempPlaylists } from '@/collections/tempPlayerLink';
+import { linkQueueHistory } from '@/collections/queueHistoryLink';
+import { queueHistory } from '@/collections/queueHistory';
+import { MissingRow, playables } from '@/collections/missingRows';
+import { infoOf, isMissing } from '@/library/missing';
 import { AddToPlaylistDialog } from '@/collections/CollectionsViews';
 import { formatDuration } from '@/lib/format';
 import type { Track } from '@/library/model';
 import type { StageVariant } from '@/stage/variants';
 import { searchTracks, trackId } from '@/library/search';
-import { library, libraryStore, useLibrary, useScanning, useScanProgress, type LinkResult } from '@/library/store';
+import { KEPT_ID, library, libraryStore, useLibrary, useScanning, useScanProgress, type LinkResult } from '@/library/store';
 import { Cover } from '@/library/ui/Cover';
 import { groupArtists, sortByTitle, type ArtistGroup } from '@/library/ui/groups';
 import { VirtualList } from '@/library/ui/VirtualList';
 import type { ListDrag } from '@/library/ui/listDrag';
+import type { GroupHead } from '@/library/listOrder';
 import { playlistsView } from '@/collections/playlistsView';
-import { forgetClosedTabs, handlePlayerKey, player, recoverCheckpoint, restoreResume, useCurrentId, usePlayer, usePlayerSel, useOwnQueue, useQueue, useTrack, type ListOpts } from '@/player/player';
+import { forgetClosedTabs, handlePlayerKey, player, recoverCheckpoint, restoreResume, useCurrentId, usePlayer, usePlayerSel, usePlaying, useOwnQueue, useQueue, useTrack, type ListOpts } from '@/player/player';
 import { queueView, type ListOrigin } from '@/player/queue';
 import { listOrders } from '@/library/listOrder';
 import { useQueueName } from '@/collections/tempPlayerLink';
@@ -40,9 +48,10 @@ import { ChatSettings } from '@/chat/ui/ChatSettings';
 import { soundView } from '@/understand/ui/view';
 import { StageHost } from '@/stage/StageHost';
 import { openDownload } from '@/download/open';
+import { openAbout } from '@/understand/ui/openAbout';
 import { useDecks, type DeckModes } from './deck';
 import { GuestTag } from '@/together/ui/GuestTag';
-import { sessionLib, useRemoteKeys } from '@/together/sessionLib';
+import { sessionLib, useNoOwnSongs, useRemoteKeys } from '@/together/sessionLib';
 import { SESSION_FOLDER } from '@/player/sessionTrack';
 import { nextLen } from '@/player/line';
 import { RemoteEmptyLink } from '@/together/ui/RemoteCard';
@@ -57,13 +66,24 @@ export type { ArtistGroup, Track };
 /* ---------------- boot + data ---------------- */
 
 let booted = false;
+let named: { tracks: readonly Track[]; by: Map<string, Track> } | null = null;
+/** What the library knows of a song (written down with every playlist it is in). */
+function songInfo(key: string) {
+  const { tracks } = libraryStore.get();
+  if (named?.tracks !== tracks) named = { tracks, by: new Map(tracks.map((t) => [t.trackKey, t])) };
+  const t = named.by.get(key);
+  return t && infoOf(t);
+}
 /** Load the library, recover a crashed play, restore the paused queue, load likes/playlists; keyboard shortcuts. */
 export function useBoot() {
   useEffect(() => {
     if (!booted) {
       booted = true;
-      void listOrders.load().then(() => library.load()).then(() => recoverCheckpoint()).then(() => restoreResume()).then(() => startUnderstanding());
+      void listOrders.load().then(() => library.load()).then(() => recoverCheckpoint()).then(() => restoreResume()).then(() => void collections().learn()).then(() => startUnderstanding());
+      describeSongsWith(songInfo);
       void collections().load();
+      void queueHistory().load();
+      linkQueueHistory();
       // M5 temporary playlists: stored ones, then follow the player (a List change or its end ends the current one).
       void tempPlaylists().load();
       linkTempPlaylists();
@@ -132,6 +152,17 @@ export function useData() {
   return { lib, ...derive(lib.tracks) };
 }
 
+const artistKeys = new WeakMap<readonly ArtistGroup[], Set<string>>(); // (every row asks)
+/** Does this device have a page for that artist? (A song of the remote mix can name one it does not know.) */
+export function useHasArtist() {
+  const { artists } = useData();
+  let keys = artistKeys.get(artists);
+  if (!keys) artistKeys.set(artists, (keys = new Set(artists.map((a) => a.key))));
+  return (name: string) => keys.has(name.toLowerCase());
+}
+/** The artist whose page is open: "Go to" leaves that one out. */
+export const ArtistOpen = createContext<string | null>(null);
+
 const fold = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
 
 /** Songs (MiniSearch, fuzzy + prefix) and artists (name contains every word) for a query. */
@@ -157,17 +188,21 @@ const DEFAULT_ORIGINS: Partial<Record<SourceKind, ListOrigin>> = { songs: 'all',
 const listOpts = (source: SourceKind, o: ListOpts = {}): ListOpts => ({ label: o.label ?? DEFAULT_LABELS[source] ?? 'This list', origin: o.origin ?? DEFAULT_ORIGINS[source] ?? 'other' });
 
 /** A tap on song `i` of a list. A one-song search tap while music plays is queued next (D4) and says so. */
-export function play(list: readonly Track[], i: number, source: SourceKind, o?: ListOpts) {
+export function play(all: readonly Track[], at: number, source: SourceKind, o?: ListOpts) {
+  const list = playables(all);
+  const i = list === all ? at : list.indexOf(all[at]);
   void player.playList(list.map(trackId), i, source, listOpts(source, o)).then((r) => {
     if (r === 'queued' && list[i]) toast(`“${list[i].title}” ${nextWords()}`);
   });
 }
 /** The Shuffle pill: this list, shuffle on, a random song first. */
-export function shufflePlay(list: readonly Track[], source: SourceKind, o?: ListOpts) {
+export function shufflePlay(all: readonly Track[], source: SourceKind, o?: ListOpts) {
+  const list = playables(all);
   if (list.length) void player.playAll(list.map(trackId), true, source, listOpts(source, o));
 }
 /** The Play pill: this list from the top, shuffle off. */
-export function playInOrder(list: readonly Track[], source: SourceKind, o?: ListOpts) {
+export function playInOrder(all: readonly Track[], source: SourceKind, o?: ListOpts) {
+  const list = playables(all);
   if (list.length) void player.playAll(list.map(trackId), false, source, listOpts(source, o));
 }
 /** Play next / Add to queue, on the queue this device is on (Local or Remote), and the words for it. */
@@ -184,7 +219,8 @@ function nextWords(): string {
   return n > 0 ? `plays next, after ${n === 1 ? 'the one' : `the ${n}`} you queued before` : 'plays next';
 }
 /** All songs of a list on screen, to the end of the queue. */
-export function queueMany(list: readonly Track[]) {
+export function queueMany(all: readonly Track[]) {
+  const list = playables(all);
   const { before, remote, n } = player.addMany(list.map(trackId));
   if (remote) return; // (the session says so itself)
   if (!n) return toast('It is playing now');
@@ -206,8 +242,9 @@ export function queueMany(list: readonly Track[]) {
  *    (`px-vt-flat`, proto.css), so it fades with the page under the scrim instead of above it. The Queue / Sound cards
  *    and Now Playing keep their names (their rise and sink) and are painted above the page, where they belong.
  */
-const OVERLAY = '.pb-scrim, .cv-add-scrim, .ly-pop, .ly-pop-scrim, .ly-sheet, .fx-pop, .px-menu, .fx-sheet, .fx-palette, .snd-page, [aria-modal="true"]';
-const IN_PLACE = '.fx-pop, .px-menu, .fx-sheet, .fx-palette, .cv-add';
+// (not one that is on its way out: ui/motion.ts)
+const OVERLAY = ':is(.pb-scrim, .cv-add-scrim, .ly-pop, .ly-pop-scrim, .ly-sheet, .fx-pop, .px-menu, .fx-sheet, .fx-palette, .snd-page, [aria-modal="true"]):not(.is-ghost, .is-ghost *)';
+const IN_PLACE = ':is(.fx-pop, .px-menu, .fx-sheet, .fx-palette, .cv-add):not(.is-ghost, .is-ghost *)';
 const FLAT = 'px-vt-flat';
 let running: Promise<unknown> | null = null;
 export function go(update: () => void) {
@@ -218,7 +255,7 @@ export function go(update: () => void) {
   const overlay = () => document.querySelector(OVERLAY) !== null;
   html.classList.toggle(FLAT, overlay());
   const vt = d.startViewTransition(() => {
-    flushSync(update);
+    quietly(() => flushSync(update)); // (this transition moves everything: nothing unfolds on its own inside it)
     if (overlay()) html.classList.add(FLAT);
   });
   // A skipped transition rejects `ready` ("Transition was skipped"); that is expected, not an error.
@@ -296,16 +333,19 @@ export function Toaster({ className }: { className?: string }) {
     if (!el || !document.documentElement.classList.contains('toast-clear')) return;
     // the bar's phone row is in the DOM at every width but shown only on phones (phone.css)
     const row = el.closest('.px-root')?.querySelector<HTMLElement>('.pb-phone');
-    const bar = row?.offsetHeight ? row.parentElement : null;
+    // ("Queue ends after this song" stands on the bar, on every width: the toast goes above it, its keys stay free)
+    const card = el.closest('.px-root')?.querySelector<HTMLElement>('.pb .mlt-end:not([inert])');
+    const bar = row?.offsetHeight ? row.parentElement : (card?.closest<HTMLElement>('.pb') ?? null);
     const host = el.offsetParent as HTMLElement | null;
     if (!bar || !host || !bar.offsetHeight || !host.offsetHeight) return;
     const scale = host.getBoundingClientRect().height / host.offsetHeight;
-    const clear = (host.getBoundingClientRect().bottom - bar.getBoundingClientRect().top) / scale + 16;
+    const clear = (host.getBoundingClientRect().bottom - bar.getBoundingClientRect().top) / scale + 16 + (card ? card.offsetHeight + 12 : 0);
     if (clear > (parseFloat(getComputedStyle(el).bottom) || 0)) el.style.bottom = `${clear}px`;
   }, [msg]);
+  const toastRef = useBoth(box, pop);
   if (!msg) return null;
   return (
-    <div ref={box} role="status" aria-live="polite" className={`px-toast ${msg.action ? 'has-act' : ''} ${className ?? ''}`} key={msg.n}
+    <div ref={toastRef} role="status" aria-live="polite" className={`px-toast ${msg.action ? 'has-act' : ''} ${className ?? ''}`} key={msg.n}
       style={{ animationDuration: `${toastMs(msg)}ms` }}>
       {msg.action ? <span className="px-toast-msg">{msg.text}</span> : msg.text}
       {msg.action && (
@@ -357,8 +397,9 @@ export const I = {
 export function PlayButton({ size = 44, className }: { size?: number; className?: string }) {
   const playing = usePlayerSel((s) => s.playing);
   const has = usePlayerSel((s) => s.track !== null);
+  const no = useRefusal()('toggle');
   return (
-    <button type="button" aria-label={playing ? 'Pause' : 'Play'} disabled={!has} onClick={() => void player.toggle()} className={`px-play ${className ?? ''}`} style={{ width: size, height: size }}>
+    <button type="button" aria-label={playing ? 'Pause' : 'Play'} title={no} disabled={!has} onClick={() => void player.toggle()} className={`px-play ${no ? 'is-dim' : ''} ${className ?? ''}`} style={{ width: size, height: size }}>
       {playing ? <I.pause size={size * 0.42} /> : <I.play size={size * 0.42} className="translate-x-[1px]" />}
     </button>
   );
@@ -378,12 +419,13 @@ export function Transport({ size = 44, extras = true, minimal = false, className
   const m = useModes();
   const next = () => void player.next();
   const prev = () => void player.prev();
-  const skip = 'px-ibtn';
+  const no = useRefusal()('next-song');
+  const skip = `px-ibtn${no ? ' is-dim' : ''}`;
   if (minimal)
     return (
       <div className={`flex items-center gap-1 ${className ?? ''}`}>
         <PlayButton size={size} />
-        <button type="button" aria-label="Next" onClick={next} className={skip}>
+        <button type="button" aria-label="Next" title={no} onClick={next} className={skip}>
           <I.next size={20} />
         </button>
       </div>
@@ -395,11 +437,11 @@ export function Transport({ size = 44, extras = true, minimal = false, className
           <I.shuffle size={18} />
         </button>
       )}
-      <button type="button" aria-label="Previous" onClick={prev} className={skip}>
+      <button type="button" aria-label="Previous" title={no} onClick={prev} className={skip}>
         <I.prev size={20} />
       </button>
       <PlayButton size={size} />
-      <button type="button" aria-label="Next" onClick={next} className={skip}>
+      <button type="button" aria-label="Next" title={no} onClick={next} className={skip}>
         <I.next size={20} />
       </button>
       {extras && m && <RepeatButton />}
@@ -438,6 +480,7 @@ export function Seek({ times = true, className }: { times?: boolean; className?:
   // starts everybody.
   const [drag, setDrag] = useState<number | null>(null);
   const late = p.sessionMode;
+  const no = useRefusal()('seek');
   const commit = () => late && drag !== null && (player.seek(drag), setDrag(null));
   // Before the file loads (a restored, paused song) the element has no duration yet: use the tags'.
   const dur = p.duration || (p.track ? p.track.durationMs / 1000 : 0);
@@ -446,7 +489,7 @@ export function Seek({ times = true, className }: { times?: boolean; className?:
   return (
     <div className={`flex items-center gap-2 text-[11px] tabular-nums text-lilac ${className ?? ''}`}>
       {times && <span className="w-9 text-right">{formatDuration(p.position * 1000)}</span>}
-      <input type="range" aria-label="Seek" min={0} max={dur} step={0.5} value={pos} onChange={(e) => (late ? setDrag(Number(e.target.value)) : player.seek(Number(e.target.value)))} onPointerUp={commit} onKeyUp={commit} onBlur={commit} className="px-seek flex-1" style={{ ['--pct' as string]: `${pct}%` }} />
+      <input type="range" aria-label="Seek" title={no} min={0} max={dur} step={0.5} value={pos} onChange={(e) => (late ? setDrag(Number(e.target.value)) : player.seek(Number(e.target.value)))} onPointerUp={commit} onKeyUp={commit} onBlur={commit} className={`px-seek flex-1${no ? ' is-dim' : ''}`} style={{ ['--pct' as string]: `${pct}%` }} />
       {times && <span className="w-9">{formatDuration(dur * 1000)}</span>}
     </div>
   );
@@ -491,8 +534,11 @@ export const openAddToPlaylist = (t: Track, opener?: HTMLElement | null) => open
 export function SongMenu({ t, onArtist }: { t: Track; onArtist?: (name: string) => void }) {
   const [open, setOpen] = useState<null | { root: HTMLElement; x: number; y: number; up: boolean; room: number }>(null);
   const { likes, playlists } = useCollections();
+  const hasArtist = useHasArtist();
+  const artistOpen = useContext(ArtistOpen);
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  const menuRef = useBoth(menu, pop);
   useBack(!!open, () => setOpen(null));
   useEffect(() => {
     if (!open) return;
@@ -544,7 +590,7 @@ export function SongMenu({ t, onArtist }: { t: Track; onArtist?: (name: string) 
       </button>
       {open &&
         createPortal(
-        <div ref={menu} role="menu" aria-label={`Actions for ${t.title}`} className={`px-menu ${open.up ? 'is-up' : ''}`} style={{ ...(open.up ? { right: open.x, bottom: open.y + 4 } : { right: open.x, top: open.y + 4 }), maxWidth: `calc(100cqw - ${Math.round(open.x) + 8}px)`, maxHeight: open.room, overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
+        <div ref={menuRef} role="menu" aria-label={`Actions for ${t.title}`} className={`px-menu ${open.up ? 'is-up' : ''}`} style={{ ...(open.up ? { right: open.x, bottom: open.y + 4 } : { right: open.x, top: open.y + 4 }), maxWidth: `calc(100cqw - ${Math.round(open.x) + 8}px)`, maxHeight: open.room, overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
           {ses?.only ? sesLines : <>
           {item('Play now', () => void player.playNow(trackId(t)))}
           {item('Play next', () => queueSong(t, true))}
@@ -565,13 +611,14 @@ export function SongMenu({ t, onArtist }: { t: Track; onArtist?: (name: string) 
           {item('Start radio', () =>
             void understanding
               .startRadio(t.trackKey)
-              .then((r) => toast(r.songs ? `${r.label}: ${r.songs} songs, more as it plays` : `${r.label}: songs join as they are measured`))
+              .then((r) => !r.asked && toast(r.songs ? `${r.label}: ${r.songs} songs, more as it plays` : `${r.label}: songs join as they are measured`))
               .catch((e: unknown) => toast(e instanceof Error ? e.message : String(e))),
           )}
           {item('Download with effects…', () => openDownload(t, open.root))}
+          {item('About this song', () => openAbout(t, btn.current))}
           {sesLines}
           </>}
-          {onArtist && [t.artist, ...t.featuring].map((a) => <Fragment key={a}>{item(`Go to ${a}`, () => onArtist(a))}</Fragment>)}
+          {onArtist && [t.artist, ...t.featuring].filter((a) => a.toLowerCase() !== artistOpen && hasArtist(a)).map((a) => <Fragment key={a}>{item(`Go to ${a}`, () => onArtist(a))}</Fragment>)}
         </div>,
           open.root,
         )}
@@ -594,10 +641,11 @@ const RingsIcon = ({ size, on }: { size: number; on: boolean }) => (
  *  remote mix, add to remote queue, etc on my local songs and places"). Nothing without a session. */
 export function RemoteAdd({ t, size = 18, className = '' }: { t: Track; size?: number; className?: string }) {
   const on = useRemoteKeys();
+  const noOwn = useNoOwnSongs();
   if (!on || t.folderId === SESSION_FOLDER) return null;
   const there = on.inMix(t);
   return (
-    <button type="button" aria-label={there ? `${t.title} is in the remote mix` : `Add ${t.title} to the remote mix`} title={there ? 'In the remote mix' : 'Add to remote mix'} aria-pressed={there} onClick={(e) => (e.stopPropagation(), on.add([t], there ? null : 'end', e.currentTarget))} className={`px-ibtn ${there ? 'is-gold' : ''} ${className}`}>
+    <button type="button" aria-label={there ? `${t.title} is in the remote mix` : `Add ${t.title} to the remote mix`} title={there ? 'In the remote mix' : 'Add to remote mix'} aria-pressed={there} onClick={(e) => (e.stopPropagation(), on.add([t], there ? null : 'end', e.currentTarget))} className={`px-ibtn ${there ? 'is-gold' : ''} ${noOwn && !there ? 'is-dim' : ''} ${className}`}>
       <RingsIcon size={size} on={there} />
     </button>
   );
@@ -607,14 +655,17 @@ export function RemoteAdd({ t, size = 18, className = '' }: { t: Track; size?: n
 function RowKeys({ t, playing }: { t: Track; playing: boolean }) {
   const on = useRemoteKeys();
   const d = useDecks();
+  const noOwn = useNoOwnSongs();
   if (t.folderId === SESSION_FOLDER) return null;
   const far = d.connected && d.side === 'remote';
+  const no = useRefusal(true);
   const there = !!on?.inMix(t);
+  const out = noOwn && !there;
   return (
     <>
       {(!playing || (on && !far)) && (
-        <QuickKeys title={t.title} now={() => void player.playNow(trackId(t))} next={() => queueSong(t, true)} end={() => queueSong(t, false)}>
-          {on && !far && <QuickKey icon={<RingsIcon size={18} on={there} />} word={there ? 'In remote mix' : 'Add to remote'} title={t.title} on={there} onClick={(el) => on.add([t], there ? null : 'end', el)} />}
+        <QuickKeys title={t.title} dim={far ? { now: out || !!no('now'), next: out || !!no('next'), end: out || !!no('add') } : undefined} now={() => void player.playNow(trackId(t))} next={() => queueSong(t, true)} end={() => queueSong(t, false)}>
+          {on && !far && <QuickKey icon={<RingsIcon size={18} on={there} />} word={there ? 'In remote mix' : 'Add to remote'} title={t.title} on={there} dim={out} onClick={(el) => on.add([t], there ? null : 'end', el)} />}
         </QuickKeys>
       )}
       {!far && <RemoteAdd t={t} className="ss-narrow" />}
@@ -624,6 +675,7 @@ function RowKeys({ t, playing }: { t: Track; playing: boolean }) {
 
 export function SongRow({ t, index, onPlay, onArtist, showIndex = true, extra, lead, tail, current, grip }: { /** The row can be dragged (listDrag.ts). */ grip?: boolean; /** It plays, though not from this row's own entry (the remote mix while the host plays its own playlist). */ current?: boolean; t: Track; index: number; onPlay: () => void; onArtist?: (name: string) => void; showIndex?: boolean; extra?: ReactNode; lead?: ReactNode; tail?: ReactNode }) {
   const isCur = useCurrentId() === trackId(t) || !!current;
+  if (isMissing(t)) return <MissingRow t={t} index={index} />;
   return (
     // Enter plays the row; Space is left to the player's play / pause (2026-12-18: a clicked row kept focus and Space replayed it).
     <div role="button" tabIndex={0} onClick={onPlay} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), onPlay())} className={`px-row ${index % 2 ? 'is-odd' : ''} ${isCur ? 'is-current' : ''}`}>
@@ -646,18 +698,29 @@ export function SongRow({ t, index, onPlay, onArtist, showIndex = true, extra, l
   );
 }
 
-export function SongList({ tracks, source, onArtist, className, empty = 'No songs.', label, origin, head, before, drag }: { drag?: ListDrag; before?: () => void; tracks: readonly Track[]; source: SourceKind; onArtist?: (name: string) => void; className?: string; empty?: string; label?: string; origin?: ListOrigin; /** M14: content that scrolls away with the rows (VirtualList `head`). */ head?: ReactNode }) {
+type ListItem = { t: Track; i: number } | { h: GroupHead };
+/** A group's name above its songs, as tall as a row. */
+const GroupRow = ({ h }: { h: GroupHead }) => (
+  <div className="px-group">
+    <h3>{h.name}</h3>
+    {h.note && <span className="px-group-note">{h.note}</span>}
+    <span className="px-group-n">{h.n} {h.n === 1 ? 'song' : 'songs'}</span>
+  </div>
+);
+
+/** `heads`: the groups the songs are in (listOrder.ts `groupSongs`); `tracks` already stand in that order. */
+export function SongList({ tracks, source, onArtist, className, empty = 'No songs.', label, origin, head, before, drag, heads }: { heads?: readonly GroupHead[]; drag?: ListDrag; before?: () => void; tracks: readonly Track[]; source: SourceKind; onArtist?: (name: string) => void; className?: string; empty?: string; label?: string; origin?: ListOrigin; /** M14: content that scrolls away with the rows (VirtualList `head`). */ head?: ReactNode }) {
   // While a scan adds songs, a list scrolled down keeps its top row in place (VirtualList `anchor`).
   const scanning = useScanning();
+  const items = useMemo<readonly ListItem[]>(() => (heads?.length ? heads.flatMap((h) => [{ h }, ...tracks.slice(h.at, h.at + h.n).map((t, j) => ({ t, i: h.at + j }))]) : tracks.map((t, i) => ({ t, i }))), [tracks, heads]);
   if (tracks.length === 0) return <>{head}<p className="p-6 text-sm text-lilac">{empty}</p></>;
-  return <VirtualList items={tracks} rowHeight={56} className={className ?? 'h-full'} itemKey={trackId} anchor={scanning} head={head} drag={drag} render={(t, i) => <SongRow grip={!!drag} t={t} index={i} onPlay={() => (before?.(), play(tracks, i, source, { label, origin }))} onArtist={onArtist} />} />;
+  return <VirtualList items={items} rowHeight={56} className={className ?? 'h-full'} itemKey={(x) => ('h' in x ? `group:${x.h.key}` : trackId(x.t))} anchor={scanning} head={head} drag={drag} render={(x) => 'h' in x ? <GroupRow h={x.h} /> : <SongRow grip={!!drag} t={x.t} index={x.i} onPlay={() => (before?.(), play(tracks, x.i, source, { label, origin }))} onArtist={onArtist} />} />;
 }
 
 /** "Play" + "Shuffle" pills for a list header ("Play these N" while the music plays a different List: H3). */
 /** `run` (M13 WP-H): the session's songs start in the session's queue instead of this device's. */
 export function PlayAll({ tracks, source, className, label, origin, these, run, before }: { tracks: readonly Track[]; source: SourceKind; className?: string; label?: string; origin?: ListOrigin; these?: boolean; run?: (shuffle: boolean) => void; /** Just before it plays (a recent temporary playlist becomes the current one). */ before?: () => void }) {
-  const n = tracks.length;
-  const rem = useRemoteKeys();
+  const n = playables(tracks).length;
   const o = { label, origin };
   return (
     <div className={`flex gap-2 ${className ?? ''}`}>
@@ -667,12 +730,22 @@ export function PlayAll({ tracks, source, className, label, origin, these, run, 
       <button type="button" disabled={!n} onClick={() => (run ? run(true) : (before?.(), shufflePlay(tracks, source, o)))} className="px-pill">
         <I.shuffle size={14} /> {these ? `Shuffle these ${n}` : 'Shuffle'}
       </button>
-      {rem && !run && !these && (
-        <button type="button" disabled={!n} onClick={(e) => rem.add(tracks, 'end', e.currentTarget)} className="px-pill shrink-0" title="Everyone in the session can then play these">
-          <RingsIcon size={16} on={false} /> Add all to remote
-        </button>
-      )}
+      {!run && !these && <AddAllRemote tracks={tracks} />}
     </div>
+  );
+}
+
+/** While listening together: a whole list into the remote mix. Nothing without a session. */
+export function AddAllRemote({ tracks, className = 'px-pill shrink-0', short }: { tracks: readonly Track[]; className?: string; short?: boolean }) {
+  const rem = useRemoteKeys();
+  const noOwn = useNoOwnSongs();
+  if (!rem) return null;
+  const here = playables(tracks);
+  const dim = noOwn && here.some((t) => !rem.inMix(t));
+  return (
+    <button type="button" disabled={!here.length} onClick={(e) => (e.stopPropagation(), rem.add([...here], 'end', e.currentTarget))} className={`${className}${dim ? ' is-dim' : ''}`} title="Everyone in the session can then play these">
+      <RingsIcon size={16} on={false} /> {short ? 'To remote' : 'Add all to remote'}
+    </button>
   );
 }
 
@@ -682,12 +755,13 @@ export function PlayAll({ tracks, source, className, label, origin, these, run, 
  */
 export function ArtistLinks({ t, onArtist, className = '' }: { t: Track; onArtist?: (name: string) => void; className?: string }) {
   const names = [t.artist, ...t.featuring];
+  const hasArtist = useHasArtist();
   return (
     <span className={className}>
       {names.map((a, i) => (
         <Fragment key={a}>
           {i > 0 && ', '}
-          {onArtist ? (
+          {onArtist && hasArtist(a) ? (
             <button type="button" onClick={() => onArtist(a)} className="px-alink" aria-label={`Go to ${a}`}>
               {a}
             </button>
@@ -722,12 +796,15 @@ export function QueuePanel({ onArtist, compact, from, bare, find = '' }: { /** O
   const t = useTrack();
   const { byId } = useData();
   const v = useMemo(() => queueView(q), [q]);
+  const playing = usePlaying();
+  // (the queue knows its song before the player has loaded it: the card does not come late and push the rows down)
+  const cur = (v.current && byId.get(v.current)) || t;
   const name = queueNameText(useQueueName());
   const title = (id: string | null) => (id && byId.get(id)?.title) || 'This song';
   const repeatWord = v.end.kind === 'one' || q.repeat === 'one' ? 'Repeat one' : q.repeat === 'all' ? 'Repeat all' : 'Repeat off';
   const song = (id: string): QSong[] => {
     const s = byId.get(id);
-    return s ? [{ id, title: s.title, artist: s.artist, coverId: s.coverId, lead: <GuestTag id={id} />, end: <RemoteAdd t={s} size={17} className="px-q-act" /> }] : [];
+    return s ? [{ id, only: v.ended && id === v.current, title: s.title, artist: s.artist, coverId: s.coverId, lead: <GuestTag id={id} />, end: <RemoteAdd t={s} size={17} className="px-q-act" /> }] : [];
   };
   const undo = (before: typeof q, words: string) => toast(words, { label: 'Undo', run: () => player.undoEdit(before) });
   const songs = (n: number) => (n === 1 ? '1 song' : `${n} songs`);
@@ -748,7 +825,7 @@ export function QueuePanel({ onArtist, compact, from, bare, find = '' }: { /** O
       )}
       <div className="min-h-0 flex-1 overflow-y-auto pb-2">
         {!bare && !find.trim() && (
-          <div className="px-qhead">
+          <div ref={folds} className="px-qhead">
             {from ?? (
               <p className="px-qfrom">
                 Playing from <b>{name}</b>
@@ -758,15 +835,15 @@ export function QueuePanel({ onArtist, compact, from, bare, find = '' }: { /** O
               {q.shuffle ? 'Shuffled' : 'In order'} · {v.upNextCount} left of {q.items.length} · {repeatWord}
             </p>
             {q.repeat === 'one' && v.current && (
-              <p className="px-qone">
+              <p ref={folds} className="px-qone">
                 Repeat one is on: <b>{title(v.current)}</b> loops
               </p>
             )}
           </div>
         )}
-        {v.ended && <p className="px-qend is-stop">End of the queue · Press play to start again</p>}
+        {v.ended && <p ref={folds} className="px-qend is-stop">End of the queue · Press play to start again</p>}
         <QueueList
-          prev={v.prev.flatMap(song)}
+          prev={(v.ended && v.current ? [...v.prev, v.current] : v.prev).flatMap(song)} // (it has played: tapping it plays it again)
           next={v.next.flatMap(song)}
           rest={v.rest.flatMap(song)}
           restName="After that"
@@ -774,15 +851,12 @@ export function QueuePanel({ onArtist, compact, from, bare, find = '' }: { /** O
           hands={{
             now: (s) => void player.playNowHere(s.id),
             next: (list) => (list.length === 1 && v.next.includes(list[0].id) ? player.promote(list[0].id) : void player.addUpNext(list.map((s) => s.id), true)),
-            remove: (list) => (player.removeSongs(list.map((s) => s.id)), undo(q, list.length === 1 ? `Removed “${list[0].title}”` : `Removed ${songs(list.length)}`)),
+            remove: (list) => (player.removeSongs(list.map((s) => s.id)), player.ownQueue() !== q && undo(q, list.length === 1 ? `Removed “${list[0].title}”` : `Removed ${songs(list.length)}`)),
             move: (ids, spot) => player.moveSongs(ids, spot),
             clearNext: () => undo(player.clearUpNext(), `Cleared ${songs(v.next.length)}`),
           }}
-          now={!v.ended && t && compact && (
-            <p className="px-qsec">
-              <span className="px-qsub">Now · {t.title}</span>
-            </p>
-          )}
+          nowWords={cur ? { title: cur.title, artist: [cur.artist, ...cur.featuring].join(' ') } : null}
+          now={!v.ended && compact && cur && <NowCard title={cur.title} artist={[cur.artist, ...cur.featuring].join(', ')} coverId={cur.coverId} playing={playing} />}
           end={
             !v.ended &&
             v.current && (
@@ -790,27 +864,7 @@ export function QueuePanel({ onArtist, compact, from, bare, find = '' }: { /** O
                 <p className="px-qend">
                   {end.kind === 'stops' ? 'Then the music stops' : end.kind === 'one' ? `Then ${title(v.current)} again` : end.kind === 'loop1' ? `Then ${title(v.current)} again (only 1 song)` : `Then the whole queue again${end.shuffled ? ', shuffled' : ' from the top'} (round ${end.round})`}
                 </p>
-                {end.kind === 'round' && (
-                  <ol aria-label={`Round ${end.round}`}>
-                    {end.ids.slice(0, PREVIEW_CAP).map((id) => {
-                      const s = byId.get(id);
-                      return (
-                        s && (
-                          <li key={`next-${id}`} className="px-q-row is-dim">
-                            <span className="flex min-w-0 flex-1 items-center gap-3">
-                              <Cover coverId={s.coverId} size={30} label={s.title} />
-                              <span className="min-w-0">
-                                <span className="block truncate text-sm text-paper">{s.title}</span>
-                                <span className="block truncate text-xs text-lilac">{s.artist}</span>
-                              </span>
-                            </span>
-                          </li>
-                        )
-                      );
-                    })}
-                    {end.ids.length > PREVIEW_CAP && <li className="px-qend">+{end.ids.length - PREVIEW_CAP} more</li>}
-                  </ol>
-                )}
+                {end.kind === 'round' && <NextRound songs={end.ids.slice(0, PREVIEW_CAP).flatMap((id) => byId.get(id) ?? []).map((t) => ({ id: trackId(t), title: t.title, artist: t.artist, coverId: t.coverId }))} more={end.ids.length - PREVIEW_CAP} />}
               </>
             )
           }
@@ -949,18 +1003,18 @@ export function PrefsPanel() {
         {/* 2026-12-22: a relay (TURN) server of one's own for Listen together; the same switch and form as
             in the session popup. */}
         <Toggle label={RELAY_LABEL} hint={relayWords(relay)} value={relay} onChange={setRelayOn} />
-        {relay && (
+        <Fold open={relay}>
           <Suspense fallback={<p className="text-xs text-lilac">Loading…</p>}>
             <RelaySection />
           </Suspense>
-        )}
+        </Fold>
         <RelayStale className="text-xs leading-snug text-lilac" keyClass="underline" />
       </section>
       <section>
         <h3 className="px-cap">Music folders</h3>
         <ul className="mb-2 grid gap-1">
           {lib.folders.map((f) => (
-            <li key={f.id} className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-sm">
+            <li ref={folds} key={f.id} className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-sm">
               {/* M14 (2026-12-19): on a phone the row (name, count, Rescan or "Scanning n/m", Remove or Stop) was wider than the screen; the keys wrap under the name. */}
               <span className="min-w-0 flex-1 basis-32 truncate text-paper">{f.name}</span>
               {/* M14: during a scan the saved count is the old one (0 for a new folder); the row counts the songs joined so far. */}
@@ -969,8 +1023,8 @@ export function PrefsPanel() {
                   Likes, playlists and stats stay (a known file keeps its identity). */}
               {removing === f.id ? (
                 <span className="flex shrink-0 items-center gap-1">
-                  <button type="button" autoFocus onClick={() => (setRemoving(null), void library.removeFolder(f.id).then(() => toast(`Removed “${f.name}”. Your likes and playlists are kept`)))} className="px-pill shrink-0 !px-3 !py-1 text-xs">
-                    Remove {f.trackCount} songs
+                  <button type="button" autoFocus onClick={() => (setRemoving(null), void library.removeFolder(f.id).then(() => toast(f.id === KEPT_ID ? `Deleted the songs kept from sessions. Your playlists still list them` : `Removed “${f.name}”. Your likes and playlists are kept`)))} className="px-pill shrink-0 !px-3 !py-1 text-xs">
+                    {f.id === KEPT_ID ? 'Delete' : 'Remove'} {f.trackCount} songs
                   </button>
                   <button type="button" onClick={() => setRemoving(null)} className="px-pill shrink-0 !px-3 !py-1 text-xs">
                     Keep
@@ -1007,6 +1061,23 @@ export function PrefsPanel() {
         <FolderButtons />
       </section>
       <p className="px-4 pb-4 text-[11px] text-lilac/70">Everything here stays in this browser. Nothing is uploaded.</p>
+      <section>
+        <h3 className="px-cap">About this app</h3>
+        <p className="text-sm text-lilac">
+          Free and open source, under the GNU AGPL v3.{' '}
+          <a className="text-paper underline" href="https://github.com/TheClearSky/clearsky-music-jukebox" target="_blank" rel="noreferrer">
+            Source code
+          </a>
+          {import.meta.env.PROD && (
+            <>
+              {' · '}
+              <a className="text-paper underline" href={`${import.meta.env.BASE_URL}THIRD_PARTY_LICENSES.txt`} target="_blank" rel="noreferrer">
+                Licenses of what it is built with
+              </a>
+            </>
+          )}
+        </p>
+      </section>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import type { Track } from '@/library/model';
 import { trackId } from '@/library/search';
 import { libraryStore } from '@/library/store';
+import { takeWaiting, tempWhenHere } from '@/collections/tempWhenHere';
 import { setOnRemote, type OwnStart } from '@/player/sessionTrack';
 import { toast } from '@/proto/kit';
 import type { SessionLibrary } from '../../library/attach';
@@ -101,7 +102,9 @@ export async function replaceMix(lib: SessionLibrary, all: readonly Track[], at:
   }
 }
 
-function start(x: OwnStart) {
+function start(own: OwnStart) {
+  const waited = takeWaiting(own.label);
+  const x: OwnStart = { ...own, here: () => (waited && tempWhenHere(waited), own.here()) };
   const lib = sessionLib.get();
   if (!lib) return void x.here();
   const byTap = tracksOf([x.ids[x.index]])[0];
@@ -129,6 +132,7 @@ function start(x: OwnStart) {
         run: () => void lib.setMode('local', false).then(() => x.here()),
       },
       ...(one ? [{ label: 'Play now', main: true, run: () => addToRemote([one], 'now', null) }, { label: 'Play next', main: true, run: () => addToRemote([one], 'next', null) }] : []),
+      { label: one ? 'Add to end' : 'Add all to the end', main: true, run: () => addToRemote(one ? [one] : songs, 'end', null) },
       { label: 'Replace the remote mix', run: go },
     ],
   });

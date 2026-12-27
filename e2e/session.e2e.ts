@@ -48,6 +48,22 @@ test('a guest gets in quickly, both run the same version, and the header follows
   await expect.poll(() => header(H)).toMatchObject({ pressed: 'Remote', title: 'Pocket’s library', search: 'Search Pocket’s library…' });
   await H.locator('button', { hasText: /Pocket.s library/ }).filter({ visible: true }).first().click();
   await expect.poll(() => header(H)).toMatchObject({ title: 'Remote Mix', search: 'Search the remote mix…' });
+  // The switch is in the header's corner, in one place on both pages, open or folded, on a PC and on a phone.
+  const sw = () => H.evaluate(() => { const r = [...document.querySelectorAll('.hd-corner .mx-sw')].find((e) => e.getClientRects().length)!.getBoundingClientRect(); return [Math.round(r.right), Math.round(r.top)]; });
+  for (const [width, height, name] of [[1440, 900, 'pc'], [360, 740, 'phone']] as const) {
+    await H.setViewportSize({ width, height });
+    for (const folded of [false, true]) {
+      await H.waitForTimeout(400);
+      const far = await sw();
+      await H.screenshot({ path: joinPath(import.meta.dirname, '.out', `hd-remote-${name}${folded ? '-mini' : ''}.png`) });
+      await H.locator('.hd .mx-sw button', { hasText: 'Local' }).click();
+      await H.waitForTimeout(500);
+      expect(await sw(), `${name}, folded: ${folded}`).toEqual(far);
+      await H.locator('.hd .mx-sw button', { hasText: 'Remote' }).click();
+      await H.waitForTimeout(500);
+      await H.locator('.hd-chev').click();
+    }
+  }
 });
 
 test('the guest hears the host’s song and pauses it for everyone; one press is one change', async ({ browser }) => {
@@ -185,6 +201,27 @@ test('the remote queue: import this device’s own queue, replace it or add to i
   await row(H, sorted[2]).click();
   const link = await start(H, 'Desk');
   await join(G, link, 'Pocket', H);
+  // The song count never lies over the Local | Remote switch, however many songs and however wide the window.
+  for (const width of [1920, 1440, 1280, 1024, 800]) {
+    await H.setViewportSize({ width, height: 900 });
+    for (const n of ['5', '888', '1110', '8888', '88888']) {
+      const gap = await H.evaluate(async (n) => {
+        const r = document.querySelector<HTMLElement>('.ax-card .ax-rank')!;
+        const was = [r.textContent, r.className] as const;
+        r.textContent = n;
+        r.className = r.className.replace(/ax-rank-d\d/, `ax-rank-d${n.length}`);
+        await new Promise((f) => setTimeout(f, 120)); // (its size is measured, then used)
+        const a = [...document.querySelectorAll('.ax-card .mx-sw')].find((e) => e.getClientRects().length)!.getBoundingClientRect(), b = r.getBoundingClientRect();
+        [r.textContent, r.className] = was;
+        return a.bottom <= b.top || a.top >= b.bottom ? 99 : Math.round(b.left - a.right);
+      }, n);
+      expect(gap, `${n} songs at ${width}px`).toBeGreaterThanOrEqual(8);
+    }
+  }
+  await H.setViewportSize({ width: 1440, height: 900 });
+  await H.evaluate(() => { const r = document.querySelector<HTMLElement>('.ax-card .ax-rank')!; r.textContent = '1110'; r.className = r.className.replace(/ax-rank-d\d/, 'ax-rank-d4'); });
+  await H.waitForTimeout(200);
+  await H.screenshot({ path: joinPath(import.meta.dirname, '.out', 'count.png'), clip: { x: 0, y: 0, width: 1440, height: 300 } });
   await H.locator('.mx-sw button', { hasText: 'Remote' }).filter({ visible: true }).first().click();
   const ask = H.getByRole('alertdialog', { name: 'Import local queue' });
   const line = (p: Page) => p.evaluate(() => {
@@ -226,7 +263,7 @@ test('the remote queue: import this device’s own queue, replace it or add to i
   await G.locator('.pb-fan-btn').click();
   const card = G.locator('.pb-qcard');
   await G.waitForTimeout(700);
-  await card.locator('li.px-q-row', { hasText: sorted[4] }).getByText(sorted[4]).click();
+  await card.locator('li.px-q-row', { hasText: sorted[4] }).getByText(sorted[4]).first().click(); // (the next round names it too)
   const pop = G.getByRole('dialog', { name: /now or next/ });
   await G.waitForTimeout(300);
   await G.screenshot({ path: joinPath(import.meta.dirname, '.out', 'remote-ask.png') });
@@ -412,7 +449,8 @@ test('a guest on a small phone: dragging asks for permission first, then a held 
   /** A finger on the song's title (held) or its handle, as far as the row `onto` is away. True: the row was in the hand. */
   const pull = async (title: string, onto: string, by: 'row' | 'grip', shot?: string) => {
     const li = card.locator('li[data-drag]', { hasText: title });
-    await card.locator('.overflow-y-auto').last().evaluate((el) => el.scrollTo(0, el.scrollHeight)); // (at the end nothing rolls near the edge)
+    await li.evaluate((el) => el.scrollIntoView({ block: 'center' })); // (nothing rolls there, away from the edges)
+    await G.waitForTimeout(100);
     const f = (await (by === 'grip' ? li.locator('.dr-grip') : li.getByText(title).first()).boundingBox())!;
     const t = (await card.locator('li[data-drag]', { hasText: onto }).boundingBox())!;
     const [x, y] = [f.x + Math.min(f.width / 2, 30), f.y + f.height / 2];
@@ -465,7 +503,7 @@ test('the Queue card is open while the first song loads: its list comes once and
       new MutationObserver(() => {
         const c = document.querySelector('.pb-qcard');
         const ol = c?.querySelector<HTMLElement>('ol.dr-list');
-        const at = ol && `${ol.offsetTop} ${c!.querySelector('.mx-qnow') ? 'with' : 'without'} now playing`;
+        const at = ol && `${ol.offsetTop} ${c!.querySelector('.ql-now') ? 'with' : 'without'} now playing`;
         if (at && at !== seen.at(-1)) seen.push(at);
       }).observe(document.body, { subtree: true, childList: true, characterData: true });
     });
@@ -474,10 +512,47 @@ test('the Queue card is open while the first song loads: its list comes once and
   await expect.poll(() => playing(H)).toBe(true);
   for (const p of [H, G]) {
     await expect(p.locator('.pb-qcard li[data-drag]')).toHaveCount(3);
-    await expect(p.locator('.mx-qnow')).toContainText(/Tin Harbour|Salt Wire|Moth Lantern|Dry Lantern/);
+    await expect(p.locator('.ql-now')).toContainText(/Tin Harbour|Salt Wire|Moth Lantern|Dry Lantern/);
     await p.waitForTimeout(1000);
     const tops = await p.evaluate(() => (window as unknown as { __tops: string[] }).__tops);
     expect(tops).toHaveLength(1);
     expect(tops[0]).toContain('with now playing');
   }
+});
+
+const pause = async (p: Page) => (await closePanel(p), await p.locator('.pb-transport .px-play').first().click());
+test('the host reloads while the song is paused: a guest’s Play starts it; both reload: the session and the song are back', async ({ browser }) => {
+  // ANALYSIS.md section d: two pages that load again at once was the one situation no test had.
+  [host, guest] = await Promise.all([device(browser), device(browser)]);
+  const [H, G] = [host.page, guest.page];
+  await Promise.all([songs(H, [tone(DIR, 'Tin Harbour Long', 330, 240)]), songs(G, GUEST_SONGS)]);
+  await join(G, await start(H, 'Desk'), 'Pocket', H);
+  const sids = await share(H);
+  await playSids(H, sids);
+  await expect.poll(() => playing(H), { timeout: 20_000 }).toBe(true);
+  await expect.poll(() => playing(G), { timeout: 30_000 }).toBe(true);
+  await pause(H);
+  await expect.poll(() => playing(G), { timeout: 10_000 }).toBe(false);
+
+  await H.reload({ waitUntil: 'domcontentloaded' });
+  await expect.poll(async () => (await together(H))?.view, { timeout: 60_000 }).toBe('live');
+  await expect(H.locator('.pb .pb-title').first()).toContainText('Tin Harbour Long', { timeout: 30_000 });
+  await H.waitForTimeout(3000);
+  expect(await playing(H)).toBe(false); // (it was paused, it stays paused)
+  expect(await playing(G)).toBe(false);
+  await pause(G); // (the same key: Play)
+  await expect.poll(() => playing(G), { timeout: 30_000 }).toBe(true);
+
+  await Promise.all([H, G].map((p) => p.reload({ waitUntil: 'domcontentloaded' })));
+  for (const p of [H, G]) {
+    await expect.poll(async () => (await together(p))?.view, { timeout: 90_000 }).toBe('live');
+    await expect(p.locator('.pb .pb-title').first()).toContainText('Tin Harbour Long', { timeout: 40_000 });
+  }
+  const list = (p: Page) => p.evaluate(() => (window as unknown as Win).__jukeboxLibrary.list().rows.map((r) => r.src[0].sid));
+  await expect.poll(() => list(G), { timeout: 30_000 }).toEqual(await list(H));
+  // One press stops or starts it for both.
+  await H.waitForTimeout(3000);
+  const was = await H.evaluate(() => (window as unknown as { __jukeboxSync: { line(): { playing: boolean } | null } }).__jukeboxSync.line()?.playing);
+  await pause(G);
+  await expect.poll(() => H.evaluate(() => (window as unknown as { __jukeboxSync: { line(): { playing: boolean } | null } }).__jukeboxSync.line()?.playing), { timeout: 20_000 }).toBe(!was);
 });

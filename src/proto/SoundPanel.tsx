@@ -1,3 +1,4 @@
+import { fold } from '@/ui/motion';
 import { lazy, Suspense, useMemo, useState, type ReactNode } from 'react';
 import '@/together/ui/session/mix.css';
 import { createFx } from '@/player/fx';
@@ -204,7 +205,7 @@ export function SoundCard({ onClose, variant = 'classic' }: { onClose: () => voi
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto">
           {theirs && (
-            <div className="mx-snd">
+            <div ref={fold} className="mx-snd">
               <div className="mx-sw is-wide" role="group" aria-label="Whose effects to show">
                 <button type="button" aria-pressed={side === 'remote'} onClick={() => setSide('remote')}>
                   Remote
@@ -214,7 +215,7 @@ export function SoundCard({ onClose, variant = 'classic' }: { onClose: () => voi
                 </button>
               </div>
               {side === 'local' && (
-                <p className="mx-unused" role="status">
+                <p ref={fold} className="mx-unused" role="status">
                   <b>Unused right now.</b> You are hearing {name}’s effects. These are your own; they apply again when your own music, or a song you added, plays.
                 </p>
               )}

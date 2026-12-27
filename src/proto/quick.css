@@ -18,23 +18,37 @@
 [data-motion='reduced'] :is(.qk-b, .qk-w, .qk-b svg) { transition: none; }
 
 /* "already in the queue: now or next?" */
-.px-qask { width: 264px; padding: 12px; }
-.px-qask p { font-size: 13px; line-height: 1.4; }
-.px-qask-k { display: flex; gap: 6px; margin-top: 10px; }
-.px-qask-k button { flex: 1; min-height: 36px; padding: 0 8px; border: 1.5px solid currentColor; border-radius: 6px; font: 600 12.5px/1 var(--font-ui); white-space: nowrap; }
+/* (the menus' printed frame sits 5.5px inside the edge: the padding is counted from there) */
+.px-menu.px-qask.px-qask { width: 304px; max-width: calc(100% - 16px); padding: 18px; }
+.px-qask::before { content: ''; position: absolute; top: -8px; left: var(--caret); width: 14px; height: 14px; background: #0a0826; border: solid rgb(217 169 60 / .55); border-width: 1.5px 0 0 1.5px; transform: rotate(45deg); }
+.px-qask.is-up::before { top: auto; bottom: -8px; border-width: 0 1.5px 1.5px 0; }
+.mk .px-qask::before { background: #f4f1e8; border-color: #0b0a08; }
+.mk .px-qask.is-up::before { background: #ece3cf; }
+.px-qask p { font-size: 13.5px; line-height: 1.5; }
+.px-qask-k { display: flex; gap: 8px; margin-top: 14px; }
+.px-qask-k button { flex: 1 1 auto; min-height: 30px; padding: 0 10px; border: 1px solid currentColor; border-radius: 4px; font: 600 12.5px/1 var(--font-ui); white-space: nowrap; }
 .px-qask-k button.is-main { background: #d9a93c; border-color: #d9a93c; color: #0b0a08; }
 .px-qask-k button.is-dim { opacity: .6; }
 .px-qask-k button:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
-@media (pointer: coarse) { .px-qask-k button { min-height: 44px; } }
+/* The question dialog's keys: slim under a mouse, a full finger high on a touch screen; never two lines of words. */
+.cv-add .ask-key.ask-key { flex: 1 1 auto; min-height: 34px; height: auto; padding: 0 14px; font-size: 13.5px; line-height: 1.2; white-space: nowrap; }
+@media (pointer: coarse) { .px-qask-k button, .cv-add .ask-key.ask-key { min-height: 44px; } }
 
 /* choosing several songs of the queue */
-.ql-bar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 9px 16px; background: #1b1440; color: #f4f1e8; border-bottom: 1px solid rgb(217 169 60 / .5); font-size: 13px; }
-.mk .pb-qcard:not(.snd-card) .ql-bar { background: #0b0a08; }
-.ql-bar .px-qlink { color: #f4e2a6 !important; } /* (every skin of the card inks its links; this bar is dark in all of them) */
-.ql-bar b { margin-right: auto; font-weight: 600; }
+.ql-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-height: 40px; margin-top: 6px; padding: 6px 16px; font-size: 14px; color: #f4f1e8; }
+.ql-bar b { margin-right: auto; font-weight: 700; }
+/* (selecting: it stays in view while the list scrolls under it) */
+.ql-bar.is-on { position: sticky; top: 0; z-index: 5; background: #1b1440; box-shadow: 0 1px 0 currentColor; }
+.mk .pb-qcard:not(.snd-card) .ql-bar { color: #0b0a08; }
+.mk .pb-qcard:not(.snd-card) .ql-bar.is-on { background: #f3efe4; }
 .ql-bar .px-qlink:disabled { opacity: .5; text-decoration: none; }
 .ql-tick { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 20px; height: 20px; border: 1.5px solid currentColor; border-radius: 5px; font-size: 13px; line-height: 1; }
+/* (they come with the part that unfolds: no entrance of their own) */
+.fold .px-q-row { animation: none; }
+.px-q-row { transition: background .16s; }
 .px-q-row.is-picked { background: rgb(217 169 60 / .22) !important; }
+/* (the song the question is about) */
+.px-q-row.is-asked { background: rgb(217 169 60 / .3) !important; box-shadow: inset 4px 0 0 #d9a93c; }
 .px-q-row.is-picked .ql-tick { background: #d9a93c; border-color: #d9a93c; color: #0b0a08; }
 .px-qlinks { display: inline-flex; flex-shrink: 0; gap: 14px; }
 .ql-fold { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; font-size: 12px; font-weight: 600; letter-spacing: .04em; color: inherit; }
@@ -65,3 +79,23 @@
 /* dragged with others */
 .dr-list > li.is-mate { opacity: .4; }
 .dr-list > li.is-held[data-n]::before { content: attr(data-n); position: absolute; top: -9px; right: 10px; z-index: 1; padding: 3px 9px; border-radius: 999px; background: #d9a93c; color: #0b0a08; font: 700 12px/1.2 var(--font-ui); }
+
+/* A group's header in a song list: one row tall, its name on a gold line. */
+.px-group { height: 100%; display: flex; align-items: baseline; gap: 10px; padding: 24px 16px 6px; }
+.px-group h3 { min-width: 0; font: 700 17px/1.4 var(--font-ui, system-ui, sans-serif); color: #f4e2a6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.px-group-note { min-width: 0; flex-shrink: 3; font-size: 13px; color: #d3c6e3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.px-group-n { flex-shrink: 0; margin-left: auto; font-size: 13px; font-variant-numeric: tabular-nums; color: #d3c6e3; }
+.px-group { box-shadow: inset 0 -1px 0 rgb(217 169 60 / .55); }
+
+/* The playing song in the queue: the one dark card on the paper, gold on black, like a chosen key. */
+.ql-now { display: flex; align-items: center; margin: 10px 8px 6px; border-radius: 4px; background: #0b0a08; box-shadow: 0 0 0 1px rgb(217 169 60 / .55), 0 6px 16px rgb(11 10 8 / .3); }
+.ql-now-go { flex: 1; min-width: 0; height: 68px; /* (whatever its lines hold: the rows under it stay put) */ display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 8px; border-radius: 4px; text-align: left; }
+.ql-now-w { min-width: 0; display: grid; gap: 1px; }
+.ql-now-k { display: flex; align-items: center; gap: 7px; font: 800 11px/1.3 'Barlow Condensed', 'Arial Narrow', sans-serif; letter-spacing: .2em; text-transform: uppercase; color: #f4e2a6; }
+.ql-now-k .px-eq i { background: #d9a93c; }
+.ql-now-t { font: 700 16px/1.3 var(--font-ui, system-ui, sans-serif); color: #fbf8f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ql-now-a { font-size: 12.5px; line-height: 1.35; color: #d8cfba; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ql-now .ql-now-a * { color: inherit; }
+.ql-now-go:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+@media (hover: hover) { .ql-now-go:hover { background: #211d16; } }
+.px-eq.is-still i { animation: none; height: 4px; }

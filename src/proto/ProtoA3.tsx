@@ -1,8 +1,14 @@
+import { isMissing } from '@/library/missing';
+import { normKey } from '@/library/identity';
+import { useQueueName } from '@/collections/tempPlayerLink';
+import { queueNameText } from '@/player/queueName';
+import { fade, fold, pop } from '@/ui/motion';
 import { PAGE, useBack } from '@/lib/back';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { formatLibraryLength } from '@/lib/format';
-import { FACET_LABEL, NO_FILTERS, activeCount, filtersLabel, filtersOrigin, toggle, type FacetKind, type Filters, type Suggestion } from '@/library/filters';
-import { player, useQueue } from '@/player/player';
+import { FACET_LABEL, NO_FILTERS, activeCount, filtersLabel, filtersOrigin, smartVibesOf, toggle, vibesOf, type FacetKind, type Filters, type Suggestion } from '@/library/filters';
+import { player, usePlayerSel, useQueue } from '@/player/player';
+import { MissingNote } from '@/collections/missingRows';
 import { isSameSongs, type ListOrigin } from '@/player/queue';
 import { PlayerBar, QueueCard, type BarAddon } from './bar';
 import type { QueueSaveLook } from '@/collections/QueueSave';
@@ -16,7 +22,9 @@ import { ActiveChips, FacetList, KindIcon, Popover, SuggestRows, useFilterModel,
 import {
   AddHost, Cover, EmptyLibrary, I, NowPlayingOverlay, PlayAll, PrefsPanel, ScanKicker, ScanLine, ScanningLibrary, SongList, Toaster, formatDuration, go, playInOrder, queueMany, shufflePlay, toast, trackId, useBoot, useData, useEscape,
   useMotionAttr, useSearch, type ArtistGroup, type Track,
+  ArtistOpen,
 } from './kit';
+import { soundView, useSoundView } from '@/understand/ui/view';
 import { DescribeRow, SoundResultsHost, type SoundLook } from '@/understand/ui/SoundResults';
 import { EditableTitle, ListKeys, PlaylistPageHost, PlaylistsTab, renameList, reopenList, usePage, usePlaylistCounts, type PlaylistsLook } from '@/collections/PlaylistsTab';
 import { groupArtists } from '@/library/ui/groups';
@@ -25,11 +33,15 @@ import { playlistsView, usePlaylistsView, type ListRef } from '@/collections/pla
 import { keepScroll, place } from '@/lib/place';
 import { willResume } from '@/together/keys';
 import { SortKey, useSorted } from './SortKey';
+import { groupSongs } from '@/library/listOrder';
 import { MixSwitch, SessionKicker, SessionPane, SessionSearch, useMixSwitch, useSessionTitle } from '@/together/ui/session/shell';
-import { MENU_EVENT, POPOVER_EVENT, TAB_EVENT, menuSkinClass, type MenuMix, type MenuSkin } from './menuSkin';
+import { FILTER_EVENT, MENU_EVENT, POPOVER_EVENT, TAB_EVENT, menuSkinClass, type MenuMix, type MenuSkin } from './menuSkin';
 import { SmartHiddenNote, SmartSongList, SmartTop, useSmartShown, type SmartLook } from '@/understand/ui/SmartFilters';
 import type { PhoneBarCtx, PhoneSlots } from './phone/slots';
+import { Fold } from '@/ui/Fold';
+import { prefs, usePrefs } from '@/prefs/prefs';
 import './shells.css';
+import './header.css';
 
 /** Temporary, saved, folder and smart playlists open as the Songs page itself (title card, search and filters, artist bar,
  * rows) on that list (2026-12-20: "all temp playlists or normal playlists should still have that artists bar, search bar at
@@ -105,10 +117,9 @@ function placeNow() {
  * (phone/slots.ts). Absent = the app exactly as before. */
 /** `keepPlace` (the app): a reload opens the page this tab was on (lib/place.ts). */
 const MIX_BACK = false;
-export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'classic', startSound = false, square = false, stageVariant, barAddon, npAddon, startNp = false, npLayer, npTop, rootAddon, soundLook = 'card', cardAddon, startQueue = false, queueFooter, menuSkin, playlists, startTab = 'songs', smart, extraTab, allFilters, phone, folderLook = APP_FOLDER_LOOK, queueSave, filterSave }: { keepPlace?: boolean; mode: FilterMode; sentence?: 'paper' | 'shelf'; soundVariant?: SoundVariant; startSound?: boolean; square?: boolean; stageVariant?: StageVariant; barAddon?: BarAddon; npAddon?: ReactNode; startNp?: boolean; npLayer?: ReactNode; npTop?: ReactNode; rootAddon?: ReactNode; soundLook?: SoundLook; cardAddon?: ReactNode; startQueue?: boolean; queueFooter?: (close: () => void) => ReactNode; menuSkin?: MenuSkin | MenuMix; playlists?: PlaylistsLook; startTab?: AnyTab; smart?: SmartLook; extraTab?: ExtraTab; allFilters?: AllFiltersAt; phone?: PhoneSlots; /** M11 WP5 (round m11r1): where folder playlists sit in Playlists and how the Folder phrase reads. */ folderLook?: FolderLook; /** M11 WP1 (round m11r2): Save queue / Clear / New session in the Queue card; absent = the card as before. */ queueSave?: QueueSaveLook; /** M11 WP2 + WP3 (round m11r3): save the shown songs / the filters, and apply saved filters; absent = none of it. */ filterSave?: FilterSaveLook }) {
+export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'classic', startSound = false, square = false, stageVariant, barAddon, npAddon, startNp = false, npLayer, npTop, rootAddon, soundLook = 'card', cardAddon, cornerAddon, startQueue = false, queueFooter, menuSkin, playlists, startTab = 'songs', smart, extraTab, allFilters, phone, folderLook = APP_FOLDER_LOOK, queueSave, filterSave }: { keepPlace?: boolean; mode: FilterMode; sentence?: 'paper' | 'shelf'; soundVariant?: SoundVariant; startSound?: boolean; square?: boolean; stageVariant?: StageVariant; barAddon?: BarAddon; npAddon?: ReactNode; startNp?: boolean; npLayer?: ReactNode; npTop?: ReactNode; rootAddon?: ReactNode; soundLook?: SoundLook; cardAddon?: ReactNode; /** In the title card's corner, before the Local | Remote switch (Listen together). */ cornerAddon?: ReactNode; startQueue?: boolean; queueFooter?: (close: () => void) => ReactNode; menuSkin?: MenuSkin | MenuMix; playlists?: PlaylistsLook; startTab?: AnyTab; smart?: SmartLook; extraTab?: ExtraTab; allFilters?: AllFiltersAt; phone?: PhoneSlots; /** M11 WP5 (round m11r1): where folder playlists sit in Playlists and how the Folder phrase reads. */ folderLook?: FolderLook; /** M11 WP1 (round m11r2): Save queue / Clear / New session in the Queue card; absent = the card as before. */ queueSave?: QueueSaveLook; /** M11 WP2 + WP3 (round m11r3): save the shown songs / the filters, and apply saved filters; absent = none of it. */ filterSave?: FilterSaveLook }) {
   useBoot();
   const { lib, songs, artists, totalMs } = useData();
-  const rankRef = useRankSize();
   const [was] = useState(() => (keepPlace ? placeNow() : null));
   const [tab, setTab] = useState<AnyTab>(was?.tab && (was.tab !== 'extra' || extraTab) ? was.tab : (startTab === 'playlists' && !playlists) || (startTab === 'extra' && !extraTab) ? 'songs' : startTab);
   const baseTabs: { id: AnyTab; label: string }[] = playlists ? TABS : TABS.filter((t) => t.id !== 'playlists');
@@ -136,9 +147,19 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
   const [palette, setPalette] = useState(false);
   const [searchFocus, setSearchFocus] = useState(false);
   const [sentOpen, setSentOpen] = useState(was?.sentence ?? false);
+  const sounds = useSoundView();
+  const [viewBack, setViewBack] = useState(() => !keepPlace || !place.found().view);
   useEffect(() => {
-    if (keepPlace) place.set({ tab, artist: artistKey, open: tab === 'playlists' ? plOpen : null, q: songsQ, filters: songsF, list: listQF, np, sentence: sentOpen });
-  }, [keepPlace, tab, artistKey, plOpen, songsQ, songsF, listQF, np, sentOpen]);
+    if (keepPlace) place.set({ tab, artist: artistKey, open: tab === 'playlists' ? plOpen : null, q: songsQ, filters: songsF, list: listQF, np, sentence: sentOpen, ...(viewBack ? { view: sounds } : {}) });
+  }, [keepPlace, tab, artistKey, plOpen, songsQ, songsF, listQF, np, sentOpen, viewBack, sounds]);
+  // More like this / Sounds like your words, once the library knows its song.
+  useEffect(() => {
+    if (viewBack || !lib.ready) return;
+    const v = place.found().view!;
+    if (v.kind === 'describe') soundView.openDescribe(v.text);
+    else if (lib.tracks.some((t) => t.trackKey === v.seedKey)) soundView.openSimilar({ trackKey: v.seedKey });
+    setViewBack(true);
+  }, [viewBack, lib.ready, lib.tracks]);
   useEffect(() => void (keepPlace && keepScroll()), [keepPlace]);
   const [shelf, setShelf] = useState<FacetKind | null>(null);
   const searchRef = useRef<HTMLLabelElement>(null);
@@ -152,18 +173,25 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
     if (el) requestAnimationFrame(() => el.isConnected && el.focus({ preventScroll: true }));
   };
   const res = useSearch(query);
-  const sorted = useSorted(listId || 'songs', list ? list.tracks : songs, list ? 'list' : 'title', plOpen?.kind === 'saved' && list ? plOpen.id : undefined);
+  const sorted = useSorted(listId || 'songs', list ? list.all : songs, list ? 'list' : 'title', plOpen?.kind === 'saved' && list ? plOpen.id : undefined, list?.every);
   const base = useMemo(() => {
     if (!query.trim()) return sorted.tracks;
     if (!list) return res.songs;
     const here = new Set(list.tracks.map((t) => t.trackKey));
     const seen = new Set<string>();
-    return res.songs.filter((t) => here.has(t.trackKey) && !seen.has(t.trackKey) && seen.add(t.trackKey));
+    // (the search knows the library's songs; the unavailable ones are looked at by their names)
+    const words = normKey(query).split(' ').filter(Boolean);
+    const gone = list.all.filter((t) => isMissing(t) && words.every((w) => normKey(`${t.title} ${t.artist}`).includes(w)));
+    return [...res.songs.filter((t) => here.has(t.trackKey) && !seen.has(t.trackKey) && seen.add(t.trackKey)), ...gone];
   }, [list, query, res.songs, sorted.tracks]);
   const listArtists = useMemo(() => (list ? groupArtists(list.tracks) : null), [list]);
   // `smart` (M9 WP6 round m9r4): the measured kinds join the filters; a = phrases in the sentence, b = chips, c = lenses.
-  const m = useFilterModel(base, filters, query, smart ? { on: true, phrases: smart === 'a' } : undefined, list?.tracks);
-  const smartShown = useSmartShown(m, smart);
+  const m = useFilterModel(base, filters, query, smart ? { on: true, phrases: smart === 'a' } : undefined, list?.all);
+  // Groups (not under a search: its best match comes first). They hold what is shown, in the chosen order.
+  const group = query.trim() || smart === 'c' ? 'none' : sorted.group;
+  const grouped = useMemo(() => groupSongs(m.shown, group, { folders: m.ctx.folders?.options, vibes: (t) => (m.ctx.smart ? smartVibesOf(t, m.ctx.smart.tags.get(t.trackKey)) : vibesOf(t)) }), [m.shown, m.ctx, group]);
+  const lensShown = useSmartShown(m, smart);
+  const smartShown = smart === 'c' ? lensShown : grouped.tracks;
   // M11 WP2 + WP3: what a save takes (the songs as shown, each once; the filters and search words as they are).
   const fsCtx: FilterSaveCtx = { live: m.filters, filters, query, shown: smartShown, label: m.label };
   const artist = useMemo(() => artists.find((a) => a.key === artistKey) ?? null, [artists, artistKey]);
@@ -198,6 +226,19 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
     window.addEventListener(POPOVER_EVENT, other);
     window.addEventListener(MENU_EVENT, open);
     return () => (window.removeEventListener(POPOVER_EVENT, other), window.removeEventListener(MENU_EVENT, open));
+  }, []);
+  // "About this song": the Songs with that one filter; what was on before comes back with Undo.
+  const filterBy = useRef((_: { kind: FacetKind; value: string; label: string }) => {});
+  filterBy.current = ({ kind, value, label }) => {
+    const before = { q: songsQ, f: songsF };
+    pick('songs');
+    go(() => (setNp(false), setQueueRaw(false), setSndRaw(false), setSheet(false), setSongsQ(''), setSongsF({ ...NO_FILTERS, [kind]: [value] })));
+    toast(`Showing: ${label}`, before.q.trim() || Object.values(before.f).some((v) => v.length) ? { label: 'Undo', run: () => go(() => (setSongsQ(before.q), setSongsF(before.f))) } : undefined);
+  };
+  useEffect(() => {
+    const on = (e: Event) => filterBy.current((e as CustomEvent<{ kind: FacetKind; value: string; label: string }>).detail);
+    window.addEventListener(FILTER_EVENT, on);
+    return () => window.removeEventListener(FILTER_EVENT, on);
   }, []);
   const openArtist = (name: string) => go(() => (setNp(false), setQueueRaw(false), setSndRaw(false), setTab('artists'), setArtistKey(name.toLowerCase())));
   const pick = (t: AnyTab) => go(() => ((LISTS_IN_SHELL || playlistsView.get().open?.kind === 'session') && playlistsView.close(), setTab(t), t === 'artists' || setArtistKey(null)));
@@ -268,14 +309,15 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
   useEffect(() => {
     if (!playlists) return;
     let seq = playlistsView.get().seq;
-    return playlistsView.subscribe(() => {
+    const plain = playlistsView.showVia(go);
+    const stop = playlistsView.subscribe(() => {
       const v = playlistsView.get();
       if (v.seq === seq) return;
       seq = v.seq;
-      // No view transition: the playlist page opens over everything, and a transition would lift the title card (its own
-      // transition name) over the opening page (M5-R4 note: "still exists when i open a playlist").
+      // (the store's change itself runs in the page transition: showVia above)
       setNp(false), setQueueRaw(false), setSndRaw(false), setSheet(false), setMenu(null), setTab('playlists'), setArtistKey(null);
     });
+    return () => (plain(), stop());
   }, [playlists]);
   // Back (a phone's key or swipe): the open card, then the search words, the artist or list, the tab, back to Songs.
   useBack(queue, () => setQueue(false));
@@ -287,7 +329,7 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
   useEscape(queue && !np, () => setQueue(false));
   useEscape(snd && !np, () => setSnd(false));
   useEscape(!queue && !snd && !np && !menu && !sheet && !palette && (artist !== null || query !== ''), () => (query ? setQuery('') : go(() => setArtistKey(null))));
-  useEscape(!!list && query === '' && !queue && !snd && !np && !menu && !sheet && !palette, () => !document.querySelector('.tg-pop:not(.is-leaving), .cv-add, .px-menu, .snd-page') && go(() => playlistsView.close()));
+  useEscape(!!list && query === '' && !queue && !snd && !np && !menu && !sheet && !palette, () => !document.querySelector(':is(.tg-pop, .cv-add, .px-menu, .snd-page):not(.is-leaving, .is-leaving *)') && go(() => playlistsView.close()));
 
   // The List a play button here would start, and whether the music plays a different one (D1-C strip).
   // (red filters are skipped, so they do not count here)
@@ -308,8 +350,9 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
   // (2026-12-21: not while the mix page opens: the tab turns to Playlists a moment before it, and Local went to the
   // Playlists overview instead of the page you were on.)
   if (!ses && plOpen?.kind !== 'session' && tab !== 'extra') localTab.current = tab;
-  useEscape(ses && !queue && !snd && !np, () => !document.querySelector('.tg-pop:not(.is-leaving), .cv-add, .px-menu') && (sesHead.query ? sesHead.clear() : playlistsView.close()));
-  const nFilters = activeCount(filters);
+  useEscape(ses && !queue && !snd && !np, () => !document.querySelector(':is(.tg-pop, .cv-add, .px-menu):not(.is-leaving, .is-leaving *)') && (sesHead.query ? sesHead.clear() : go(() => playlistsView.close())));
+  const nFilters = activeCount(m.filters); // (the red ones are left out, as in the list)
+  const nGone = activeCount(filters) - nFilters;
   const narrowed = !whole;
   const count = ses ? sesHead.songs : list ? m.shown.length : tab === 'extra' ? (extraTab?.count ?? 0) : showArtist ? artist.tracks.length : tab === 'artists' ? artists.length : tab === 'playlists' ? plCounts.total : m.shown.length;
   // M14 item 7: while a folder is scanned the kicker says so on every tab but Together (its kicker is the session's
@@ -321,8 +364,8 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
     ? <SessionKicker />
     : list
     ? narrowed
-      ? <><span className="ax-scan-long">{list.kicker} · showing </span>{m.shown.length} of {list.tracks.length} songs</>
-      : <>{list.kicker} · {list.tracks.length === 1 ? '1 song' : `${list.tracks.length} songs`}<span className="ax-scan-long"> · {formatDuration(list.tracks.reduce((a, t) => a + t.durationMs, 0))}</span></>
+      ? <><span className="ax-scan-long">{list.kicker} · showing </span>{m.shown.length} of {list.all.length} songs</>
+      : <>{list.kicker} · {list.all.length === 1 ? '1 song' : `${list.all.length} songs`}{list.gone.length > 0 && ` · ${list.gone.length} unavailable${list.all.length === list.tracks.length ? ' (hidden)' : ''}`}<span className="ax-scan-long"> · {formatDuration(list.tracks.reduce((a, t) => a + t.durationMs, 0))}</span></>
     : scan && tab !== 'extra'
     ? <ScanKicker />
     : tab === 'extra' && extraTab
@@ -342,6 +385,13 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
   // M14 (2026-12-19): phones drop the kicker's first word (ax-scan-long), like the scan kicker, so it stays one line down
   // to 320 px and the card does not change height when a scan ends; "1 hour" / "45 min" instead of "1 hours" / "0 hours".
   const title: ReactNode = ses ? sesHead.title : list ? (query.trim() ? `“${query.trim()}”` : <EditableTitle key={list.name} name={list.name} bare onRename={renameList(list)} />) : tab === 'extra' && extraTab ? extraTab.title : showArtist ? artist.artist : tab === 'artists' ? 'Artists' : tab === 'playlists' ? 'Playlists' : tab === 'settings' ? 'Settings' : query.trim() ? `“${query.trim()}”` : 'All Songs';
+  // The header folds to one row (this browser remembers it); its small title is plain words.
+  const mini = usePrefs().headerFolded;
+  const plainTitle = ses ? sesHead.title : query.trim() && (tab === 'songs' || list) ? `“${query.trim()}”` : list ? list.name : tab === 'extra' && extraTab ? extraTab.title : showArtist ? artist.artist : tab === 'artists' ? 'Artists' : tab === 'playlists' ? 'Playlists' : tab === 'settings' ? 'Settings' : 'All Songs';
+  const foldHead = (folded: boolean, find = false) => {
+    prefs.set({ headerFolded: folded });
+    if (find) requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.hd-main input[type=search]')?.focus());
+  };
   const typing = (v: string) => {
     setQuery(v);
     if (v.trim() && tab !== 'songs' && !list) go(() => (setTab('songs'), setArtistKey(null)));
@@ -397,7 +447,7 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
   // 2026-12-21 ("have no layout shift"): with the Local | Remote switch on the card, the mix page has no back arrow, so its
   // title, search and switch sit exactly where the Local page has them (Esc still goes back). MIX_BACK = true: as before.
   const back = (ses && (MIX_BACK || !mixOn)) || list ? (
-    <button type="button" aria-label="Back to playlists" onClick={() => (list ? go(() => playlistsView.close()) : playlistsView.close())} className="px-ibtn ax-back">
+    <button type="button" aria-label="Back to playlists" onClick={() => go(() => playlistsView.close())} className="px-ibtn ax-back">
       <I.back size={20} />
     </button>
   ) : showArtist && (
@@ -441,7 +491,8 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
     <>
       {smart && <SmartTop look={smart} m={m} filters={filters} onToggle={onToggle} />}
       {bar}
-      {list?.note && whole && <p className="pl-basis">{list.note}</p>}
+      {list && <MissingNote gone={list.gone} />}
+      {list?.note && whole && <p ref={fold} className="pl-basis">{list.note}</p>}
       {filterSave === 'strip' && !list && <PresetStrip ctx={fsCtx} />}
       {mode === 'rail' && (
         <div className="fx-rail" role="toolbar" aria-label="Filters">
@@ -497,11 +548,11 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
       {smart && <SmartHiddenNote m={m} onToggle={onToggle} />}
       {/* Not while a scan adds songs: the list playing would "differ" at every join and the strip would push the
           list down under the finger. It shows once the scan ends, as it did before. */}
-      {differs && !scan && !list && <StillPlaying shown={m.shown} label={listLabel} origin={listOrigin} />}
+      {differs && !scan && !list && <StillPlaying shown={smartShown} label={listLabel} origin={listOrigin} />}
     </>
   );
 
-  const empty = list && !list.tracks.length ? 'None of this playlist’s songs are in the library right now.' : narrowed ? 'No songs match these filters. Remove one, or Clear all.' : 'No songs.';
+  const empty = list && !list.all.length ? (list.gone.length ? 'None of its songs are on this device right now. “Show unavailable” above lists them.' : 'No songs in this playlist yet.') : narrowed ? 'No songs match these filters. Remove one, or Clear all.' : 'No songs.';
   const songsPane = (
     <>
       {!barAway && listTop}
@@ -510,8 +561,9 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
       ) : (
         <SongList
           head={barAway ? listTop : undefined}
-          drag={sorted.dragOf(m.shown, narrowed || !!scan)}
-          tracks={m.shown}
+          drag={sorted.dragOf(m.shown, narrowed || !!scan, group !== 'none')}
+          tracks={grouped.tracks}
+          heads={grouped.heads}
           source={listSource}
           label={listLabel}
           origin={listOrigin}
@@ -527,27 +579,46 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
   return (
     <div className={`px-root sa ax ax-hybrid fx fxm-${mode} ${sentence ? `fxs-${sentence}` : ''} ${square ? 'pb-square' : ''}${allFilters ? ` fxa fxa-${allFilters}` : ''}${menuSkinClass(menuSkin)}${phone ? ` ${phone.className}` : ''}`} data-place={keepPlace ? '' : undefined} {...motion}>
       <div className="sa-shell">
-        <header className="va-titlecard ax-card">
-          {back}
-          <p className="va-kicker">{kicker}</p>
+        <header className={`va-titlecard ax-card hd${mini ? ' is-mini' : ''}`}>
           {scan && <ScanLine />}
-          <h1 className="va-title ax-title">{title}</h1>
+          <div className="hd-top">
+            <div className="hd-lead">
+              {back}
+              <div className="hd-mini" {...(mini ? { role: 'heading', 'aria-level': 1 } : { 'aria-hidden': true })}>
+                <span>{plainTitle}</span>
+              </div>
+              <p className="va-kicker">{kicker}</p>
+            </div>
+            <div className="hd-corner">
+              {mini && nFilters + nGone > 0 && (tab === 'songs' || list) && (
+                <button ref={fade} type="button" className={`hd-key hd-sum${nGone ? ' is-missing' : ''}`} onClick={() => foldHead(false)} title={nGone ? `${nGone === 1 ? 'A filter is' : `${nGone} filters are`} not in your library any more and left out` : 'The filters that are on'} aria-label={`${nFilters === 1 ? '1 filter' : `${nFilters} filters`} on${nFilters ? `: ${filtersLabel(m.filters, m.label, '')}` : ''}${nGone ? `; ${nGone} not found and left out` : ''}. Open the header`}>
+                  <I.sliders size={15} />
+                  <span>{[nFilters ? filtersLabel(m.filters, m.label, '') : '', nGone ? `${nGone} not found` : ''].filter(Boolean).join(' · ')}</span>
+                  <b>{nFilters + nGone}</b>
+                </button>
+              )}
+              {mini && (
+                <button ref={fade} type="button" className="hd-key hd-find" aria-label="Search" title="Search" onClick={() => foldHead(false, true)}>
+                  <I.search size={17} />
+                </button>
+              )}
+              {cornerAddon}
+              {mixOn && <MixSwitch on={ses} onLocal={() => pick(localTab.current)} />}
+              <button type="button" className="hd-key hd-chev" aria-expanded={!mini} aria-label={mini ? 'Open the header' : 'Fold the header'} title={mini ? 'Open the header' : 'Fold the header'} onClick={() => foldHead(!mini)}>
+                <I.chevronDown size={18} />
+              </button>
+            </div>
+          </div>
+          <Fold open={!mini} keep>
+          <div className="hd-body">
+          <div className="hd-main">
+          <h1 className="va-title ax-title" aria-hidden={mini || undefined}>{title}</h1>
           {mode === 'sentence' && (tab === 'songs' || list) && (
             <SentenceLine m={m} filters={filters} preview={query.trim() ? (m.suggestions[0] ?? null) : null} onOpen={(kind, anchor) => setMenu({ kind, anchor })} folderPhrase={folderLook.phrase} folderAlways={folderLook.always} />
           )}
-          {mixOn ? (
-            <div className="ax-line">
-              {ses ? <SessionSearch icon={<I.search size={18} />} /> : search}
-              <MixSwitch on={ses} onLocal={() => pick(localTab.current)} />
-            </div>
-          ) : ses ? (
-            <SessionSearch icon={<I.search size={18} />} />
-          ) : (
-            search
-          )}
-          {cardAddon}
+          {ses ? <SessionSearch icon={<I.search size={18} />} /> : search}
           {sentence && sentOpen && !ses && (
-            <div className={`fx-spanel is-${sentence}`}>
+            <div ref={fold} className={`fx-spanel is-${sentence}`}>
               <SentenceLine
                 id="fx-sentence-panel"
                 className="is-panel"
@@ -583,7 +654,8 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
               ))}
             </p>
           )}
-          {tab !== 'settings' && !(tab === 'extra' && extraTab?.count === undefined) && (allFilters === 'count' && (tab === 'songs' || list) ? (
+          </div>
+          {tab !== 'settings' && !(tab === 'extra' && extraTab?.count === undefined) && <div className="hd-count">{allFilters === 'count' && (tab === 'songs' || list) ? (
             // m3r5-d: the song count is the door to every filter.
             <button type="button" className="fx-allf-count" aria-haspopup="dialog" aria-expanded={sheet} onClick={(e) => openSheet(e.currentTarget)} aria-label={`All filters: ${count === 1 ? '1 song' : `${count} songs`} shown${nFilters ? `, ${nFilters} ${nFilters === 1 ? 'filter' : 'filters'} on` : ''}`}>
               <span key={rankKey} className="va-rank ax-rank" aria-hidden>
@@ -596,10 +668,15 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
               </span>
             </button>
           ) : (
-            <span key={rankKey} ref={rankRef} className={`va-rank ax-rank ax-rank-d${Math.min(5, String(count).length)}`} aria-hidden>
+            <span key={rankKey} className={`va-rank ax-rank ax-rank-d${Math.min(5, String(count).length)}`} aria-hidden>
               {count}
             </span>
-          ))}
+          )}</div>}
+          </div>
+          </Fold>
+          <div className="hd-notes">
+            <div>{cardAddon}</div>
+          </div>
         </header>
 
         <nav className="va-tabs sa-tabs" aria-label="Sections">
@@ -612,7 +689,7 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
         {phone?.tabs?.({ tabs, tab, pick: (id) => pick(id as AnyTab), onOpenNp: openNp, bar: barCtx })}
 
         <main className="sa-main">
-          {!lib.ready ? null : lib.tracks.length === 0 && tab !== 'settings' && tab !== 'extra' && !ses ? (
+          {!lib.ready ? null : lib.tracks.length === 0 && tab !== 'settings' && tab !== 'extra' && !ses && !(tab === 'playlists' && (list || plCounts.total > 0)) ? (
             scan ? <ScanningLibrary name={scanFolder ?? ''} /> : <EmptyLibrary />
           ) : (
             <>
@@ -624,9 +701,11 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
               )}
               <ArtistDeck artists={artists} hidden={tab !== 'artists' || !!artist} onPick={setArtistKey} />
               {tab === 'artists' && artist && (
-                <section className="sa-pane">
+                <section key={artist.key} className="sa-pane">
                   <PlayAll tracks={artist.tracks} source="artist" label={artist.artist} origin="artist" className="ax-inset py-3" />
-                  <SongList tracks={artist.tracks} source="artist" label={artist.artist} origin="artist" className="min-h-0 flex-1" />
+                  <ArtistOpen.Provider value={artist.key}>
+                  <SongList tracks={artist.tracks} source="artist" label={artist.artist} origin="artist" onArtist={openArtist} className="min-h-0 flex-1" />
+                  </ArtistOpen.Provider>
                 </section>
               )}
               {extraTab && (
@@ -749,31 +828,6 @@ const ArtistDeck = memo(
 );
 
 /** True while something is loaded and the List it plays is not the one this screen shows (by name or by songs). */
-/**
- * M14 (2026-12-19): the title card's numeral size as `--rank-w` / `--rank-h` on the card, so the Listen together seal
- * can sit beside it (PC) or under it (phones) without ever covering it, whatever its digit count (together.css). Written
- * straight on the element (no re-render); a ResizeObserver follows font loading and count changes (the span remounts
- * per count, so the ref runs again).
- */
-function useRankSize() {
-  const ro = useRef<ResizeObserver | null>(null);
-  const was = useRef<HTMLElement | null>(null);
-  return useCallback((el: HTMLElement | null) => {
-    ro.current?.disconnect();
-    ro.current = null;
-    // No numeral (Settings): back to the seal's own place (the CSS fallbacks).
-    was.current?.style.removeProperty('--rank-w');
-    was.current?.style.removeProperty('--rank-h');
-    const card = (was.current = el?.closest<HTMLElement>('.va-titlecard') ?? null);
-    if (!el || !card) return;
-    const put = () => (card.style.setProperty('--rank-w', `${el.offsetWidth}px`), card.style.setProperty('--rank-h', `${el.offsetHeight}px`));
-    put();
-    if (typeof ResizeObserver === 'undefined') return;
-    ro.current = new ResizeObserver(put);
-    ro.current.observe(el);
-  }, []);
-}
-
 function useListDiffers(shown: readonly Track[], label: string): boolean {
   const q = useQueue();
   return useMemo(() => q.current !== null && !isSameSongs(q, shown.map(trackId), label), [q, shown, label]);
@@ -786,6 +840,8 @@ function useListDiffers(shown: readonly Track[], label: string): boolean {
  */
 function StillPlaying({ shown, label, origin }: { shown: readonly Track[]; label: string; origin: ListOrigin }) {
   const q = useQueue();
+  const own = queueNameText(useQueueName());
+  const name = usePlayerSel((s) => s.sessionMode) ? q.label : own; // (on Remote: the mix, not the queue set aside)
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   useBack(open, () => setOpen(false));
@@ -807,9 +863,9 @@ function StillPlaying({ shown, label, origin }: { shown: readonly Track[]; label
   };
   if (n === 0)
     return (
-      <div className="fx-still" role="status">
+      <div ref={fold} className="fx-still" role="status">
         <p>
-          No songs match these filters · still playing <b>{q.label}</b>
+          No songs match these filters · still playing <b>{name}</b>
         </p>
       </div>
     );
@@ -820,9 +876,9 @@ function StillPlaying({ shown, label, origin }: { shown: readonly Track[]; label
     ...(canUpdate ? [{ id: 'update', label: 'Update the mix', run: update }] : []),
   ];
   return (
-    <div className="fx-still" role="status">
+    <div ref={fold} className="fx-still" role="status">
       <p>
-        {q.ended ? 'Last played' : 'Still playing'} <b>{q.label}</b>
+        {q.ended ? 'Last played' : 'Still playing'} <b>{name}</b>
       </p>
       <div className="fx-still-btns">
         {actions.map((a) => (
@@ -836,7 +892,7 @@ function StillPlaying({ shown, label, origin }: { shown: readonly Track[]; label
           Play these {n} <I.chevronDown size={14} />
         </button>
         {open && (
-          <div role="menu" aria-label="Play these songs" className="px-menu">
+          <div ref={pop} role="menu" aria-label="Play these songs" className="px-menu">
             {actions.map((a) => (
               <button key={a.id} type="button" role="menuitem" className="px-menu-item" onClick={() => (setOpen(false), a.run())}>
                 {a.id === 'play' ? 'Play' : a.id === 'shuffle' ? 'Shuffle' : a.id === 'queue' ? 'Add to queue' : a.label}

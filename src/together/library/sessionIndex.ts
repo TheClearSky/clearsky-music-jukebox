@@ -22,6 +22,7 @@ import { KEY_MAX, LIB_FIND_MAX, LIB_MAX_CHARS, LIB_PAGE, LibRowSchema, MAX_SOURC
 export type Source = LibSource & {
   title: string;
   artist: string;
+  ft?: string[];
   album?: string;
   ms: number;
   /** WP-D marks a source played (the "3 waiting per guest" cap counts the ones not played yet). */
@@ -59,7 +60,7 @@ const wire = (s: Source): LibSource => ({
 /** The row members see: the entry's words come from its FIRST remaining source. */
 export function rowOf(e: Entry): LibRow {
   const f = e.src[0];
-  return { key: e.key, title: f.title, artist: f.artist, ...(f.album ? { album: f.album } : {}), ms: f.ms, src: e.src.map(wire) };
+  return { key: e.key, title: f.title, artist: f.artist, ...(f.ft ? { ft: f.ft } : {}), ...(f.album ? { album: f.album } : {}), ms: f.ms, src: e.src.map(wire) };
 }
 /** The distinct owners of a row, in share order. */
 export const ownersOf = (r: Pick<LibRow, 'src'>) => [...new Set(r.src.map((s) => s.owner))];
@@ -153,6 +154,7 @@ export class SessionIndex {
         ...(r.by && r.by !== owner ? { by: r.by } : {}),
         title: r.title,
         artist: r.artist,
+        ...(r.ft ? { ft: r.ft } : {}),
         ...(r.album ? { album: r.album } : {}),
         ms: r.ms,
         played: false,

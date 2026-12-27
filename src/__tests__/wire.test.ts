@@ -14,6 +14,7 @@ const KNOWN: Record<number, string> = {
   5: '7bcfcbef055c30ed', // 2026-12-23: `soon`, the songs somebody is about to play (ahead.ts)
   6: 'e805fa1308474681', // 2026-12-24: the remote queue's Play next part (`h`), moving its songs (`qmove`), who still loads (`wt`), songs on the screens (`see`), songs of members that left (`held`, `was`, `tidy`)
   7: '2bce37b925477487', // 2026-12-26: the whole remote queue in one message (`ord`, `i`), several songs moved or taken out at once (`after`), `qgo`, a list as the whole queue (`fresh`, `keep`)
+  8: 'fa25728a94bdc80e', // 2026-12-27: a song's sound carries pan and auto pan; featured artists, the next round, a song wanted sooner
 };
 const fingerprint = () => {
   const shapes = Object.fromEntries(Object.entries(WIRE).sort(([a], [b]) => a.localeCompare(b)).map(([k, s]) => [k, z.toJSONSchema(s, { unrepresentable: 'any', io: 'input' })]));

@@ -7,7 +7,7 @@ describe('parsePlace', () => {
     expect([parsePlace(null), parsePlace('{'), parsePlace('[1]'), parsePlace('3')]).toEqual([{}, {}, {}, {}]);
   });
   it('a whole record comes back as it was', () => {
-    const p = { tab: 'playlists', artist: null, open: { kind: 'saved', id: 'p1' }, q: 'rain', filters: { artist: ['siv'] }, list: { id: 'saved:p1', q: 'x', f: { vibe: ['chill'] } }, np: false, sentence: true, scroll: 840, side: 'remote', heard: 'local', where: 'm1', mixQ: 'tin' };
+    const p = { tab: 'playlists', artist: null, open: { kind: 'saved', id: 'p1' }, q: 'rain', filters: { artist: ['siv'] }, list: { id: 'saved:p1', q: 'x', f: { vibe: ['chill'] } }, np: false, sentence: true, scroll: 840, side: 'remote', heard: 'local', where: 'm1', mixQ: 'tin', view: { kind: 'similar', seedKey: 'k1' } };
     expect(parsePlace(JSON.stringify(p))).toEqual(p);
   });
   it('bad fields are dropped one by one', () => {

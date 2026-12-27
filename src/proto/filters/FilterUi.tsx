@@ -1,3 +1,4 @@
+import { pop, useBoth } from '@/ui/motion';
 import { useBack } from '@/lib/back';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -149,6 +150,7 @@ export function FacetList({ m, kind, filters, onToggle, autoFocus }: { m: Filter
  */
 export function Popover({ anchor, onClose, children, label, wide, paper }: { anchor: HTMLElement; onClose: () => void; children: ReactNode; label: string; wide?: boolean; paper?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  const popRef = useBoth(ref, pop);
   useBack(true, onClose);
   const root = (anchor.closest('.px-root') as HTMLElement | null) ?? document.body;
   const [pos, setPos] = useState<{ top: number; left: number; caret: number; up: boolean } | null>(null);
@@ -197,7 +199,7 @@ export function Popover({ anchor, onClose, children, label, wide, paper }: { anc
   }, [anchor, onClose]);
   return createPortal(
     <div
-      ref={ref}
+      ref={popRef}
       className={`fx-pop ${wide ? 'is-wide' : ''} ${paper ? 'is-paper' : ''} ${pos?.up ? 'is-up' : ''}`}
       style={{ top: pos?.top ?? 0, left: pos?.left ?? 0, visibility: pos ? undefined : 'hidden', ['--caret' as string]: `${pos?.caret ?? 24}px` }}
       role="dialog"

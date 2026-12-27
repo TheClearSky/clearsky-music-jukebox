@@ -1,3 +1,6 @@
+import { Disclosure } from '@/ui/Disclosure';
+import { Fold } from '@/ui/Fold';
+import { fold } from '@/ui/motion';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { playerStore } from '@/player/player';
 import { usePrefs } from '@/prefs/prefs';
@@ -163,11 +166,24 @@ export function StartForm({ cta = 'Start a session' }: { cta?: string }) {
         </span>
       </label>
       <RelayCheck start />
+      <Failed s={s} />
       <button type="submit" className="tg-btn is-main" disabled={s.busy}>
         {s.busy ? 'Starting…' : cta}
       </button>
     </form>
   );
+}
+
+/** Why the last session did not start or ended, with its log: the session's own card is gone by then. */
+function Failed({ s }: { s: TogetherState }) {
+  return s.error ? (
+    <div ref={fold} className="tg-notes" role="alert">
+      <p className="tg-note is-err">{s.error}</p>
+      <div className="tg-row">
+        <CopyLogButton small />
+      </div>
+    </div>
+  ) : null;
 }
 
 /** Join from a link or a code (prefilled from an invite link). */
@@ -192,7 +208,7 @@ export function JoinForm({ cta = 'Join' }: { cta?: string }) {
         <input value={text} onChange={(e) => (setText(e.target.value), s.error && clearError())} placeholder="Paste the link, or type the code" autoComplete="off" spellCheck={false} />
       </label>
       <RelayCheck start />
-      {s.error && <p className="tg-note is-err">{s.error}</p>}
+      <Failed s={s} />
       <button type="submit" className="tg-btn is-main" disabled={s.busy || !parsed}>
         {s.busy ? 'Joining…' : cta}
       </button>
@@ -261,7 +277,9 @@ export function Invite({ qr = true, qrSize = 148, layout = 'row' }: { qr?: boole
           </p>
         )}
       </div>
-      {showQr && <Qr text={s.link} size={qrSize} />}
+      <Fold open={showQr}>
+        <Qr text={s.link} size={qrSize} />
+      </Fold>
     </div>
   );
 }
@@ -271,11 +289,11 @@ export function Knocks({ view }: { view: TogetherView }) {
   const { guests } = useTogether();
   if (!view.requests.length) return null;
   return (
-    <ul className="tg-knocks" aria-label="Waiting to join">
+    <ul ref={fold} className="tg-knocks" aria-label="Waiting to join">
       {view.requests.map((r) => {
         const old = earlier(guests, r);
         return (
-        <li key={r.id} className={`tg-knock${old.length ? ' is-twice' : ''}`}>
+        <li ref={fold} key={r.id} className={`tg-knock${old.length ? ' is-twice' : ''}`}>
           <Avatar id={r.id} name={r.name} size={34} />
           <span className="tg-knock-t">
             <b>{r.name}</b> wants to listen
@@ -359,7 +377,7 @@ export function GuestList({ s }: { s: TogetherState }) {
         {s.guests.map((g) => {
           const twin = hereAs(s.guests, g);
           return (
-            <li key={g.id}>
+            <li ref={fold} key={g.id}>
               <div className="tg-person">
                 <Avatar id={g.id} name={g.name} size={28} className={g.online ? '' : 'is-away'} />
                 <span className="tg-person-t">
@@ -373,7 +391,7 @@ export function GuestList({ s }: { s: TogetherState }) {
                 )}
               </div>
               {twin && asking !== g.id && (
-                <button type="button" className="tg-link-btn" onClick={() => void samePerson([g.id], twin.id)}>
+                <button ref={fold} type="button" className="tg-link-btn" onClick={() => void samePerson([g.id], twin.id)}>
                   Same person: make it one
                 </button>
               )}
@@ -494,9 +512,9 @@ export function ConnectionActions({ s }: { s: TogetherState }) {
   const busy = s.reconnect.busy;
   const inS = next !== null ? Math.round((next - Date.now()) / 1000) : null;
   return (
-    <div className={`tg-conn${trouble ? ' is-trouble' : ''}`}>
+    <div ref={fold} className={`tg-conn${trouble ? ' is-trouble' : ''}`}>
       {canReconnect(s) || busy ? (
-        <div className="tg-row">
+        <div ref={fold} className="tg-row">
           <button type="button" className="tg-btn is-main" disabled={busy} onClick={() => void reconnectNow()}>
             {busy ? 'Reconnecting…' : 'Reconnect now'}
           </button>
@@ -508,10 +526,10 @@ export function ConnectionActions({ s }: { s: TogetherState }) {
         </div>
       ) : null /* (all well: the log sits under Session settings) */}
       {inS !== null && !s.reconnect.result && (
-        <p className="tg-note">{inS <= 0 ? 'It is trying again now…' : inS < 90 ? `It tries again by itself in ${inS} s.` : `It tries again by itself in about ${Math.round(inS / 60)} min.`}</p>
+        <p ref={fold} className="tg-note">{inS <= 0 ? 'It is trying again now…' : inS < 90 ? `It tries again by itself in ${inS} s.` : `It tries again by itself in about ${Math.round(inS / 60)} min.`}</p>
       )}
       {!busy && s.reconnect.result && (
-        <p className="tg-note" role="status">
+        <p ref={fold} className="tg-note" role="status">
           {s.reconnect.result === 'nothing' ? 'Nothing to reconnect right now. It keeps trying by itself.' : s.reconnect.result === 'slow' ? 'No path for the audio yet. It keeps trying; you can press again.' : 'That did not work. Try again, or copy the debug log.'}
         </p>
       )}
@@ -546,7 +564,7 @@ export function CopyLogButton({ small = false }: { small?: boolean }) {
         Copy debug log
       </button>
       {text !== null && (
-        <span className="tg-log-box">
+        <span ref={fold} className="tg-log-box">
           <textarea ref={box} readOnly value={text} aria-label="Debug log" rows={6} spellCheck={false} onFocus={(e) => e.currentTarget.select()} />
           <button type="button" className="tg-link-btn" onClick={() => setText(null)}>
             Hide the log
@@ -584,7 +602,7 @@ export function EndButton({ s, className = '' }: { s: TogetherState; className?:
 /** The round trip to the host, said plainly (guest). */
 export function DelayNote({ s }: { s: TogetherState }) {
   if (s.role !== 'guest' || s.view.kind !== 'live' || !s.view.direct || s.rttMs === null) return null;
-  return <p className="tg-note">Round trip to the host: {Math.round(s.rttMs)} ms</p>;
+  return <p ref={fold} className="tg-note">Round trip to the host: {Math.round(s.rttMs)} ms</p>;
 }
 
 /** Where the song everyone hears comes from: the remote mix (and by whom), or the host's own playlist. */
@@ -606,7 +624,7 @@ export function SharedSong({ s, size = 'card', upNext = 3, keys = true }: { /** 
   const n = s.now;
   useTick(!!n?.playing);
   useRemote(); // M12: the guest's powers (guestMay) live in the remote store
-  if (!n || !n.track || n.quiet) return <p className="tg-note tg-song-none">{s.role === 'host' ? 'Nothing is playing for everyone yet. Play a song, or pick one from the remote mix.' : `${n?.host ?? 'The host'} has nothing playing right now.`}</p>;
+  if (!n || !n.track || n.quiet) return <p ref={fold} className="tg-note tg-song-none">{s.role === 'host' ? 'Nothing is playing for everyone yet. Play a song, or pick one from the remote mix.' : `${n?.host ?? 'The host'} has nothing playing right now.`}</p>;
   const t = n.track;
   const pos = sharedPosition();
   const dur = t.durationSec;
@@ -708,7 +726,7 @@ export function GuestNotes({ s }: { s: TogetherState }) {
   const lib = useSessionLib();
   if (s.role !== 'guest' || lib?.mode() !== 'local') return null;
   return (
-    <div className="tg-notes">
+    <div ref={fold} className="tg-notes">
       <p className="tg-note">
         You are on Local: the remote mix goes on without you.{' '}
         <button type="button" className="tg-link-btn" onClick={backToSession}>
@@ -726,7 +744,7 @@ export function LibraryNotes() {
   const n = useSessionNotes();
   if (!n.sound && !n.keep) return null;
   return (
-    <div className="tg-notes">
+    <div ref={fold} className="tg-notes">
       {n.sound && (
         <button type="button" className="tg-btn is-main tg-wide" onClick={wakeSessionSound}>
           Tap to listen (the browser waits for a tap)
@@ -765,7 +783,7 @@ export function OtherTabNote() {
   const o = useSessionNotes().otherTab;
   if (!o) return null;
   return (
-    <div className="tg-notes" role="status">
+    <div ref={fold} className="tg-notes" role="status">
       <p className="tg-note">This session is open in another tab, and it plays there. Only one tab at a time takes part.</p>
       <button type="button" className="tg-btn is-main tg-wide" disabled={o.busy} onClick={() => void useThisTab()}>
         {o.busy ? 'Moving it here…' : 'Use this tab'}
@@ -778,7 +796,7 @@ export function OtherTabNote() {
 /** Host: remove a guest, the question before it. */
 function RemoveGuest({ id, name, away, onKeep }: { id: string; name: string; away: boolean; onKeep: () => void }) {
   return (
-    <div className="tg-notes" role="group" aria-label={`Remove ${name}?`}>
+    <div ref={fold} className="tg-notes" role="group" aria-label={`Remove ${name}?`}>
       <p className="tg-note">
         {away ? `${name} leaves the list, with the songs ${name} shared. ${name} can ask to come in again.` : `${name} is out at once and can’t come back into this session. The songs ${name} shared leave the list, and ${name}’s device deletes what it received.`}
       </p>
@@ -830,19 +848,17 @@ export function HostBody({ s, qrSize = 132 }: { s: TogetherState; qrSize?: numbe
       {s.view.kind !== 'ended' && <SessionPart />}
       {waiting && <Invite qrSize={qrSize} />}
       {/* 2026-12-20: "There shouldnt be a lot of controls etc complex things in session modal": the rest is one fold. */}
-      <details className="tg-more tg-all">
-        <summary>Session settings</summary>
+      <Disclosure title="Session settings" className="tg-more tg-all">
         <PowersPanel s={s} />
         <RelayCheck />
         {!waiting && (
-          <details className="tg-more">
-            <summary>Invite link</summary>
+          <Disclosure title="Invite link" className="tg-more">
             <Invite qr={false} qrSize={qrSize} />
-          </details>
+          </Disclosure>
         )}
         {s.view.kind !== 'ended' && <SessionPart foot />}
         <CopyLogButton small />
-      </details>
+      </Disclosure>
     </>
   );
 }
@@ -866,17 +882,16 @@ export function SharedLyrics({ s }: { s: TogetherState }) {
   const line = useSharedLyric(s);
   const ly = s.lyrics;
   if (s.role !== 'guest' || !ly || ly.id !== s.now?.track?.id || ly.kind === 'none') return null;
-  if (ly.kind === 'instrumental') return <p className="tg-note tg-ly-note">Instrumental: no words in this one.</p>;
+  if (ly.kind === 'instrumental') return <p ref={fold} className="tg-note tg-ly-note">Instrumental: no words in this one.</p>;
   if (ly.kind === 'plain')
     return (
-      <details className="tg-more tg-ly-plain">
-        <summary>Lyrics · not timed</summary>
+      <Disclosure title="Lyrics · not timed" className="tg-more tg-ly-plain">
         <p>{ly.plain}</p>
-      </details>
+      </Disclosure>
     );
   if (!line) return null;
   return (
-    <section className="tg-ly" aria-label="Lyrics">
+    <section ref={fold} className="tg-ly" aria-label="Lyrics">
       <p className="tg-label">{ly.auto ? 'Lyrics · auto-transcribed, may be wrong' : 'Lyrics'}</p>
       <p className="tg-ly-now" aria-live="off">
         {line.cur ?? '♪'}
@@ -895,14 +910,13 @@ export function GuestBody({ s, upNext = 0 }: { s: TogetherState; upNext?: number
       {!over && <LibraryNotes />}
       {!over && (s.view.kind === 'live' || s.now) && <SharedSong s={s} upNext={upNext} keys={false} />}
       {!over && <SessionPart />}
-      <details className="tg-more tg-all">
-        <summary>Session settings</summary>
+      <Disclosure title="Session settings" className="tg-more tg-all">
         {!over && s.view.kind === 'live' && <SharedLyrics s={s} />}
         <RelayCheck />
         {!over && <SessionPart foot />}
         <DelayNote s={s} />
         <CopyLogButton small />
-      </details>
+      </Disclosure>
     </>
   );
 }

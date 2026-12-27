@@ -58,6 +58,12 @@ describe('library: nothing is lost', () => {
     await scanFolder(dir('M', tree), 'f', { ...sink(db, []), keptKeys: new Map([[fresh, 'the-older-key']]) } as any);
     expect((await tracksInFolder(db, 'f'))[0].trackKey).toBe('the-older-key');
   });
+  it('a song kept from a session keeps the name and key it had there, also without tags', async () => {
+    const db = await openLibraryDb('n1');
+    const name = 'Paper Crowns - Ida Lune.wav'; // (read as artist - title, this would be the wrong way round)
+    await scanFolder(dir('M', { [name]: { bytes: wav(2), m: 1 } }), 'f', { ...sink(db, []), named: new Map([[name, { key: 'the-session-key', title: 'Paper Crowns', artist: 'Ida Lune' }]]) } as any);
+    expect((await tracksInFolder(db, 'f'))[0]).toMatchObject({ trackKey: 'the-session-key', title: 'Paper Crowns', artist: 'Ida Lune' });
+  });
   it('another song saved over the same file name is a new song; a corrected title is not', async () => {
     const db = await openLibraryDb('l2');
     await scanFolder(dir('M', { 'Track 01.wav': { bytes: wav(2), m: 1 } }), 'f', sink(db, []) as any);

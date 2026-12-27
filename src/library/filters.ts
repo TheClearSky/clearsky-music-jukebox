@@ -71,6 +71,14 @@ export function smartVibesOf(t: Track, tags: SmartTags | undefined): string[] {
   if (tags.energy === 'intense' && (tags.tempo === 'medium' || tags.tempo === 'fast') && !v.includes('party')) add.push('party');
   return add.length ? [...v, ...add] : v;
 }
+/** Where a song is: its playlists (Liked too) and folders, as filters. */
+export function placesOf(t: Track, ctx: Ctx): { kind: 'playlist' | 'folder'; value: string; label: string }[] {
+  const names = new Map(ctx.folders?.options.map((o) => [o.value as string, o.label]));
+  return [
+    ...playlistsOf(t, ctx).map((value) => ({ kind: 'playlist' as const, value, label: value === LIKED ? 'Liked songs' : (ctx.playlists.find((p) => p.id === value)?.name ?? value) })),
+    ...(ctx.folders?.of(t) ?? []).flatMap((value) => (names.has(value) ? [{ kind: 'folder' as const, value, label: names.get(value)! }] : [])),
+  ];
+}
 export const artistKeys = (t: Track) => [t.artist, ...t.featuring].map((a) => a.toLowerCase());
 export const durationOf = (t: Track) => DURATIONS.find((d) => d.test(t.durationMs))?.id ?? 'mid';
 export function playlistsOf(t: Track, ctx: Ctx): string[] {

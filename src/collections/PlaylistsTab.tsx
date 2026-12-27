@@ -1,14 +1,23 @@
+import { fade, fold } from '@/ui/motion';
 import { useBack } from '@/lib/back';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Track } from '@/library/model';
 import { useLibrary } from '@/library/store';
+import { playerStore } from '@/player/player';
 import type { SourceKind } from '@/player/playLog';
-import { Cover, formatDuration, I, play, playInOrder, shufflePlay, SongRow, toast } from '@/proto/kit';
+import { AddAllRemote, Cover, formatDuration, I, play, playInOrder, shufflePlay, SongRow, toast } from '@/proto/kit';
 import { collections, useCollections } from './collections';
 import { useFolderPlaylists, type FolderPlace } from './folderPlaylists';
 import { uniqKeys } from '@/library/copies';
 import { playlistsView, usePlaylistsView, type ListRef } from './playlistsView';
 import { usePlayingPlaylist, type PlayingPlaylist } from './tempPlayerLink';
+import { HISTORY_MAX, queueHistory, useQueueHistory, type OldQueue } from './queueHistory';
+import { useAutoLists } from './autoLists';
+import { saveSongs } from './saveSongs';
+import { tempWhenHere } from './tempWhenHere';
+import { MissingKeys } from './missingRows';
+import { isMissing, withMissing, type InfoMap } from '@/library/missing';
+import { usePrefs } from '@/prefs/prefs';
 import { RECENT_MAX, tempPlaylists, useTempPlaylists, type TempKind, type TempPlaylist } from './tempPlaylists';
 import { applyPreset, filterPresets, smartPlaylists, useFilterPresets } from './filterPresets';
 import { usePresetRunner, removeFromPreset, usePresetTools } from './FilterSave';
@@ -58,8 +67,9 @@ export function ago(ms: number, now = Date.now()): string {
   return d === 1 ? 'yesterday' : `${d} days ago`;
 }
 const songsWord = (n: number) => (n === 1 ? '1 song' : `${n} songs`);
+const countWord = (e: Pick<Entry, 'tracks' | 'gone'>) => songsWord(e.tracks.length + (e.gone ?? 0)) + (e.gone ? ` · ${e.gone} unavailable` : '');
 
-type Entry = { ref: ListRef; name: string; kicker: string; tracks: Track[]; temp: TempPlaylist | null; when: string | null; playing: boolean; folder?: boolean; /** M11b: a saved filter preset, live */ smart?: boolean };
+type Entry = { ref: ListRef; name: string; kicker: string; tracks: Track[]; temp: TempPlaylist | null; when: string | null; playing: boolean; folder?: boolean; made?: boolean; /** M11b: a saved filter preset, live */ smart?: boolean; /** Its songs that are not on this device. */ gone?: number; old?: OldQueue };
 
 function useEntries() {
   const temps = useTempPlaylists();
@@ -70,18 +80,24 @@ function useEntries() {
   // M11b: saved filters with "Also show in Playlists" on, their songs found again from the filters on every change.
   const presets = useFilterPresets();
   const runPreset = usePresetRunner();
+  const history = useQueueHistory();
+  const auto = useAutoLists();
   return useMemo(() => {
     // Each song once (M11 WP5), whatever the stored list holds.
     const list = (keys: readonly string[]) => uniqKeys(keys).map((k) => byKey.get(k)).filter((t): t is Track => !!t);
     const isPlaying = (ref: ListRef) => !!now && now.ref.kind === ref.kind && now.ref.id === ref.id;
     const tempEntry = (p: TempPlaylist): Entry => {
       const ref: ListRef = { kind: 'temp', id: p.id };
-      return { ref, name: p.name, kicker: KIND_WORD[p.kind], tracks: list(p.items), temp: p, when: p.endedAt ? ago(p.endedAt) : null, playing: isPlaying(ref) };
+      return { ref, name: p.name, kicker: KIND_WORD[p.kind], tracks: list(p.items), temp: p, when: p.endedAt ? ago(p.endedAt) : null, playing: isPlaying(ref), gone: uniqKeys(p.items).filter((k) => !byKey.has(k)).length };
     };
     const current = temps.current && !temps.current.savedAs ? tempEntry(temps.current) : null;
     const saved: Entry[] = playlists.map((p) => {
       const ref: ListRef = { kind: 'saved', id: p.id };
-      return { ref, name: p.name, kicker: 'Playlist', tracks: list(p.items), temp: null, when: null, playing: isPlaying(ref) };
+      return { ref, name: p.name, kicker: 'Playlist', tracks: list(p.items), temp: null, when: null, playing: isPlaying(ref), gone: uniqKeys(p.items).filter((k) => !byKey.has(k)).length };
+    });
+    const queues: Entry[] = history.list.map((q) => {
+      const keys = uniqKeys(q.songs.map((s) => s.k));
+      return { ref: { kind: 'queue', id: q.id }, name: q.name, kicker: q.kind === 'remote' ? 'Remote queue' : 'Queue', tracks: list(keys), temp: null, when: ago(q.at), playing: false, gone: keys.filter((k) => !byKey.has(k)).length, old: q };
     });
     const folders: Entry[] = folderLists.map((f) => {
       const ref: ListRef = { kind: 'folder', id: f.id };
@@ -91,8 +107,12 @@ function useEntries() {
         const ref: ListRef = { kind: 'smart', id: p.id };
       return { ref, name: p.name, kicker: 'Smart', tracks: runPreset(p), temp: null, when: null, playing: isPlaying(ref), smart: true };
     });
-    return { ready: temps.ready, current, saved, smart, folders, recent: temps.recent.map(tempEntry) };
-  }, [temps, playlists, byKey, now, folderLists, presets, runPreset]);
+    const made: Entry[] = auto.map((l) => {
+      const ref: ListRef = { kind: 'auto', id: l.id };
+      return { ref, name: l.name, kicker: l.description, tracks: list(l.songs.map((x) => x.trackKey)), temp: null, when: null, playing: isPlaying(ref), made: true };
+    });
+    return { ready: temps.ready, current, saved, smart, made, folders, recent: temps.recent.map(tempEntry), queues };
+  }, [temps, playlists, byKey, now, folderLists, presets, runPreset, history, auto]);
 }
 
 /** Four covers in a 2 x 2 square (fewer songs: the first cover repeats; none: the quiet tile). */
@@ -193,8 +213,20 @@ const PencilIcon = () => (
 /* ---------------- shared bits ---------------- */
 
 const open = (e: Entry) => playlistsView.open(e.ref);
+function removeOld(q: OldQueue) {
+  void queueHistory().remove(q.id);
+  toast(`Removed “${q.name}” from Queue history`, { label: 'Undo', run: () => void queueHistory().restore([q]) });
+}
 function Actions({ e, className }: { e: Entry; className?: string }) {
-  if (!e.temp) return null;
+  if (e.old)
+    return (
+      <span className={`pl-acts ${className ?? ''}`}>
+        <button type="button" className="pl-act" onClick={() => void saveSongs(e.old!.name, e.old!.songs)} aria-label={`Save ${e.name} as a playlist`}>Save</button>
+        <button type="button" className="pl-act" onClick={() => removeOld(e.old!)} aria-label={`Remove ${e.name} from Queue history`}>Remove</button>
+        <AddAllRemote tracks={e.tracks} className="pl-act pl-far" short />
+      </span>
+    );
+  if (!e.temp) return <AddAllRemote tracks={e.tracks} className={`pl-act pl-far self-center ${className ?? ''}`} short />;
   const t = e.temp;
   const recent = !!t.endedAt;
   return (
@@ -202,6 +234,7 @@ function Actions({ e, className }: { e: Entry; className?: string }) {
       <button type="button" className="pl-act" onClick={() => saveTemp(t)} aria-label={`Save ${e.name}`}>
         Save
       </button>
+      <AddAllRemote tracks={e.tracks} className="pl-act pl-far" short />
       {recent && (
         <button type="button" className="pl-act" onClick={() => (tempPlaylists().remove(t.id), toast(`Removed “${e.name}” from Recent temporary`))} aria-label={`Remove ${e.name} from Recent temporary`}>
           Remove
@@ -222,7 +255,7 @@ function Heading({ k, n, note }: { k: string; n?: string; note?: string }) {
     </h2>
   );
 }
-const foot = (e: Entry) => (e.playing ? 'Playing now' : e.when ? `Ended ${e.when}` : e.temp ? 'Not playing' : e.folder ? 'From the folder' : e.smart ? 'Live filters' : e.kicker);
+const foot = (e: Entry) => (e.old ? `${e.kicker} · ${e.when}` : e.playing ? 'Playing now' : e.when ? `Ended ${e.when}` : e.temp ? 'Not playing' : e.folder ? 'From the folder' : e.made ? 'From the sound' : e.smart ? 'Live filters' : e.kicker);
 /** The smart playlists' heading note (M11b). */
 const SMART_NOTE = 'Your saved filters; the songs are found again each time you open or play one';
 
@@ -250,15 +283,50 @@ function SmartSec({ m, look }: { m: ReturnType<typeof useEntries>; look: Playlis
     </section>
   );
 }
+/** The lists made from the sound, in each look's own pieces; nothing before the songs are measured. */
+function MadeSec({ m, look }: { m: ReturnType<typeof useEntries>; look: PlaylistsLook }) {
+  if (!m.made.length) return null;
+  const at = m.saved.length + m.smart.length;
+  return (
+    <section ref={fold} className="pl-sec" aria-label="Playlists made from the sound">
+      <Heading k="Made from the sound" n={String(m.made.length)} note="By energy and tempo; they change as songs are added and measured" />
+      {look === 'index' ? (
+        <ol className="pl-index">{m.made.map((e, i) => <IndexRow key={e.ref.id} e={e} n={i + 1} />)}</ol>
+      ) : look === 'shelf' ? (
+        <Shelf items={m.made} label="Playlists made from the sound" start={at} />
+      ) : (
+        <div className="va-deck pl-ddeck">{m.made.map((e, i) => <DeckCard key={e.ref.id} e={e} i={i + 1 + at} />)}</div>
+      )}
+    </section>
+  );
+}
 /** The folder playlists' heading note (M11 WP5). */
 const FOLDER_NOTE = 'One per linked folder, in folder order; it updates when the folder is scanned';
+
+/** The queues that were: what a session or another list replaced. In each look's own pieces; nothing before the first. */
+function QueueSec({ m, look }: { m: ReturnType<typeof useEntries>; look: PlaylistsLook }) {
+  if (!m.queues.length) return null;
+  const at = m.saved.length + m.recent.length;
+  return (
+    <section ref={fold} className="pl-sec" aria-label="Queue history">
+      <Heading k="Queue history" n={`${m.queues.length} of ${HISTORY_MAX}`} note="Queues you left, cleared or replaced" />
+      {look === 'index' ? (
+        <ol className="pl-index">{m.queues.map((e, i) => <IndexRow key={e.ref.id} e={e} n={i + 1} />)}</ol>
+      ) : look === 'shelf' ? (
+        <Shelf items={m.queues} label="Queue history" start={at} />
+      ) : (
+        <div className="va-deck pl-ddeck">{m.queues.map((e, i) => <DeckCard key={e.ref.id} e={e} i={i + 1 + at} />)}</div>
+      )}
+    </section>
+  );
+}
 
 /* ---------------- look: deck ---------------- */
 
 function DeckCard({ e, i, big }: { e: Entry; i: number; big?: boolean }) {
   return (
-    <div className={`pl-dcard ${big ? 'is-big' : ''} ${e.temp ? 'is-temp' : ''}`} style={{ ['--i' as string]: Math.min(i, 12) }}>
-      <button type="button" className="va-card pl-dcard-open" onClick={() => open(e)} aria-label={`Open ${e.name}${e.temp ? ', temporary' : ''}, ${songsWord(e.tracks.length)}`}>
+    <div ref={fade} className={`pl-dcard ${big ? 'is-big' : ''} ${e.temp ? 'is-temp' : ''}`} style={{ ['--i' as string]: Math.min(i, 12) }}>
+      <button type="button" className="va-card pl-dcard-open" onClick={() => open(e)} aria-label={`Open ${e.name}${e.temp ? ', temporary' : ''}, ${countWord(e)}`}>
         <span className="va-window pl-dwin">
           <Mosaic tracks={e.tracks} label={e.name} />
         </span>
@@ -266,7 +334,7 @@ function DeckCard({ e, i, big }: { e: Entry; i: number; big?: boolean }) {
           {big && <span className="pl-dkick">{e.kicker}</span>}
           <span className="va-name pl-dname">{e.name}</span>
           <span className="va-foot">
-            <span>{songsWord(e.tracks.length)}</span>
+            <span>{countWord(e)}</span>
             <span>{foot(e)}</span>
           </span>
         </span>
@@ -296,7 +364,7 @@ function DeckLook({ m, place }: { m: ReturnType<typeof useEntries>; place: Folde
     <>
       {place === 'first' && <DeckFolders m={m} />}
       {m.current && (
-        <section className="pl-sec" aria-label="Current temporary playlist">
+        <section ref={fold} className="pl-sec" aria-label="Current temporary playlist">
           <Heading k={m.current.playing ? 'Playing from' : 'Temporary'} note="It moves to Recent temporary when something else plays" />
           <div className="pl-dfeature">
             <DeckCard e={m.current} i={0} big />
@@ -316,6 +384,7 @@ function DeckLook({ m, place }: { m: ReturnType<typeof useEntries>; place: Folde
         )}
       </section>
       <SmartSec m={m} look="deck" />
+      <MadeSec m={m} look="deck" />
       {place === 'after' && <DeckFolders m={m} />}
       <section className="pl-sec" aria-label="Recent temporary playlists">
         <Heading k="Recent temporary" n={`${m.recent.length} of ${RECENT_MAX}`} />
@@ -338,7 +407,7 @@ function DeckLook({ m, place }: { m: ReturnType<typeof useEntries>; place: Folde
 function IndexRow({ e, n }: { e: Entry; n: number }) {
   return (
     <li className={`pl-irow ${e.temp ? 'is-temp' : ''}`}>
-      <button type="button" className="pl-iopen" onClick={() => open(e)} aria-label={`Open ${e.name}${e.temp ? ', temporary' : ''}, ${songsWord(e.tracks.length)}`}>
+      <button type="button" className="pl-iopen" onClick={() => open(e)} aria-label={`Open ${e.name}${e.temp ? ', temporary' : ''}, ${countWord(e)}`}>
         <span className="pl-inum" aria-hidden>
           {String(n).padStart(2, '0')}
         </span>
@@ -350,7 +419,7 @@ function IndexRow({ e, n }: { e: Entry; n: number }) {
           <span className="pl-isub">{foot(e)}</span>
         </span>
         <span className="pl-ilead" aria-hidden />
-        <span className="pl-icount">{songsWord(e.tracks.length)}</span>
+        <span className="pl-icount">{countWord(e)}</span>
       </button>
       <Actions e={e} className="pl-iacts" />
     </li>
@@ -378,7 +447,7 @@ function IndexLook({ m, place }: { m: ReturnType<typeof useEntries>; place: Fold
       {m.current && (
         <section className="pl-sec" aria-label="Current temporary playlist">
           <div className="pl-slip">
-            <button type="button" className="pl-slip-open" onClick={() => open(m.current!)} aria-label={`Open ${m.current.name}, temporary, ${songsWord(m.current.tracks.length)}`}>
+            <button type="button" className="pl-slip-open" onClick={() => open(m.current!)} aria-label={`Open ${m.current.name}, temporary, ${countWord(m.current)}`}>
               <span className="pl-slip-cover">
                 <Mosaic tracks={m.current.tracks} label={m.current.name} />
               </span>
@@ -387,7 +456,7 @@ function IndexLook({ m, place }: { m: ReturnType<typeof useEntries>; place: Fold
                   Temporary · {m.current.kicker} · {m.current.playing ? 'playing now' : 'waiting to play'}
                 </span>
                 <span className="pl-slip-t">{m.current.name}</span>
-                <span className="pl-slip-sub">{songsWord(m.current.tracks.length)} · moves to Recent temporary when something else plays</span>
+                <span className="pl-slip-sub">{countWord(m.current)} · moves to Recent temporary when something else plays</span>
               </span>
             </button>
             <Actions e={m.current} className="pl-slip-acts" />
@@ -407,6 +476,7 @@ function IndexLook({ m, place }: { m: ReturnType<typeof useEntries>; place: Fold
         )}
       </section>
       <SmartSec m={m} look="index" />
+      <MadeSec m={m} look="index" />
       {place === 'after' && <IndexFolders m={m} />}
       <section className="pl-sec" aria-label="Recent temporary playlists">
         <Heading k="Recent temporary" n={`${m.recent.length} of ${RECENT_MAX}`} />
@@ -429,14 +499,14 @@ function IndexLook({ m, place }: { m: ReturnType<typeof useEntries>; place: Fold
 function Sleeve({ e, i }: { e: Entry; i: number }) {
   return (
     <li className={`pl-sleeve ${e.temp ? 'is-temp' : ''}`} style={{ ['--i' as string]: Math.min(i, 12) }}>
-      <button type="button" className="pl-sleeve-open" onClick={() => open(e)} aria-label={`Open ${e.name}${e.temp ? ', temporary' : ''}, ${songsWord(e.tracks.length)}`}>
+      <button type="button" className="pl-sleeve-open" onClick={() => open(e)} aria-label={`Open ${e.name}${e.temp ? ', temporary' : ''}, ${countWord(e)}`}>
         <span className="pl-sleeve-art">
           <Mosaic tracks={e.tracks} label={e.name} />
           {e.temp && <Stamp />}
         </span>
         <span className="pl-sleeve-t">{e.name}</span>
         <span className="pl-sleeve-sub">
-          {songsWord(e.tracks.length)} · {foot(e)}
+          {countWord(e)} · {foot(e)}
         </span>
       </button>
       <Actions e={e} className="pl-sleeve-acts" />
@@ -475,7 +545,7 @@ function ShelfLook({ m, place }: { m: ReturnType<typeof useEntries>; place: Fold
       {c && (
         <section className="pl-sec" aria-label="Current temporary playlist">
           <div className="pl-stand">
-            <button type="button" className="pl-stand-art" onClick={() => open(c)} aria-label={`Open ${c.name}, temporary, ${songsWord(c.tracks.length)}`}>
+            <button type="button" className="pl-stand-art" onClick={() => open(c)} aria-label={`Open ${c.name}, temporary, ${countWord(c)}`}>
               <Mosaic tracks={c.tracks} label={c.name} />
               <Stamp />
             </button>
@@ -483,7 +553,7 @@ function ShelfLook({ m, place }: { m: ReturnType<typeof useEntries>; place: Fold
               <p className="pl-stand-k">On the stand · {c.kicker}</p>
               <p className="pl-stand-t">{c.name}</p>
               <p className="pl-stand-sub">
-                {songsWord(c.tracks.length)} · {c.playing ? 'playing now' : 'waiting to play'} · goes back on the Recent shelf when something else plays
+                {countWord(c)} · {c.playing ? 'playing now' : 'waiting to play'} · goes back on the Recent shelf when something else plays
               </p>
               <div className="pl-stand-btns">
                 <button type="button" className="px-pill is-gold" onClick={() => open(c)}>
@@ -502,6 +572,7 @@ function ShelfLook({ m, place }: { m: ReturnType<typeof useEntries>; place: Fold
         {m.saved.length ? <Shelf items={m.saved} label="Saved playlists" /> : <Empty saved />}
       </section>
       <SmartSec m={m} look="shelf" />
+      <MadeSec m={m} look="shelf" />
       {place === 'after' && <ShelfFolders m={m} />}
       <section className="pl-sec" aria-label="Recent temporary playlists">
         <Heading k="Recent temporary" n={`${m.recent.length} of ${RECENT_MAX}`} />
@@ -533,7 +604,7 @@ function FolderStrip({ m }: { m: ReturnType<typeof useEntries> }) {
       <ul className="pl-fstrip-row">
         {m.folders.map((e) => (
           <li key={e.ref.id}>
-            <button type="button" className="pl-ftab" onClick={() => open(e)} aria-label={`Open folder playlist ${e.name}, ${songsWord(e.tracks.length)}`} data-playing={e.playing || undefined}>
+            <button type="button" className="pl-ftab" onClick={() => open(e)} aria-label={`Open folder playlist ${e.name}, ${countWord(e)}`} data-playing={e.playing || undefined}>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" aria-hidden>
                 <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
               </svg>
@@ -560,6 +631,7 @@ export function PlaylistsTab({ look = 'deck', folderPlace = 'after' }: { look?: 
       <RemoteSection />
       {m.ready && place === 'strip' && <FolderStrip m={m} />}
       {body}
+      {m.ready && <QueueSec m={m} look={look} />}
     </div>
   );
 }
@@ -569,9 +641,11 @@ export function usePlaylistCounts() {
   const temps = useTempPlaylists();
   const { playlists } = useCollections();
   const folders = useFolderPlaylists().length;
+  const queues = useQueueHistory().list.length;
   const smart = smartPlaylists(useFilterPresets().presets).length;
+  const auto = useAutoLists().length;
   const temporary = (temps.current && !temps.current.savedAs ? 1 : 0) + temps.recent.length;
-  return { saved: playlists.length, temporary, folders, smart, total: playlists.length + temporary + folders + smart };
+  return { saved: playlists.length, temporary, folders, smart, queues, total: playlists.length + temporary + folders + smart + queues + auto };
 }
 
 /* ---------------- the opened playlist (deck page) ---------------- */
@@ -599,7 +673,7 @@ export function useBarGap(on: boolean) {
   return ref;
 }
 
-export type PageData = { /** The page's one quiet line under the artist bar (absent = nothing worth saying). */ note?: string; savedId?: string; name: string; kicker: string; basis: string; tracks: Track[]; temp: TempPlaylist | null; label: string; origin: 'playlist' | TempPlaylist['origin']; source: SourceKind; folder?: boolean; /** M11b */ smartId?: string };
+export type PageData = { /** The songs as listed: the unavailable ones in their places (unless they are hidden). */ all: Track[]; /** Those and the hidden ones. */ every: Track[]; /** The unavailable ones. */ gone: Track[]; old?: OldQueue; /** The page's one quiet line under the artist bar (absent = nothing worth saying). */ note?: string; savedId?: string; name: string; kicker: string; basis: string; tracks: Track[]; temp: TempPlaylist | null; label: string; origin: 'playlist' | TempPlaylist['origin']; source: SourceKind; folder?: boolean; /** M11b */ smartId?: string };
 
 export function usePage(ref: ListRef | null): PageData | null {
   const temps = useTempPlaylists();
@@ -608,8 +682,30 @@ export function usePage(ref: ListRef | null): PageData | null {
   const folderLists = useFolderPlaylists();
   const presets = useFilterPresets();
   const runPreset = usePresetRunner();
+  const history = useQueueHistory();
+  const auto = useAutoLists();
+  const { hideMissing } = usePrefs();
   return useMemo(() => {
     if (!ref) return null;
+    const whole = (tracks: Track[]) => ({ tracks, all: tracks, every: tracks, gone: [] });
+    const withGone = (keys: readonly string[], info?: InfoMap) => {
+      const { all, missing } = withMissing(keys, byKey, info);
+      const tracks = missing.length ? all.filter((t) => !isMissing(t)) : all;
+      return { tracks, all: hideMissing ? tracks : all, every: all, gone: missing };
+    };
+    if (ref.kind === 'queue') {
+      const q = history.list.find((x) => x.id === ref.id);
+      if (!q) return null;
+      const s = withGone(q.songs.map((x) => x.k), Object.fromEntries(q.songs.map((x) => [x.k, x])));
+      const basis = `${q.kind === 'remote' ? 'What you listened to together' : 'A queue of this device'} · ${ago(q.at)}`;
+      return { ...s, note: basis, old: q, name: q.name, kicker: 'Queue history', basis, temp: null, label: q.name, origin: 'other', source: 'queue' };
+    }
+    if (ref.kind === 'auto') {
+      const l = auto.find((x) => x.id === ref.id);
+      if (!l) return null;
+      const tracks = l.songs.flatMap((x) => byKey.get(x.trackKey) ?? []);
+      return { note: l.description, name: l.name, kicker: 'Made from the sound', basis: `${songsWord(tracks.length)} · ${l.description}`, ...whole(tracks), temp: null, label: l.name, origin: 'playlist', source: 'playlist', made: true };
+    }
     if (ref.kind === 'smart') {
       // M11b: the songs are found again from the filters every time this page opens or the library, likes or
       // playlists change; Play and Shuffle take the list as it is at that moment.
@@ -617,7 +713,7 @@ export function usePage(ref: ListRef | null): PageData | null {
       if (!p) return null;
       const tracks = runPreset(p);
       const ms = tracks.reduce((s, t) => s + t.durationMs, 0);
-      return { smartId: p.id, note: 'Found again from your filters each time', name: p.name, kicker: 'Smart playlist', basis: `${songsWord(tracks.length)} · ${formatDuration(ms)} · found again from your filters each time`, tracks, temp: null, label: p.name, origin: 'playlist', source: 'playlist' };
+      return { smartId: p.id, note: 'Found again from your filters each time', name: p.name, kicker: 'Smart playlist', basis: `${songsWord(tracks.length)} · ${formatDuration(ms)} · found again from your filters each time`, ...whole(tracks), temp: null, label: p.name, origin: 'playlist', source: 'playlist' };
     }
     // Each song once (M11 WP5): a stored list that holds a song twice shows it once (the record itself is left as it is).
     const list = (keys: readonly string[]) => uniqKeys(keys).map((k) => byKey.get(k)).filter((t): t is Track => !!t);
@@ -626,18 +722,19 @@ export function usePage(ref: ListRef | null): PageData | null {
       if (!f) return null;
       const tracks = list(f.items);
       const ms = tracks.reduce((s, t) => s + t.durationMs, 0);
-      return { note: 'In folder order · updates when the folder is scanned', name: f.name, kicker: 'Folder playlist', basis: `${songsWord(tracks.length)} · ${formatDuration(ms)} · in folder order · updates when the folder is scanned`, tracks, temp: null, label: f.name, origin: 'playlist', source: 'folder', folder: true };
+      return { note: 'In folder order · updates when the folder is scanned', name: f.name, kicker: 'Folder playlist', basis: `${songsWord(tracks.length)} · ${formatDuration(ms)} · in folder order · updates when the folder is scanned`, ...whole(tracks), temp: null, label: f.name, origin: 'playlist', source: 'folder', folder: true };
     }
     if (ref.kind === 'saved') {
       const p = playlists.find((x) => x.id === ref.id);
       if (!p) return null;
-      const tracks = list(p.items);
+      const s = withGone(p.items, p.info);
+      const { tracks } = s;
       const ms = tracks.reduce((s, t) => s + t.durationMs, 0);
-      return { savedId: p.id, name: p.name, kicker: 'Playlist', basis: `Saved playlist · ${songsWord(tracks.length)} · ${formatDuration(ms)}`, tracks, temp: null, label: p.name, origin: 'playlist', source: 'playlist' };
+      return { savedId: p.id, name: p.name, kicker: 'Playlist', basis: `Saved playlist · ${songsWord(tracks.length)} · ${formatDuration(ms)}`, ...s, temp: null, label: p.name, origin: 'playlist', source: 'playlist' };
     }
     const t = temps.current?.id === ref.id ? temps.current : temps.recent.find((x) => x.id === ref.id);
     if (!t) return null;
-    const tracks = list(t.items);
+    const s = withGone(t.items);
     const basis = t.savedAs
       ? `Saved as “${t.savedAs.name}”`
       : t.endedAt
@@ -645,14 +742,20 @@ export function usePage(ref: ListRef | null): PageData | null {
         : t.kind === 'radio'
           ? 'Songs join as the radio plays · moves to Recent temporary when something else plays'
           : 'Moves to Recent temporary when something else plays or the list ends';
-    return { note: basis, name: t.name, kicker: `Temporary · ${KIND_WORD[t.kind]}`, basis, tracks, temp: t, label: t.label, origin: t.origin, source: SOURCE_OF[t.kind] };
-  }, [ref, temps, playlists, byKey, folderLists, presets, runPreset]);
+    return { note: basis, name: t.name, kicker: `Temporary · ${KIND_WORD[t.kind]}`, basis, ...s, temp: t, label: t.label, origin: t.origin, source: SOURCE_OF[t.kind] };
+  }, [ref, temps, playlists, byKey, folderLists, presets, runPreset, history, hideMissing, auto]);
 }
 
 /** Rename, for the playlists that can be. */
 export const renameList = (d: PageData) => (d.savedId ? (n: string) => collections().renamePlaylist(d.savedId!, n) : d.smartId ? async (n: string) => void filterPresets().rename(d.smartId!, n) : undefined);
 /** Playing a recent temporary playlist makes it the current one again. */
-export const reopenList = (d: PageData) => void (d.temp?.endedAt && tempPlaylists().reopen(d.temp.id));
+export const reopenList = (d: PageData) => reopen(d.temp);
+function reopen(t: TempPlaylist | null) {
+  if (!t?.endedAt) return;
+  const make = () => void tempPlaylists().reopen(t.id, t);
+  if (!playerStore.get().sessionMode) return (tempWhenHere(null), make());
+  tempWhenHere({ label: t.label, origin: t.origin, make }); // (on Remote the session asks first)
+}
 /** The playlist's own keys, beside Play and Shuffle: Save / Remove (temporary), Apply filters / Hide (smart). */
 export function ListKeys({ data }: { data: PageData }) {
   const t = data.temp;
@@ -665,6 +768,8 @@ export function ListKeys({ data }: { data: PageData }) {
         </button>
       )}
       {data.smartId && <SmartPageKeys id={data.smartId} name={data.name} onClose={close} />}
+      {data.old && <OldKeys q={data.old} tracks={data.tracks} />}
+      <MissingKeys gone={data.gone} />
       {data.savedId && <DeleteKey id={data.savedId} onClose={close} />}
       {t && t.endedAt && !t.savedAs && (
         <button type="button" className="px-pill shrink-0" onClick={() => (tempPlaylists().remove(t.id), toast(`Removed “${data.name}” from Recent temporary`), close())}>
@@ -675,13 +780,30 @@ export function ListKeys({ data }: { data: PageData }) {
   );
 }
 
+/** An old queue: go on where it was, keep it as a playlist, or let it go. */
+function OldKeys({ q, tracks }: { q: OldQueue; tracks: readonly Track[] }) {
+  const after = new Set(q.songs.slice(q.i).map((s) => s.k));
+  const i = tracks.findIndex((t) => after.has(t.trackKey));
+  return (
+    <>
+      {i > 0 && (
+        <button type="button" className="px-pill shrink-0" title={`From “${tracks[i].title}”`} onClick={() => play(tracks, i, 'queue', { label: q.name, origin: 'other' })}>
+          Go on where it was
+        </button>
+      )}
+      <button type="button" className="px-pill shrink-0" onClick={() => void saveSongs(q.name, q.songs)}>Save</button>
+      <button type="button" className="px-pill shrink-0" onClick={() => (playlistsView.close(), removeOld(q))}>Remove</button>
+    </>
+  );
+}
+
 function PlaylistPage({ data, onClose }: { data: PageData; onClose: () => void }) {
   const pageRef = useBarGap(true);
   const o = { label: data.label, origin: data.origin };
   const t = data.temp;
   // Playing a recent temporary playlist makes it the current one again.
-  const before = () => t && t.endedAt && tempPlaylists().reopen(t.id);
-  const n = data.tracks.length;
+  const before = () => reopen(t);
+  const n = data.all.length;
   return (
     <section ref={pageRef} className="snd-page snd-deck pl-page" role="dialog" aria-label={data.name}>
       <header className="va-titlecard snd-deck-card">
@@ -725,9 +847,9 @@ function PlaylistPage({ data, onClose }: { data: PageData; onClose: () => void }
       <div className="snd-page-body snd-deck-body">
         {n ? (
           <div className="snd-list" role="list" aria-label={data.name}>
-            {data.tracks.map((tr, i) => (
+            {data.all.map((tr, i) => (
               <div role="listitem" key={`${tr.trackKey}-${i}`}>
-                <SongRow t={tr} index={i} onPlay={() => (before(), play(data.tracks, i, data.source, o))} />
+                <SongRow t={tr} index={i} onPlay={() => (before(), play(data.all, i, data.source, o))} />
               </div>
             ))}
           </div>

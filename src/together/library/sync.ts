@@ -10,12 +10,13 @@ import { answerKey, createAnswers, createResend } from '../resend';
 import { guestNotices } from '../remote';
 import { LOST_SETTLE_MS, runOutAt, SKIP_LEAD_MS, type Held } from './lifecycle';
 import type { LibRow, LibSource } from './protocol';
+import { mixOf } from '@/player/queue';
 import { add, goTo, lineOf, mixer, move, nextLen, nowOf, playNow, promote, ranks, remove, round, shuffle, step, waits, type Line, type LineItem, type Spot } from '@/player/line';
 import { createSoon } from './ahead';
 import { SEEN_MS } from './ahead';
 import { sessionTrackOf } from './remotePlay';
 import {
-  TimelineSchema, type GovernorDump, QROW_CHARS, QUEUE_OPS, queueMsg, type QRow, type QueueEdit, type QueueMsg, decide, END_MARGIN_S, expectedPos, GATE_MS, latencySec, LEAD_MIN_MS, leadMs, LIST_OPS, ReadyGate, SeekLead, SYNC_CHANNEL, SyncMsgSchema, tuningFor,
+  TimelineSchema, type GovernorDump, QROW_CHARS, QUEUE_OPS, queueMsg, CTL_SIDS, ROUND_MAX, type QRow, type QueueEdit, type QueueMsg, decide, END_MARGIN_S, expectedPos, GATE_MS, latencySec, LEAD_MIN_MS, leadMs, LIST_OPS, ReadyGate, SeekLead, SYNC_CHANNEL, SyncMsgSchema, tuningFor,
   type CtlMsg, type CtlOp, type FollowState, type StMsg, type SyncMsg, type Timeline,
   SEE_ALL,
   SEE_MAX,
@@ -416,6 +417,7 @@ export type Follower = ReturnType<typeof createFollower>;
 type QItem = LineItem & { row: LibRow };
 const itemsOf = (rows: readonly LibRow[]): QItem[] => rows.map((row, at) => ({ id: row.src[0].sid, at, row }));
 const mix = mixer(Math.random);
+const draw = () => Math.floor(Math.random() * 0xffffffff);
 export type ListHow = { keep?: boolean; fresh?: boolean };
 export type GovernorDeps = {
   now: () => number;
@@ -478,6 +480,17 @@ export function createGovernor(d: GovernorDeps) {
   /** Who queued a song (sid -> member): it plays with THEIR effects. Songs played straight from the mix are not here (the
    *  mix entry's adder counts). */
   let queuedBy = new Map<string, string>();
+  /** Songs taken out: the song before each in the queue's own order, for when it comes back (Undo shares it again). */
+  let wasBehind = new Map<string, { after: string | null; k: number }>();
+  const OUT_MAX = 1000;
+  function remember(was: readonly QItem[], out: ReadonlySet<string>) {
+    let [after, k] = [null as string | null, 0];
+    for (const x of [...was].sort((a, b) => a.at - b.at)) {
+      if (!out.has(x.id)) [after, k] = [x.id, 0];
+      else (wasBehind.delete(x.row.key), wasBehind.set(x.row.key, { after, k: k++ }));
+    }
+    for (const key of wasBehind.keys()) if (wasBehind.size > OUT_MAX) wasBehind.delete(key);
+  }
   let modes: Modes = { shuffle: false, repeat: d.repeat ?? 'off' };
   /** What every timeline message says besides the song itself. */
   const extras = () => ({ back: undefined, nx: nextSid(), sh: modes.shuffle, rp: modes.repeat, wt: waitsFor() });
@@ -514,8 +527,14 @@ export function createGovernor(d: GovernorDeps) {
     return line.items.find((x) => x.row.key === key)?.id ?? sid;
   };
   let wrap: { of: readonly QItem[]; shuffle: boolean; list: QItem[] } | null = null;
+  /** The draw of the next round: the same until that round begins, so what everybody was told is what plays. */
+  let seed = draw();
+  const nextRound = () => {
+    line = { items: wrapped(), index: -1 };
+    seed = draw();
+  };
   function wrapped(): QItem[] {
-    if (wrap?.of !== line.items || wrap.shuffle !== modes.shuffle) wrap = { of: line.items, shuffle: modes.shuffle, list: round(line, modes.shuffle, mix) };
+    if (wrap?.of !== line.items || wrap.shuffle !== modes.shuffle) wrap = { of: line.items, shuffle: modes.shuffle, list: round(line, modes.shuffle, mixOf(seed)) };
     return wrap.list;
   }
   /** Nothing plays because the queue ran out. */
@@ -685,7 +704,7 @@ export function createGovernor(d: GovernorDeps) {
   function onward(want: 'play' | 'pause', skipped = 0): void {
     if (line.index + 1 < line.items.length) return startSong(line.index + 1, 0, want, skipped);
     if (modes.repeat !== 'all' || !line.items.length) return toIdle();
-    line = { items: wrapped(), index: -1 };
+    nextRound();
     startSong(0, 0, want, skipped);
   }
   function finishGate(reason: GateRecord['reason']) {
@@ -744,7 +763,9 @@ export function createGovernor(d: GovernorDeps) {
         } else if (whole && !modes.shuffle) line = goTo(line, first.id);
         else {
           line = playNow(line, first);
-          if (!whole) line = add(line, come.slice(i + 1), 'next');
+          // ("Shuffle" of the whole mix names only the song it starts with)
+          if (shuffled && come.length === 1) line = shuffle(playNow({ items: line.items, index: -1 }, first), true, mix);
+          else if (!whole) line = add(line, come.slice(i + 1), 'next');
         }
         return startSong(line.index, 0, 'play');
       }
@@ -756,6 +777,7 @@ export function createGovernor(d: GovernorDeps) {
         return saveQueue();
       }
       queuedBy = new Map();
+      wasBehind = new Map();
       line = lineOf(come, i);
       if (shuffled === undefined && modes.shuffle) line = shuffle(playNow({ items: line.items, index: -1 }, first), true, mix);
       startSong(line.index, 0, 'play');
@@ -783,7 +805,7 @@ export function createGovernor(d: GovernorDeps) {
         const by = queuedBy.get(src.sid) ?? src.by;
         return { sid: src.sid, ti: row.title.slice(0, QROW_CHARS), ar: row.artist.slice(0, QROW_CHARS), ms: row.ms, ow: src.owner, ...(by && by !== src.owner ? { by } : {}), ...(next ? { h: true as const } : {}) };
       };
-      return { ord: line.items.map((x) => x.id), i: line.index, next: waits(line).map(r) };
+      return { ord: line.items.map((x) => x.id), i: line.index, next: waits(line).map(r), nx: nextLen(line), ...(modes.repeat === 'all' && line.items.length > 1 ? { rd: wrapped().slice(0, ROUND_MAX).map((x) => x.id) } : {}) };
     },
     /** A change to the remote queue. `now`: the song plays at once and the others keep waiting. `go`: the same, but the
      *  order stays and the queue goes on from there. `move`: to its `spot`. False: those songs are not there (any more). */
@@ -796,12 +818,15 @@ export function createGovernor(d: GovernorDeps) {
       else if (op === 'clear') {
         const now = tl.phase === 'idle' ? undefined : nowOf(line);
         line = { items: now ? [now] : [], index: now ? 0 : -1 };
-        d.removed?.(was.items.filter((x) => x !== now).map((x) => x.id));
+        const out = was.items.filter((x) => x !== now).map((x) => x.id);
+        remember(was.items, new Set(out));
+        d.removed?.(out);
       } else if (op === 'out') {
         line = tl.phase === 'idle' && line.index >= 0 ? { ...remove({ ...line, index: -1 }, sids), index: -1 } : remove(line, sids);
         const left = new Set(line.items.map((x) => x.id));
         const out = was.items.filter((x) => !left.has(x.id)).map((x) => x.id);
         for (const s of out) queuedBy.delete(s);
+        remember(was.items, new Set(out));
         if (out.length) d.removed?.(out);
       } else if (!it) return false;
       else if (op === 'next') line = promote(line, it.id);
@@ -838,7 +863,18 @@ export function createGovernor(d: GovernorDeps) {
       if (!changed && !gone.length && !come.length) return;
       line = { items, index: line.index };
       if (gone.length) line = now ? remove(line, gone) : { items: items.filter((x) => !gone.includes(x.id)), index: items.slice(0, line.index + 1).filter((x) => !gone.includes(x.id)).length - 1 };
-      if (come.length) line = add(line, come, 'end');
+      if (come.length) {
+        line = add(line, come, 'end');
+        // (a song that comes back has its old place again in the next rounds)
+        const at = new Map(line.items.map((x) => [x.id, x.at]));
+        const back = new Map(come.flatMap((x) => {
+          const b = wasBehind.get(x.row.key);
+          wasBehind.delete(x.row.key);
+          const from = b && (b.after === null ? -1 : at.get(b.after));
+          return b && from !== undefined ? [[x.id, from + 1 - 1 / (b.k + 2)] as const] : [];
+        }));
+        if (back.size) line = { items: ranks(line.items.map((x) => (back.has(x.id) ? { ...x, at: back.get(x.id)! } : x))), index: line.index };
+      }
       saveQueue();
     },
     /** How many songs of this member wait (the host's limit per guest). */
@@ -864,7 +900,7 @@ export function createGovernor(d: GovernorDeps) {
         case 'play':
           if (gate) return void (intent = 'play');
           if (tl.phase === 'play' || hold) return;
-          if (!tl.row) return ended() ? ((line = { items: wrapped(), index: -1 }), startSong(0, 0, 'play')) : startSong(line.index + 1, 0, 'play');
+          if (!tl.row) return ended() ? (nextRound(), startSong(0, 0, 'play')) : startSong(line.index + 1, 0, 'play');
           return startSong(line.index, tl.pos, 'play'); // a resume is a gate too (Q5 A)
         case 'pause': {
           if (gate) return void (intent = 'pause');
@@ -957,12 +993,13 @@ export function createGovernor(d: GovernorDeps) {
     reports: () => Object.fromEntries([...sts].map(([id, x]) => [id, { ...x.st, ageMs: Math.round(d.now() - x.at) }])),
     queueSids: () => line.items.map((x) => x.id),
     /** WP-G: the session queue and the timeline, for a reload. */
-    dump: (): GovernorDump => ({ queue: line.items.map((x) => x.row), index: line.index, tl, intent, by: Object.fromEntries(queuedBy), modes, places: line.items.map((x) => x.at), nexts: line.items.flatMap((x, i) => (x.next ? [i] : [])) }),
+    dump: (): GovernorDump => ({ queue: line.items.map((x) => x.row), index: line.index, tl, intent, seed, by: Object.fromEntries(queuedBy), modes, places: line.items.map((x) => x.at), nexts: line.items.flatMap((x, i) => (x.next ? [i] : [])) }),
     /** WP-G: carry on after a reload: the same song, position and clock anchor under a new epoch. The guests are playing
      *  it already; nothing restarts. False = nothing to carry on with. */
     resume(x: GovernorDump): boolean {
       queuedBy = new Map(Object.entries(x?.by ?? {}).filter((e) => typeof e[1] === 'string'));
       const t = TimelineSchema.safeParse(x?.tl);
+      if (typeof x?.seed === 'number') seed = x.seed;
       if (!Array.isArray(x?.queue) || !x.queue.length) return false;
       // (an older version: no place = queued by hand; a place between its neighbours will do)
       const items = x.queue.map((row, i): QItem => ({ id: row.src[0].sid, row, at: x.places?.[i] ?? i + 0.5, ...(x.nexts?.includes(i) ? { next: true as const } : {}) }));
@@ -1377,7 +1414,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
         governor.setQueue(rows, at, shuffled, how);
         return true;
       }
-      return sendCtl('list', { sids: [...sids].slice(0, 200), index: Math.max(0, Math.min(index, 199)), ...(shuffled === undefined ? {} : { on: shuffled }), ...how });
+      return sendCtl('list', { sids: [...sids].slice(0, CTL_SIDS), index: Math.max(0, Math.min(index, CTL_SIDS - 1)), ...(shuffled === undefined ? {} : { on: shuffled }), ...how });
     },
     enqueue(sids, where) {
       if (ended || !sids.length) return false;
@@ -1387,7 +1424,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
         governor.enqueue(rows, where, o.me());
         return true;
       }
-      return sendCtl(where === 'next' ? 'nextup' : 'add', { sids: [...sids].slice(0, 200) });
+      return sendCtl(where === 'next' ? 'nextup' : 'add', { sids: [...sids].slice(0, CTL_SIDS) });
     },
     reconcile: () => void (!ended && governor?.reconcile(o.rows())),
     queue: () => waiting,
@@ -1395,8 +1432,8 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     editQueue(op, sids = [], spot) {
       if (ended) return false;
       if (governor) return ((op === 'go' || op === 'now') && void api.setMode('remote'), governor.editQueue(op, sids, spot));
-      if (op === 'move') return !!sids.length && !!spot && sendCtl('qmove', { sids: sids.slice(0, 200), on: spot.next, ...(spot.after ? { after: spot.after } : {}) });
-      return sendCtl(`q${op}`, sids.length ? { sids: sids.slice(0, 200) } : {});
+      if (op === 'move') return !!sids.length && !!spot && sendCtl('qmove', { sids: sids.slice(0, CTL_SIDS), on: spot.next, ...(spot.after ? { after: spot.after } : {}) });
+      return sendCtl(`q${op}`, sids.length ? { sids: sids.slice(0, CTL_SIDS) } : {});
     },
     mode: () => (follower.following() ? 'remote' : 'local'),
     request: ask,

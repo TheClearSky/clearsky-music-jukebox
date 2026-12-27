@@ -1,3 +1,4 @@
+import { fold } from '@/ui/motion';
 import { useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { FACET_LABEL, pendingHidden, type FacetKind, type Filters } from '@/library/filters';
 import type { SourceKind } from '@/player/playLog';
@@ -69,7 +70,7 @@ export function SmartHiddenNote({ m, onToggle }: { m: FilterModel; onToggle: Tog
   if (!m.smart || hidden === 0) return null;
   const active = (Object.keys(SMART_VALUES) as SmartKind[]).filter((k) => m.filters[k].length > 0 && !m.filters[k].includes(PENDING));
   return (
-    <div className="sm-hidden" role="status">
+    <div ref={fold} className="sm-hidden" role="status">
       <span className={`sm-hidden-dot${m.smart.status.measuring ? '' : ' is-still'}`} aria-hidden />
       {m.smart.status.analysisOn ? (
         <p>

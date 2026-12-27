@@ -104,8 +104,8 @@ describe('M13 WP-C content hash', () => {
   });
   it('blockFor keeps a valid knob and falls back like the byte server', () => {
     expect(blockFor(10_000_000, 262144)).toBe(262144);
-    expect(blockFor(10_000_000, 1000)).toBe(1024 * 1024);
-    expect(blockFor(10_000_000)).toBe(1024 * 1024);
+    expect(blockFor(10_000_000, 1000)).toBe(128 * 1024);
+    expect(blockFor(10_000_000)).toBe(128 * 1024);
   });
   it('prepareShare: an index row with no path or file name, the format, the sound ref', async () => {
     const blob = new Blob([new Uint8Array(randomBytes(2000))]);
@@ -579,11 +579,9 @@ describe('M13 WP-C wiring (fake room): host-authoritative share, deltas, paging,
     const { net, h, a, b } = await three();
     expect((await a.find('x', 'whole', 'gb'))?.err).toBe('off');
     expect(await a.wantWhole('gb', true)).toBe('asking');
-    await settle(30);
-    expect(b.wholeRequests()).toEqual([{ from: 'ga', name: 'Pocket' }]);
+    await expect.poll(() => b.wholeRequests()).toEqual([{ from: 'ga', name: 'Pocket' }]);
     b.answerWhole('ga', false);
-    await settle(30);
-    expect(a.wholeState('gb')).toBe('denied');
+    await expect.poll(() => a.wholeState('gb')).toBe('denied');
     expect((await a.find('x', 'whole', 'gb'))?.err).toBe('denied');
     // Asking again: the host answers from memory; the member is NOT asked again.
     const before = net.sent.filter((m) => m.t === 'wask').length;
@@ -593,16 +591,14 @@ describe('M13 WP-C wiring (fake room): host-authoritative share, deltas, paging,
     expect(b.wholeRequests()).toEqual([]);
     // The member changes its mind: searches are forwarded and answered by its device (empty library here).
     b.answerWhole('ga', true);
-    await settle(30);
-    expect(a.wholeState('gb')).toBe('on');
+    await expect.poll(() => a.wholeState('gb')).toBe('on');
     const f = await a.find('glass', 'whole', 'gb');
     expect(f).toMatchObject({ mode: 'whole', member: 'gb', songs: [], more: false });
     expect(f?.err).toBeUndefined();
     expect(net.sent.some((m) => m.t === 'wfind' && m.to === 'gb')).toBe(true);
     // Another asker is a separate request; the host searching a guest goes the same way.
     expect(await h.wantWhole('gb', true)).toBe('asking');
-    await settle(30);
-    expect(b.wholeRequests().map((r) => r.from)).toEqual(['host']);
+    await expect.poll(() => b.wholeRequests().map((r) => r.from)).toEqual(['host']);
     await end(h, a, b);
   });
 
@@ -612,11 +608,9 @@ describe('M13 WP-C wiring (fake room): host-authoritative share, deltas, paging,
     expect(await a.wantWhole('host', true)).toBe('on');
     hostRules.setPreset('listen');
     expect(await b.wantWhole('host', true)).toBe('asking');
-    await settle(30);
-    expect(h.wholeRequests().map((r) => r.from)).toEqual(['gb']);
+    await expect.poll(() => h.wholeRequests().map((r) => r.from)).toEqual(['gb']);
     h.answerWhole('gb', false);
-    await settle(30);
-    expect(b.wholeState('host')).toBe('denied');
+    await expect.poll(() => b.wholeState('host')).toBe('denied');
     hostRules.setPreset('dj');
     await end(h, a, b);
   });

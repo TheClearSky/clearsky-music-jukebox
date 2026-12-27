@@ -91,7 +91,7 @@ export class ByteHub {
       if (typeof data === 'string') {
         const m = parseByteMessage(data);
         if (!m) return void this.dropped++;
-        if (m.t === 'meta' || m.t === 'get' || m.t === 'cancel') this.server.handle(key, m);
+        if (m.t === 'meta' || m.t === 'get' || m.t === 'prio' || m.t === 'cancel') this.server.handle(key, m);
         else this.fetcher.onMessage(member, m, key);
         return;
       }
@@ -153,9 +153,9 @@ export class ByteHub {
   }
 
   /** Session over: stop everything and delete every received byte. */
-  async end() {
+  /** (what was received is wiped by its owner, bytes/attach.ts) */
+  end() {
     for (const k of [...this.peers.keys()]) this.removePeer(k);
     this.fetcher.end();
-    await this.cache.wipe();
   }
 }

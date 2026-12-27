@@ -79,7 +79,7 @@ export function shuffledOrder(n: number, seed: number, first?: number): number[]
 const uniq = (ids: readonly string[]) => [...new Set(ids)];
 const sameOrder = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 const roundSeed = (seed: number, round: number) => (Math.imul(seed, 2654435761) + Math.imul(round, 40503) + 1) >>> 0;
-const mixOf = (seed: number): L.Mix => (songs, t) => shuffleIds(songs, seed + t);
+export const mixOf = (seed: number): L.Mix => (songs, t) => shuffleIds(songs, seed + t);
 const plain = (ids: readonly string[], own?: true): QueueItem[] => ids.map((id, at) => ({ id, at, ...(own ? { own } : {}) }));
 
 /** The state with another line. A song that starts is no longer one that waits to be heard. */

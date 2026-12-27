@@ -10,7 +10,7 @@ test.afterEach(async () => {
   await one?.page.context().close();
 });
 
-const partsIn = (p: Page) => () => p.locator('.pb-qcard').locator('.dr-list > li').evaluateAll((els) => els.map((el) => ((el as HTMLElement).dataset.drag ? el.querySelector('.text-paper, .truncate')!.textContent! : `# ${el.querySelector('.px-qsub')!.textContent!.replace(/ · \d+$/, '')}`)));
+const partsIn = (p: Page) => () => p.locator('.pb-qcard').locator('.dr-list > li:not(.is-ghost)').evaluateAll((els) => els.map((el) => ((el as HTMLElement).dataset.drag ? el.querySelector('.text-paper, .truncate')!.textContent! : `# ${el.querySelector('.px-qsub')!.textContent!.replace(/ · \d+$/, '')}`)));
 const dragIn = (p: Page) => async (title: string, onto: string, where: 'above' | 'below') => {
   const grip = p.locator('.pb-qcard').locator('li[data-drag]', { hasText: title }).locator('.dr-grip');
   await expect.poll(() => grip.evaluate((el) => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })).toBe(true);
@@ -19,7 +19,8 @@ const dragIn = (p: Page) => async (title: string, onto: string, where: 'above' |
   await p.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
   await p.mouse.down();
   await p.mouse.move(g.x + 4, g.y + 16, { steps: 4 });
-  await p.mouse.move(g.x + 4, where === 'above' ? t.y + 2 : t.y + t.height - 2, { steps: 12 });
+  await p.mouse.move(g.x + 4, where === 'above' ? t.y + (t.height > 40 ? 12 : 2) : // (inside the song, not on the border to the heading over it)
+    t.y + t.height - 2, { steps: 12 });
   await expect(p.locator('.is-held')).toBeVisible();
   await p.mouse.up();
   await p.waitForTimeout(500);
@@ -36,6 +37,12 @@ test('the rest of the list can be dragged; a search finds songs, keeps "Play nex
   await p.locator('.pb-fan-btn').click();
   await expect.poll(parts).toEqual(['# Play next', '# After that', ...titles.slice(1)]);
 
+  // The playing song is a card of its own, and it cannot be dragged.
+  const now = card.locator('.ql-now');
+  await expect(now).toContainText('Amber Quay');
+  await expect(now).toContainText('Now playing');
+  await expect(now.locator('.dr-grip')).toHaveCount(0);
+
   const drag = dragIn(p);
   await drag('Elder Coast', 'Cinder Lane', 'above'); // inside the list
   await expect.poll(parts).toEqual(['# Play next', '# After that', 'Birch Signal', 'Elder Coast', 'Cinder Lane', 'Dune Radio', 'Fjord Letter']);
@@ -49,7 +56,7 @@ test('the rest of the list can be dragged; a search finds songs, keeps "Play nex
   await expect(box).toBeFocused();
   await box.fill('coast');
   await expect(card.locator('.px-q-row')).toHaveCount(1);
-  await expect(card).toContainText('1 of 5 songs in the queue');
+  await expect(card).toContainText('1 of 6 songs in the queue');
   await expect(card.locator('.dr-grip')).toHaveCount(0);
   await p.waitForTimeout(500);
   await p.screenshot({ path: join(import.meta.dirname, '.out', 'queue-search.png') });
@@ -101,6 +108,14 @@ test('one queue: previous songs, now or next, several songs at once; an added so
   await p.waitForTimeout(500);
   await li(D).getByText(D).click();
   await expect(ask).toContainText('is already in the queue');
+  // The song it is about stays marked, and the arrow points at its cover.
+  const asked = p.locator('.px-q-row.is-asked');
+  await expect(asked).toHaveCount(1);
+  await expect.poll(() => ask.evaluate((el) => { // (it grows as it opens)
+    const c = document.querySelector('.px-q-row.is-asked button[aria-label^="Play"] > :first-child')!.getBoundingClientRect();
+    const tip = el.getBoundingClientRect().left + parseFloat(getComputedStyle(el, '::before').left) + 7;
+    return Math.round(Math.abs(tip - (c.left + c.width / 2)));
+  })).toBeLessThan(3);
   await p.waitForTimeout(300);
   await shot(p, 'ask');
   await ask.getByRole('button', { name: 'Cancel' }).click();
@@ -126,7 +141,7 @@ test('one queue: previous songs, now or next, several songs at once; an added so
   await card.getByRole('button', { name: 'Select' }).click();
   await li(C).getByRole('checkbox').click();
   await li(F).getByRole('checkbox').click();
-  await expect(card.getByRole('toolbar')).toContainText('2 chosen');
+  await expect(card.getByRole('toolbar')).toContainText('2 selected, drag together');
   await dragIn(p)(F, B, 'above');
   await expect.poll(parts).toEqual(['# Play next', '# After that', C, F, B]);
   await dragIn(p)(C, 'After that', 'above');

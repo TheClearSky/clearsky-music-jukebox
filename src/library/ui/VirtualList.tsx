@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { reducedMotion } from '@/prefs/prefs';
 import { asideBy, useListDrag, type ListDrag } from './listDrag';
 
 /**
@@ -109,6 +110,22 @@ export function VirtualList<T>({ items, rowHeight, render, overscan = 8, classNa
 
   const { first, last } = range;
   const held = useListDrag(ref, body, items.length, rowHeight, drag);
+  // A few songs came or went: the rows glide to their new places (a new order or another list shows at once).
+  const seen = useRef({ items, held: false });
+  useLayoutEffect(() => {
+    const was = seen.current;
+    seen.current = { items, held: !!held };
+    const n = items.length - was.items.length;
+    if (!itemKey || !body.current || was.items === items || !n || Math.abs(n) > 3 || !was.items.length || held || was.held || anchor || reducedMotion()) return;
+    const old = new Map(was.items.slice(Math.max(0, first - 4), last + 4).map((x, i) => [itemKey(x), Math.max(0, first - 4) + i]));
+    for (const el of body.current.querySelectorAll<HTMLElement>(':scope > [data-i]')) {
+      const i = Number(el.dataset.i);
+      if (items[i] === undefined || !el.animate) continue;
+      const from = old.get(itemKey(items[i]));
+      if (from === undefined) el.animate([{ opacity: 0 }, { opacity: 1 }], 220);
+      else if (from !== i) el.animate([{ transform: `translateY(${(from - i) * rowHeight}px)` }, { transform: 'none' }], { duration: 220, easing: 'cubic-bezier(.2, .8, .2, 1)' });
+    }
+  });
   // (the row in the hand stays, however far the list has moved under it)
   const rows = items.slice(first, last).map((_, i) => first + i);
   if (held && held.from < items.length && (held.from < first || held.from >= last)) rows.push(held.from);

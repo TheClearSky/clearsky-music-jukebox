@@ -9,6 +9,7 @@ import { blockCount, MAX_BLOCK, MAX_BLOCKS, MIN_BLOCK } from './blocks';
  *   receiver -> owner   bx.meta    { sid }                         "what is this file": answered by a manifest
  *   owner -> receiver   bx.manifest{ sid, size, mime, block, hashes }
  *   receiver -> owner   bx.get     { req, sid, start, end, prio }  bytes [start, end), whole blocks, prio 0 = needed now
+ *   receiver -> owner   bx.prio    { req, prio, until }  the running request is wanted sooner, up to there
  *   receiver -> owner   bx.cancel  { req }
  *   owner -> receiver   bx.done    { req }                         every frame of the request was queued
  *   either way          bx.err     { req?, sid?, why }
@@ -37,6 +38,8 @@ export const ManifestSchema = z
 export const GetSchema = z
   .object({ t: z.literal('get'), v: z.literal(1), req, sid, start: offset, end: offset, prio: z.number().int().min(0).max(3) })
   .refine((m) => m.end > m.start, 'empty range');
+/** A run that goes on gets another priority, up to `until` (a byte offset; then its old one again). */
+export const PrioSchema = z.object({ t: z.literal('prio'), v: z.literal(1), req, prio: z.number().int().min(0).max(3), until: offset });
 export const CancelSchema = z.object({ t: z.literal('cancel'), v: z.literal(1), req });
 export const DoneSchema = z.object({ t: z.literal('done'), v: z.literal(1), req });
 export const ErrSchema = z.object({
@@ -53,7 +56,7 @@ export const HaveSchema = z.object({
   runs: z.array(z.tuple([z.number().int().min(0), z.number().int().min(0)])).max(1000),
 });
 
-export const ByteMessageSchema = z.union([MetaSchema, ManifestSchema, GetSchema, CancelSchema, DoneSchema, ErrSchema, HaveSchema]);
+export const ByteMessageSchema = z.union([MetaSchema, ManifestSchema, GetSchema, PrioSchema, CancelSchema, DoneSchema, ErrSchema, HaveSchema]);
 export type ByteMessage = z.infer<typeof ByteMessageSchema>;
 export type GetMessage = z.infer<typeof GetSchema>;
 export type ManifestMessage = z.infer<typeof ManifestSchema>;

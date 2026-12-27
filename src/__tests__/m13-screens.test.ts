@@ -149,6 +149,8 @@ describe('M13 WP-H session page rows', () => {
     expect(matchRows(vs, '').length).toBe(2);
     expect(matchRows(vs, ' glass maya ').map((v) => v.row.title)).toEqual(['Glass Tide']);
     expect(matchRows(vs, 'glass desk')).toEqual([]);
+    const ft = viewOf({ ...row('Glass Tide', [src('s1', 'a')]), ft: ['Ida Lune'] }, deps);
+    expect(matchRows([ft], 'ida')).toHaveLength(1); // (a featured artist too)
   });
   it('received words go when whole', () => {
     expect([null, 0, 0.456, 1].map(arrivedWords)).toEqual(['', ' · getting it', ' · 45 % here', '']);

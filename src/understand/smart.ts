@@ -113,13 +113,15 @@ export const DROP_BEAT = 0.5;
  * a slow ballad), and the music right after it is at full level (a ballad's chorus after a quiet bar is not, nor a
  * crooner's bass voice).
  */
-export function hasDrop(f: Pick<SongFacts, 'drops' | 'sections' | 'bpmConf'>): boolean {
-  if (!(f.bpmConf >= DROP_BEAT)) return false;
-  return f.drops.some((d) => {
+export const hasDrop = (f: Pick<SongFacts, 'drops' | 'sections' | 'bpmConf'>): boolean => dropTimes(f).length > 0;
+/** Where they are, seconds. */
+export function dropTimes(f: Pick<SongFacts, 'drops' | 'sections' | 'bpmConf'>): number[] {
+  if (!(f.bpmConf >= DROP_BEAT)) return [];
+  return f.drops.filter((d) => {
     if (d.conf < DROP_CONF) return false;
     const s = f.sections.find((x) => x.start <= d.time + 0.5 && d.time + 0.5 < x.end);
     return !!s && s.loud >= DROP_LOUD;
-  });
+  }).map((d) => d.time);
 }
 
 /** How much louder the choruses are than the verses, dB (null without both). */

@@ -1,3 +1,4 @@
+import { fade, fold } from '@/ui/motion';
 import { useBack } from '@/lib/back';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { formatDuration } from '@/lib/format';
@@ -203,7 +204,7 @@ export function NoLyrics({ st, compact = false }: { st: LyricsState; compact?: b
           </li>
         )}
       </ul>
-      {tr.phase === 'error' && tr.trackKey === t?.trackKey && <p className="ly-note">Transcribing stopped: {tr.message}</p>}
+      {tr.phase === 'error' && tr.trackKey === t?.trackKey && <p ref={fold} className="ly-note">Transcribing stopped: {tr.message}</p>}
     </div>
   );
 }
@@ -432,7 +433,7 @@ function ScrollLines({ lines, hasWords, skin = 'classic' }: { lines: LyricLine[]
         })}
       </div>
       {!follow && (
-        <button type="button" className="px-pill ly-now-pill" onClick={() => setFollow(true)}>
+        <button ref={fade} type="button" className="px-pill ly-now-pill" onClick={() => setFollow(true)}>
           Back to now
         </button>
       )}

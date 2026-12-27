@@ -1,12 +1,12 @@
 import pitchWorkletUrl from './pitch.worklet.ts?worker&url';
-import { EQ_FREQS, FLAT, HIGHCUT, LOWCUT, headroomDb, pitchRatio, reverbSeconds, type Sound } from './sound';
+import { EQ_FREQS, FLAT, HIGHCUT, LOWCUT, autoPanDepth, AUTO_PAN_SECONDS, headroomDb, panGain, pitchRatio, reverbSeconds, type Sound } from './sound';
 
 /**
  * The sound chain between the song and the volume knob (Web Audio, all built-in nodes, no library):
  *
  *   in (headroom) -> pitch (worklet; bypassed at 0) -> low cut (high-pass) -> high cut (low-pass) -> 10-band EQ -> drive -> stereo width (mid/side)
  *      -> dry ------------------------------------------------\
- *      -> reverb send -> convolver (generated room) -----------+-> limiter -> out
+ *      -> reverb send -> convolver (generated room) -----------+-> pan -> limiter -> out
  *      -> echo send -> delay <-> feedback (darkened) ----------/
  *
  * Flat settings make it transparent (the limiter sits at -1 dBFS and only acts on overs). Parameter moves glide over
@@ -110,6 +110,22 @@ export function createFx(ctx: BaseAudioContext, opts: { pitch?: boolean } = {}):
   unMakeup.gain.value = (10 ** (curveDb / 20)) ** 0.6;
   limiter.connect(unMakeup);
 
+  // Pan, over everything (room and echo too), so all the way left is only left. One signal (where `pan` stands plus auto
+  // pan's slow sine) drives the panner and the level it needs there; both follow it sample by sample. Flat: 0, untouched.
+  const mix = ctx.createGain(), panner = ctx.createStereoPanner(), panLevel = ctx.createGain();
+  const panAt = ctx.createConstantSource(), sway = ctx.createOscillator(), swayDepth = ctx.createGain(), panCurve = ctx.createWaveShaper();
+  panAt.offset.value = 0;
+  sway.frequency.value = 1 / AUTO_PAN_SECONDS;
+  swayDepth.gain.value = 0;
+  panCurve.curve = Float32Array.from({ length: 1025 }, (_, i) => panGain(i / 512 - 1)); // (odd: the middle is exactly 1)
+  panLevel.gain.value = 0;
+  sway.connect(swayDepth);
+  for (const from of [panAt, swayDepth]) from.connect(panner.pan), from.connect(panCurve);
+  panCurve.connect(panLevel.gain);
+  mix.connect(panner).connect(panLevel).connect(limiter);
+  panAt.start();
+  sway.start();
+
   // wiring
   input.connect(pitchDry).connect(hp);
   pitchWet.connect(hp);
@@ -122,14 +138,14 @@ export function createFx(ctx: BaseAudioContext, opts: { pitch?: boolean } = {}):
   split.connect(rl, 1).connect(merge, 0, 0);
   split.connect(lr, 0).connect(merge, 0, 1);
   split.connect(rr, 1).connect(merge, 0, 1);
-  merge.connect(dry).connect(limiter);
-  merge.connect(revSend).connect(convolver).connect(limiter);
-  merge.connect(echoSend).connect(delay).connect(echoTone).connect(limiter);
+  merge.connect(dry).connect(mix);
+  merge.connect(revSend).connect(convolver).connect(mix);
+  merge.connect(echoSend).connect(delay).connect(echoTone).connect(mix);
   echoTone.connect(feedback).connect(delay);
 
   let instant = false;
-  const glide = (p: AudioParam, v: number) => {
-    if (!instant) return void p.setTargetAtTime(v, ctx.currentTime, 0.02);
+  const glide = (p: AudioParam, v: number, tau = 0.02) => {
+    if (!instant) return void p.setTargetAtTime(v, ctx.currentTime, tau);
     p.cancelScheduledValues(0);
     p.value = v;
   };
@@ -200,6 +216,8 @@ export function createFx(ctx: BaseAudioContext, opts: { pitch?: boolean } = {}):
     glide(rr.gain, (1 + w) / 2);
     glide(rl.gain, (1 - w) / 2);
     glide(lr.gain, (1 - w) / 2);
+    glide(panAt.offset, s.pan);
+    glide(swayDepth.gain, autoPanDepth(s), 0.25); // (slower: it starts wherever its sine is)
     glide(dry.gain, 1 - 0.2 * s.reverb - 0.25 * s.echo);
     glide(revSend.gain, s.reverb * 1.25);
     glide(echoSend.gain, s.echo * 0.45);

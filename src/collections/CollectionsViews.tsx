@@ -1,3 +1,5 @@
+import { infoOf } from '@/library/missing';
+import { pop } from '@/ui/motion';
 import { useBack } from '@/lib/back';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Track } from '@/library/model';
@@ -71,13 +73,13 @@ export function AddToPlaylistDialog({ track, onClose, opener }: { track: Track; 
     };
   }, [opener]);
   const add = async (id: string) => {
-    await collections().addToPlaylist(id, [track.trackKey]);
+    await collections().addToPlaylist(id, [track.trackKey], { [track.trackKey]: infoOf(track) });
     onClose();
   };
   return (
-    <div className="cv-add-scrim fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={onClose} role="presentation">
+    <div ref={pop} className="cv-add-scrim scrim-in fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={onClose} role="presentation">
       {/* cv-add*: hooks for the m4r3 paper menu skins (src/proto/menu-skins.css); no styles of their own */}
-      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Add to playlist" onClick={(e) => e.stopPropagation()} className="cv-add relative w-full max-w-sm rounded-xl border border-gold-500/40 bg-night-900 p-5 shadow-2xl outline-none">
+      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Add to playlist" onClick={(e) => e.stopPropagation()} className="cv-add pop-in relative w-full max-w-sm rounded-xl border border-gold-500/40 bg-night-900 p-5 shadow-2xl outline-none">
         <button type="button" aria-label="Close" title="Close (Esc)" onClick={onClose} className="cv-add-x px-ibtn absolute top-[11px] right-[14px]">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
             <path d="M6 6l12 12M18 6L6 18" />
@@ -99,7 +101,7 @@ export function AddToPlaylistDialog({ track, onClose, opener }: { track: Track; 
           className="mt-3 flex gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            void collections().createPlaylist(name || 'New playlist', [track.trackKey]).then(onClose);
+            void collections().createPlaylist(name || 'New playlist', [track.trackKey], { [track.trackKey]: infoOf(track) }).then(onClose);
           }}
         >
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="New playlist name" className="cv-add-in min-w-0 flex-1 rounded-md border border-violet-300/30 bg-night-950 px-3 py-1.5 text-sm" />

@@ -22,6 +22,8 @@ export type ScanSink = {
   progress(p: ScanProgress): void;
   /** Keys songs had before their folder was removed (fresh key -> the one their likes hang on). */
   keptKeys?: ReadonlyMap<string, string>;
+  /** Files whose song is known already (kept from a session), by fileKey: their key, and their words where a tag is missing. */
+  named?: ReadonlyMap<string, { key: string; title?: string; artist?: string }>;
   /** Return true to stop early (user cancelled). */
   cancelled?(): boolean;
 };
@@ -101,6 +103,11 @@ export async function scanFolder(root: DirLike, folderId: string, sink: ScanSink
         const name = f.fileKey.slice(f.fileKey.lastIndexOf('/') + 1);
         const fields = tagsToTrack(read?.tags ?? { title: null, artist: null, artists: [], album: null, albumArtist: null, trackNo: null, discNo: null, year: null, date: null, genres: [], lyrics: null, comment: null, purl: null, durationMs: 0 }, name);
 
+        const known = sink.named?.get(f.fileKey);
+        // (a file without tags would be read from its file name, which says title and artist the other way round)
+        if (known?.title && !read?.tags.title) Object.assign(fields, { title: known.title, artist: known.artist || fields.artist, featuring: [] });
+        else if (known?.artist && !read?.tags.artist) fields.artist = known.artist;
+
         let coverId: string | null = null;
         let coverSource: Track['coverSource'] = null;
         if (read?.picture) {
@@ -131,7 +138,7 @@ export async function scanFolder(root: DirLike, folderId: string, sink: ScanSink
           // A re-read of a file we already know keeps its identity: likes, playlists and stats are keyed on trackKey,
           // and a better artist split (METADATA_VERSION 5: "Lussö x Kaye" -> Lussö + [Kaye]) must not orphan them.
           // (Another song saved over the same file name is not that song: another title or artist AND another length.)
-          trackKey: prev && !replaced(prev, fields, read?.tags.durationMs ?? 0) ? prev.trackKey : (sink.keptKeys?.get(fields.trackKey) ?? fields.trackKey),
+          trackKey: prev && !replaced(prev, fields, read?.tags.durationMs ?? 0) ? prev.trackKey : (known?.key ?? sink.keptKeys?.get(fields.trackKey) ?? fields.trackKey),
           fileKey: f.fileKey,
           folderId,
           durationMs: read?.tags.durationMs ?? 0,

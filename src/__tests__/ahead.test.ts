@@ -178,7 +178,7 @@ describe('the transport fetches one song ahead (fetcher.ahead)', () => {
     recv.addPeer('p', 'owner', b);
     return { owner, recv };
   };
-  const song = (owner: ByteHub, sid: string, mb: number, seed: number) => owner.server.offer(sid, new Blob([bytesOf(mb * MB, seed)]), 'audio/mpeg');
+  const song = (owner: ByteHub, sid: string, mb: number, seed: number) => owner.server.offer(sid, new Blob([bytesOf(mb * MB, seed)]), 'audio/mpeg', MB);
   const item = (sid: string, bytes: number | null, prio: 1 | 3) => ({ sid, source: 'owner', bytes, prio });
   it('only the start when told so, then the rest; reading it then waits for nothing', async () => {
     const { owner, recv } = setup();
@@ -251,5 +251,99 @@ describe('repeat all: the first song of the next round is known before it is nee
     const { g, rows } = world();
     g.setQueue(rows, 3, false);
     expect(g.timeline().nx).toBeUndefined();
+  });
+});
+
+describe('a jump to a part that is not here (the quick load)', () => {
+  const KB = 1024;
+  /** One uplink of 500 KB/s, three devices. Two have enough and fetch the rest of the song; the third jumps. How long until it can play there? */
+  const jump = async (quick: boolean) => {
+    const owner = hub({ totalBps: 500 * KB });
+    const devs = [hub(), hub(), hub()];
+    const waits = new Set<number>();
+    devs.forEach((d, i) => {
+      const [a, b] = pair();
+      owner.addPeer(`p${i}`, `m${i}`, a);
+      d.addPeer('p', 'owner', b);
+      if (quick) d.fetcher.urgent = () => (waits.has(i) ? 400 * KB : null);
+    });
+    await owner.server.offer('song-jump', new Blob([bytesOf(8 * MB, 3)]), 'audio/mpeg', quick ? undefined : MB);
+    for (const d of devs) await d.fetcher.open('song-jump', 'owner');
+    for (const d of devs.slice(0, 2)) void d.fetcher.read('song-jump', 0, 10).catch(() => {}); // they play
+    await sleep(400);
+    waits.add(2);
+    const t = performance.now();
+    await devs[2].fetcher.read('song-jump', 5 * MB + 1000, 100);
+    const first = performance.now() - t;
+    waits.delete(2);
+    // (the others go on once it has its seconds)
+    const had = devs[0].fetcher.stats('song-jump')!.bytes;
+    if (quick) await until(() => devs[0].fetcher.stats('song-jump')!.bytes > had, 4000);
+    for (const d of devs) d.fetcher.end();
+    return first;
+  };
+  it('plays much sooner than with big blocks and an even share, and nobody else is stopped for long', async () => {
+    const [before, after] = [await jump(false), await jump(true)];
+    console.info(`first sound after a jump: ${Math.round(before)} ms before, ${Math.round(after)} ms now`);
+    expect(after).toBeLessThan(before / 3);
+  }, 20_000);
+  it('asks for the few seconds it needs, not for the whole rest of the song', async () => {
+    const owner = hub(), recv = hub({ fill: false });
+    const gets: { start: number; end: number; prio: number }[] = [];
+    const [a, b] = pair();
+    b.tamper = (d) => (typeof d === 'string' && JSON.parse(d).t === 'get' && gets.push(JSON.parse(d)), d);
+    owner.addPeer('p', 'recv', a);
+    recv.addPeer('p', 'owner', b);
+    let need: number | null = 300 * KB;
+    recv.fetcher.urgent = () => need;
+    await owner.server.offer('song-few1', new Blob([bytesOf(4 * MB, 5)]), 'audio/mpeg');
+    await recv.fetcher.open('song-few1', 'owner');
+    await recv.fetcher.read('song-few1', 2 * MB, 10);
+    expect(gets.find((g) => g.prio === 0)).toMatchObject({ start: 2 * MB, end: 2 * MB + 384 * KB });
+    need = null;
+    await recv.fetcher.read('song-few1', 3 * MB, 10);
+    expect(gets.at(-1)!.prio).toBeGreaterThan(0); // (enough is here: the rest waits its turn)
+    recv.fetcher.end();
+    owner.fetcher.end();
+  });
+  it('two slow lines that wait again and again do not stop a healthy one', async () => {
+    // (each new short request used to begin a new turn before all others)
+    const owner = hub();
+    const [slow, good] = [hub(), hub()];
+    const [a, b] = pair();
+    const [c, d] = pair();
+    owner.addPeer('slow', 'slow', a);
+    slow.addPeer('p', 'owner', b);
+    owner.addPeer('good', 'good', c);
+    good.addPeer('p', 'owner', d);
+    owner.server.setPeerLimit('slow', 40 * KB);
+    slow.fetcher.urgent = () => 128 * KB; // (it never has enough)
+    good.fetcher.urgent = () => null;
+    await owner.server.offer('song-slow', new Blob([bytesOf(4 * MB, 7)]), 'audio/mpeg');
+    await Promise.all([slow, good].map((x) => x.fetcher.open('song-slow', 'owner')));
+    let on = true;
+    void (async () => { for (let i = 0; on; i++) await slow.fetcher.read('song-slow', i * 128 * KB, 10).catch(() => {}); })();
+    await sleep(8500); // (its first turn is over)
+    const had = good.fetcher.stats('song-slow')!.bytes;
+    if (had < 4 * MB) await until(() => good.fetcher.stats('song-slow')!.bytes >= 4 * MB, 3000);
+    on = false;
+    for (const x of [slow, good, owner]) x.fetcher.end();
+  }, 20_000);
+  it('a song that starts from nothing is not sent twice', async () => {
+    const owner = hub(), recv = hub();
+    const gets: { t: string; prio?: number; until?: number }[] = [];
+    const [a, b] = pair();
+    b.tamper = (d) => (typeof d === 'string' && gets.push(JSON.parse(d)), d);
+    owner.addPeer('p', 'recv', a);
+    recv.addPeer('p', 'owner', b);
+    recv.fetcher.urgent = () => 300 * KB;
+    await owner.server.offer('song-once', new Blob([bytesOf(3 * MB, 9)]), 'audio/mpeg');
+    await recv.fetcher.open('song-once', 'owner'); // (it fills from the start at once)
+    for (let at = 0; at < 3 * MB; at += 128 * KB) await recv.fetcher.read('song-once', at, 10);
+    expect(gets.filter((g) => g.t === 'get' || g.t === 'cancel').length).toBe(1);
+    expect(gets.find((g) => g.t === 'prio')).toMatchObject({ prio: 0, until: 384 * KB });
+    expect(recv.fetcher.stats('song-once')!.bytes).toBe(3 * MB);
+    recv.fetcher.end();
+    owner.fetcher.end();
   });
 });

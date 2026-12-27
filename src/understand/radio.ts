@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { trackId } from '@/library/search';
 import { player, playerStore } from '@/player/player';
+import { tempPlaylists } from '@/collections/tempPlaylists';
 import { currentPool, resolveTrack, type Pool } from './pool';
 import { requestEmbedding } from './clap/clapService';
 import { requestProfile } from './signalService';
@@ -20,6 +21,8 @@ const TOP_UP = 10;
 let state: RadioState | null = null;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
+/** Asked for while the remote mix plays: the session asks what to do, and the radio starts if its List then plays here. */
+let asked: Omit<RadioState, 'startedAt'> | null = null;
 let random = rng(Date.now() >>> 0);
 let busy = false;
 
@@ -35,7 +38,7 @@ function nextBatch(pool: Pool, seedKey: string, used: ReadonlySet<string>, lastK
 /** trackIds of the List -> trackKeys (what ranking works with). */
 const keysOfIds = (ids: readonly string[]) => new Set(ids.map((id) => resolveTrack(id)?.trackKey).filter((k): k is string => !!k));
 
-export type RadioStart = { label: string; songs: number; basedOn: 'sound-model' | 'signal' | 'mixed' | 'none' };
+export type RadioStart = { label: string; songs: number; basedOn: 'sound-model' | 'signal' | 'mixed' | 'none'; /** The question on screen says the rest. */ asked?: true };
 
 /**
  * Start a radio from a song (trackKey or trackId). The seed plays first; if it is already the song playing, it keeps
@@ -55,6 +58,13 @@ export async function startRadio(ref: string): Promise<RadioStart> {
   const seedId = trackId(seedTrack);
   const ps = playerStore.get();
   state = null; // an older radio ends here; the new one is set once its List is in place
+  asked = null;
+  if (ps.sessionMode) {
+    asked = { seedKey: seedTrack.trackKey, label, added: ids.length };
+    await player.playAll([seedId, ...ids], false, 'radio', { label, origin: 'radio' });
+    emit();
+    return { label, songs: ids.length, basedOn, asked: true };
+  }
   if (ps.track && ps.track.trackKey === seedTrack.trackKey && ps.queue.current) {
     // Keep the playing song: the radio becomes the List around it ("Update the mix" rules).
     player.updateMix([ps.queue.current, ...ids], { label, origin: 'radio' });
@@ -62,12 +72,18 @@ export async function startRadio(ref: string): Promise<RadioStart> {
     await player.playAll([seedId, ...ids], false, 'radio', { label, origin: 'radio' });
   }
   const q = playerStore.get().queue;
-  if (q.label === label && q.origin === 'radio') {
-    state = { seedKey: seedTrack.trackKey, label, startedAt: Date.now(), added: ids.length };
-    void topUp();
-  }
+  if (q.label === label && q.origin === 'radio') begin({ seedKey: seedTrack.trackKey, label, added: ids.length });
   emit();
   return { label, songs: ids.length, basedOn };
+}
+
+/** The radio's List plays: it is topped up from now on, and it is a temporary playlist wherever it was started. */
+function begin(r: Omit<RadioState, 'startedAt'>) {
+  state = { ...r, startedAt: Date.now() };
+  asked = null;
+  const temps = tempPlaylists();
+  if (temps.get().current?.label !== r.label) temps.start({ name: r.label, label: r.label, origin: 'radio', kind: 'radio', seedKey: r.seedKey, items: [r.seedKey] });
+  void topUp();
 }
 
 export function stopRadio(): void {
@@ -98,8 +114,10 @@ async function topUp() {
 
 if (typeof window !== 'undefined') {
   playerStore.subscribe(() => {
-    if (!state) return;
+    if (!state && !asked) return;
     const q = player.ownQueue(); // (a session song in front of it changes nothing)
+    if (asked) return void (q.label === asked.label && q.origin === 'radio' && begin(asked));
+    if (!state) return;
     // The user started another List: the radio is over.
     if (q.label !== state.label || q.origin !== 'radio') return stopRadio();
     void topUp();

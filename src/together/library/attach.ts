@@ -10,7 +10,8 @@ import { sound, type Sound } from '@/player/sound';
 import { getSessionPlayer, type UnplayableWhy } from '@/player/sessionTrack';
 import type { SessionBytes } from '../bytes/attach';
 import { readKnobs } from '../bytes/flag';
-import type { Manifest } from '../bytes/blocks';
+import { manifestFor, type Manifest } from '../bytes/blocks';
+import { manifestDigest } from './verify';
 import { newSid } from '../bytes/protocol';
 import { hostEvents, hostRules } from '../hostRules';
 import type { Modes } from '../protocol';
@@ -31,8 +32,9 @@ import { attachSessionSync, rowWithSource, type SessionSync, type SourceState, t
 import type { QueueEdit, QueueMsg } from './timeline';
 import type { Spot } from '@/player/line';
 import {
-  heldPlays, KEY_MAX, LIB_CHANNELS, LIB_FIND_MAX, LIB_MAX_CHARS, LIB_PAGE, LibDownSchema, LibSndSchema, LibUpSchema, SHARE_BATCH, SND_NOW, sizeOf, UNSHARE_MAX,
+  featOf, heldPlays, KEY_MAX, LIB_CHANNELS, LIB_FIND_MAX, LIB_MAX_CHARS, LIB_PAGE, LibDownSchema, LibSndSchema, LibUpSchema, SHARE_BATCH, SND_NOW, sizeOf, UNSHARE_MAX,
   type AckMsg, type FindMode, type FoundMsg, type HeadMsg, type LibDown, type LibRow, type LibSource, type LibSnd, type LibUp, type Refusal, type ShareRow, type SndRef, type SrcState, type WholeRow, type WholeState,
+  ONLY_MAX,
 } from './protocol';
 import { prepareShare, type ShareInput } from './share';
 import { applyDelta, applyRows, emptyLibCache, keyOfRow, SessionIndex, type LibCache, type Source } from './sessionIndex';
@@ -199,6 +201,8 @@ const ANSWER_TIMEOUT_MS = 10_000;
 const ASK_AGAIN_MS = 2500;
 /** Songs put out when the mix was replaced that the host remembers at most. */
 const OUT_MAX = 2000;
+/** With this many seconds here a device goes on without asking for more first. */
+const URGENT_S = 10;
 
 /** The host's share rule from the knobs (every choice one switch away; caps off by default). */
 export function shareRuleFromKnobs(k: Record<string, unknown>): ShareRule {
@@ -255,7 +259,7 @@ function searchOwnLibrary(q: string, shared: ReadonlySet<string>): { songs: Whol
       more = true;
       break;
     }
-    const row: WholeRow = { key: t.trackKey.slice(0, KEY_MAX), title: t.title.slice(0, 300), artist: t.artist.slice(0, 300), ...(t.album ? { album: t.album.slice(0, 300) } : {}), ms: Math.round(Math.min(t.durationMs, 24 * 3600 * 1000)), ...(shared.has(t.trackKey) ? { shared: true } : {}) };
+    const row: WholeRow = { key: t.trackKey.slice(0, KEY_MAX), title: t.title.slice(0, 300), artist: t.artist.slice(0, 300), ...featOf(t.featuring), ...(t.album ? { album: t.album.slice(0, 300) } : {}), ms: Math.round(Math.min(t.durationMs, 24 * 3600 * 1000)), ...(shared.has(t.trackKey) ? { shared: true } : {}) };
     const c = sizeOf(row) + 1;
     if (used + c > LIB_MAX_CHARS - 300) {
       more = true;
@@ -335,6 +339,8 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     /** The host took it into the list. */
     ok: boolean;
     checkedAt: number;
+    /** Its file is being read now (all of it, when its hashes are made again): who asks meanwhile waits for the same read. */
+    reading?: Promise<void> | null;
   };
   const mine = new Map<string, Mine>();
   let cache: LibCache = emptyLibCache();
@@ -646,18 +652,22 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
   );
 
   // ════════════════════ WP-G: this device's shared files over a reload, a permission, a change ════════════════════
-  const saveMine = () =>
-    persist.write('mine', (): SavedMine => ({
+  const saveMine = () => {
+    const saved = (hashes: boolean): SavedMine => ({
       snd: { ref: sndRef, ver: sndVer },
       sound: sndJson,
-      items: [...mine.values()].filter((m) => m.ok).map((m) => ({ row: m.row, key: m.key, manifest: m.manifest, ref: m.ref, mod: m.mod })),
-    }));
+      items: [...mine.values()].filter((m) => m.ok).map((m) => ({ row: m.row, key: m.key, manifest: hashes ? m.manifest : { ...m.manifest, hashes: [] }, ref: m.ref, mod: m.mod })),
+    });
+    // (hundreds of songs: their block hashes do not fit; they are made again from the files)
+    persist.write('mine', () => saved(true), () => saved(false));
+  };
   let restoring = false;
   let announceDue = false;
   let announcing = false;
   /** Asked for while one runs (a second song changed): it runs once more, at once (the timer below would do it a second later). */
   let announceAgain = false;
   let keepBusy = false;
+  let rereading = false;
   let lastAnnounce = -1e9;
   /** Songs to take out of the host's list, told as soon as the host is there. */
   const farewell: { sid: string; state: SrcState }[] = [];
@@ -691,7 +701,12 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     void announce();
   }
   /** Read one shared file (again) and compare it with what was shared. */
-  async function readMine(m: Mine, why?: 'read' | 'changed'): Promise<void> {
+  function readMine(m: Mine, why?: 'read' | 'changed'): Promise<void> {
+    if (why || m.state === 'ready') return readFile(m, why); // (a quick look)
+    return (m.reading ??= readFile(m).finally(() => (m.reading = null)));
+  }
+  /** `quick`: only whether the file is there; this device can play it then, the others once its hashes are made. */
+  async function readFile(m: Mine, why?: 'read' | 'changed', quick = false): Promise<void> {
     m.checkedAt = now();
     if (why === 'changed') return takeOut(m, 'changed'); // a block no longer matches its hash
     if (!m.ref) return m.blob && !why ? undefined : takeOut(m, 'gone');
@@ -709,6 +724,14 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     if (!sameFile({ size: f.size, mod: f.lastModified }, { size: m.row.size, mod: m.mod })) return takeOut(m, 'changed');
     if (m.state === 'ready' && !why) return;
     m.blob = f;
+    if (!m.manifest.hashes.length && f.size) {
+      if (quick) return;
+      const made = await manifestFor(m.row.sid, f, m.manifest.mime, m.manifest.block).catch(() => null);
+      if (ended || mine.get(m.row.sid) !== m) return;
+      if (!made) return takeOut(m, 'gone');
+      if (m.row.mh && (await manifestDigest(made.hashes)) !== m.row.mh) return takeOut(m, 'changed');
+      m.manifest = made;
+    }
     m.state = 'ready';
     bytes?.offerWith(f, m.manifest);
     announceDue = true;
@@ -731,8 +754,18 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     if (saved.items.some((x) => x.ref)) await libraryReady();
     for (const m of [...mine.values()]) {
       if (ended) return;
-      if (m.state === 'pending') await readMine(m);
+      if (m.state === 'pending') await readFile(m, undefined, true);
     }
+    notify();
+    // (files whose hashes are made again, all of each file is read: what plays and what comes next first)
+    for (;;) {
+      const left = [...mine.values()].filter((m) => m.state === 'pending');
+      if (!left.length || ended) break;
+      const q = sync.nowNext();
+      const soon = new Set([q.now, q.next, ...sync.coming().next]);
+      await readMine(left.find((m) => m.row.sid === q.now) ?? left.find((m) => soon.has(m.row.sid)) ?? left[0]);
+    }
+    if (ended) return;
     restoring = false;
     bytes?.release();
     announceDue = true;
@@ -744,6 +777,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     }
     saveMine();
     afterRead();
+    readBack(); // (a folder that opened meanwhile)
   }
   /** Tell the host which of this device's songs are here, wait for a tap, or are gone; share again what it does not list. */
   async function announce(): Promise<void> {
@@ -815,19 +849,29 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     } finally {
       keepBusy = false;
       afterRead();
+      readBack();
     }
   }
   sessionNotes.onKeep(() => void keepSharing());
   offs.push(() => (sessionNotes.onKeep(null), sessionNotes.set({ keep: null })));
   // The permission came back another way (the library's own "Reconnect", a song played from that folder).
-  offs.push(
-    libraryStore.subscribe(() => {
-      if (keepBusy || restoring || !tapItems().length) return;
+  function readBack() {
+    if (keepBusy || restoring || rereading || ended) return;
+    // (chosen afresh each time: another folder may open while the first one's songs are read; each is tried once)
+    const tried = new Set<Mine>();
+    const next = () => {
+      const tap = tapItems();
+      if (!tap.length) return;
       const ok = new Set(libraryStore.get().folders.filter((f) => f.access === 'granted').map((f) => f.id));
-      const back = tapItems().filter((m) => m.ref && ok.has(m.ref.folderId));
-      if (back.length) void Promise.all(back.map((m) => readMine(m))).then(afterRead);
-    }),
-  );
+      return tap.find((m) => m.ref && ok.has(m.ref.folderId) && !tried.has(m));
+    };
+    if (!next()) return;
+    rereading = true;
+    void (async () => {
+      for (let m = next(); m && !ended; m = next()) (tried.add(m), await readMine(m));
+    })().finally(() => ((rereading = false), afterRead()));
+  }
+  offs.push(libraryStore.subscribe(readBack));
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     const hide = () => persist.flush();
     window.addEventListener('pagehide', hide);
@@ -1271,7 +1315,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         const ref = { folderId: t.folderId, fileKey: t.fileKey };
         const f = await readRef(ref);
         if (typeof f === 'string') (missing.push(t), onReady?.());
-        else items.push({ ref, blob: f, title: t.title, artist: t.artist, album: t.album, ms: t.durationMs, name: f.name, codec: t.codec });
+        else items.push({ ref, blob: f, title: t.title, artist: t.artist, featuring: t.featuring, album: t.album, ms: t.durationMs, name: f.name, codec: t.codec });
       }
       const out = await share(items, onReady, by);
       for (const t of missing) out.refused.push({ sid: '-', why: 'no-file', title: t.title });
@@ -1378,10 +1422,11 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       if (index?.dropOwner(member).length) flush();
     },
     only(keep) {
-      if (!keep.length) return;
+      // (a list cut short would throw good songs out)
+      if (!keep.length || (!isHost && keep.length > ONLY_MAX)) return;
       // (the host's own list is the newest there is)
       const seen = isHost || cache.rev < 0 ? {} : { rev: cache.rev };
-      void ask({ t: 'only', v: 1, id: nextId(), ...seen, keep: keep.slice(0, 400) }).then((a) => {
+      void ask({ t: 'only', v: 1, id: nextId(), ...seen, keep: [...keep] }).then((a) => {
         if (!a && !ended && !isHost) guestNotices.push(`${nameOf(hostId() ?? '') || 'The host'} did not answer: the other songs are still in the remote mix`);
       });
     },
@@ -1603,7 +1648,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       bytes?.route(sid, owner, wire);
     },
     // (its own file, or its own copy of the song, is still being read again: a moment after a reload)
-    waitFor: (sid, hash) => (mine.has(sid) ? mine.get(sid)!.state !== 'ready' : !ownCopy(sid, hash) && !!ownCopy(sid, hash, (m) => m.state === 'pending')),
+    waitFor: (sid, hash) => (mine.has(sid) ? !mine.get(sid)!.blob : !ownCopy(sid, hash) && !!ownCopy(sid, hash, (m) => m.state === 'pending' && !m.blob)),
     retry: (sid) => play.retry(sid),
   };
   /** How fast a song goes by its adder's effects: the timeline needs it also while this device is on Local. */
@@ -1678,6 +1723,16 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       if (from && !tried.has(from.sid)) void api.soundOf(from.by ?? from.owner, SND_NOW); // (the adder's effects are asked for too)
       if (from) tried.set(from.sid, bytes.hub.fetcher.stats(from.sid)?.failed ? Date.now() : (tried.get(from.sid) ?? Date.now()));
       bytes.hub.fetcher.ahead(src?.sid ?? null, item && from ? { ...item, source: from.owner } : null);
+    };
+    // What everybody waits for: the first seconds from the play position on, while this device does not have them.
+    if (bytes.hub?.fetcher) bytes.hub.fetcher.urgent = (sid) => {
+      const line = !ended && sync.mode() === 'remote' ? sync.line() : null;
+      if (line?.row.src[0]?.sid !== sid) return null;
+      const m = bytes.hub.fetcher.manifest(sid);
+      const dur = line.row.ms / 1000;
+      const speed = Math.max(1, speedOf(line.row) ?? 1);
+      const h = bytes.held(sid, line.position, dur);
+      return !m || h.toEnd || h.ahead >= URGENT_S * speed ? null : Math.max(256 * 1024, Math.ceil(((URGENT_S * 1.25 * speed) / Math.max(1, dur)) * m.size));
     };
     // (help only: whatever goes wrong in it never reaches the queue or the player)
     let failed = false;

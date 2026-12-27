@@ -8,7 +8,7 @@ import { trackKeyOf } from './identity';
 import type { Track } from './model';
 import type { ScanProgress } from './scan';
 import { startScan, type ScanHandle } from './scanClient';
-import { buildIndex, loadIndex, patchIndex, trackId } from './search';
+import { buildIndex, loadIndex, patchIndex, serialiseIndex, trackId } from './search';
 import { buildCopies, EMPTY_COPIES, type CopyIndex } from './copies';
 
 /**
@@ -291,6 +291,12 @@ async function finishScans(): Promise<void> {
   for (const f of state.folders) if (f.handle && f.access === 'granted' && f.lastScanAt === null && !f.stopped) await library.rescan(f.id).catch(() => {});
 }
 
+/** The folder of songs kept inside the app (keptSongs.ts), in the browser's private storage. */
+export const KEPT_ID = 'kept-from-sessions';
+export const KEPT_NAME = 'From sessions';
+const KEPT_DIR = 'jb-kept-songs';
+const privateRoot = async () => (typeof navigator === 'undefined' ? null : ((await navigator.storage?.getDirectory?.().catch(() => null)) ?? null));
+
 export type LinkResult = { kind: 'added' } | { kind: 'same'; name: string } | { kind: 'inside'; name: string } | { kind: 'replaced'; names: string[] };
 
 export const library = {
@@ -332,10 +338,39 @@ export const library = {
     return replaced.length ? { kind: 'replaced', names: replaced.map((r) => r.name) } : { kind: 'added' };
   },
 
-  /** Take a folder out of the library (its songs leave; likes, playlists and stats stay for when it comes back). */
+  /** Where songs are kept inside the app. Null: this browser cannot write there. */
+  canKeep: () => typeof FileSystemFileHandle !== 'undefined' && 'createWritable' in FileSystemFileHandle.prototype && !!navigator.storage?.getDirectory,
+  async keptDir(): Promise<FileSystemDirectoryHandle | null> {
+    if (!library.canKeep()) return null;
+    return (await privateRoot())?.getDirectoryHandle(KEPT_DIR, { create: true }).catch(() => null) ?? null;
+  },
+  /** The kept songs as a linked folder. Only the files just written are read, here and now: a scan of a large folder that
+   *  runs meanwhile goes on, and the music does not wait for it. */
+  async linkKept(handle: FileSystemDirectoryHandle, named: ReadonlyMap<string, { key: string; title?: string; artist?: string }>): Promise<void> {
+    const d = await db();
+    if (!(await d.get('folders', KEPT_ID))) await d.put('folders', { id: KEPT_ID, name: KEPT_NAME, linkedAt: Date.now(), lastScanAt: null, trackCount: 0, handle });
+    const [{ scanFolder }, { putBatch }, { dirFromHandle }] = await Promise.all([import('./scan'), import('./db'), import('./dirSources')]);
+    const root = dirFromHandle(handle);
+    await scanFolder({ ...root, async *entries() { for await (const e of root.entries()) if (named.has(e[0])) yield e; } }, KEPT_ID, {
+      existing: new Map(),
+      named,
+      saveBatch: (tracks, covers) => putBatch(d, tracks, covers),
+      removeMissing: async () => 0,
+      progress: () => {},
+    });
+    const all = await d.getAll('tracks');
+    await d.put('meta', serialiseIndex(buildIndex(all)), 'searchIndex');
+    const f = await d.get('folders', KEPT_ID);
+    if (f) await d.put('folders', { ...f, lastScanAt: Date.now(), trackCount: all.filter((t) => t.folderId === KEPT_ID).length });
+    await reload();
+  },
+
+  /** Take a folder out of the library (its songs leave; likes, playlists and stats stay for when it comes back). The
+   *  songs kept inside the app have no other place: they are deleted. */
   async removeFolder(folderId: string): Promise<void> {
     await stopScanOf(folderId);
     await deleteFolder(folderId);
+    if (folderId === KEPT_ID) await (await privateRoot())?.removeEntry(KEPT_DIR, { recursive: true }).catch(() => {});
     await reload();
   },
 

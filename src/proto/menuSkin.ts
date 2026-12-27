@@ -37,3 +37,5 @@ export const POPOVER_EVENT = 'jukebox:popover';
 export const MENU_EVENT = 'jukebox:open-popover';
 /** M8 chat: ask the shell for a tab (`detail.tab`: songs | artists | playlists | settings); it closes its popovers first. */
 export const TAB_EVENT = 'jukebox:open-tab';
+/** "About this song": show the Songs with one filter on (`detail`: { kind, value, label }). */
+export const FILTER_EVENT = 'jukebox:filter-by';

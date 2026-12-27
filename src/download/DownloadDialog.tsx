@@ -1,3 +1,4 @@
+import { fold, pop } from '@/ui/motion';
 import { useBack } from '@/lib/back';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -78,6 +79,8 @@ function soundSummary(s: Sound, whose: string): string {
     s.highcut < HIGHCUT.max && 'high cut',
     s.drive > 0 && 'drive',
     s.width !== 1 && 'width',
+    s.pan !== 0 && 'pan',
+    s.autoPan && 'auto pan',
     s.reverb > 0 && 'reverb',
     s.echo > 0 && 'echo',
   ].filter(Boolean);
@@ -211,8 +214,8 @@ export function DownloadDialog({ track, onClose }: { track: Track; onClose: () =
   const pct = state.at === 'working' ? Math.round(state.overall * 100) : 0;
 
   return (
-    <div className="dl-scrim" role="presentation" onClick={() => !busy && close()}>
-      <div ref={box} className="dl-box" role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={(e) => e.stopPropagation()}>
+    <div ref={pop} className="dl-scrim scrim-in" role="presentation" onClick={() => !busy && close()}>
+      <div ref={box} className="dl-box pop-in" role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={(e) => e.stopPropagation()}>
         <header className="dl-head">
           <p className="dl-kicker" id={titleId}>Download with effects</p>
           <p className="dl-song">
@@ -265,7 +268,7 @@ export function DownloadDialog({ track, onClose }: { track: Track; onClose: () =
             </div>
 
             {state.at === 'error' && (
-              <p className="dl-error" role="alert">
+              <p ref={fold} className="dl-error" role="alert">
                 {state.message}
               </p>
             )}
@@ -280,7 +283,7 @@ export function DownloadDialog({ track, onClose }: { track: Track; onClose: () =
             </div>
           </>
         ) : state.at === 'working' ? (
-          <div className="dl-work" aria-live="polite">
+          <div ref={fold} className="dl-work" aria-live="polite">
             <p className="dl-phase">
               {PHASE_TEXT[state.phase]}… <span className="dl-pct">{pct} %</span>
             </p>
@@ -296,7 +299,7 @@ export function DownloadDialog({ track, onClose }: { track: Track; onClose: () =
             </div>
           </div>
         ) : (
-          <div className="dl-work" aria-live="polite">
+          <div ref={fold} className="dl-work" aria-live="polite">
             <p className="dl-phase">Done</p>
             <div className="dl-bar is-full" aria-hidden>
               <i style={{ width: '100%' }} />

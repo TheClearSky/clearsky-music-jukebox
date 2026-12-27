@@ -1,3 +1,4 @@
+import { fold } from '@/ui/motion';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { models, useModelStatus } from '@/models/manager';
 import { formatBytes, ONNX_RUNTIME } from '@/models/registry';
@@ -48,9 +49,9 @@ export function ChatSettings() {
         <input type="checkbox" role="switch" checked={p.chat} onChange={(e) => change(e.target.checked)} className="px-switch" />
       </label>
 
-      {p.chat && !ready && !downloading && !sup.ok && sup.reason && <p className="snd-note">Chat model: {sup.reason}.</p>}
+      {p.chat && !ready && !downloading && !sup.ok && sup.reason && <p ref={fold} className="snd-note">Chat model: {sup.reason}.</p>}
       {p.chat && !ready && !downloading && sup.ok && !notNow && (
-        <div className="snd-box" role="group" aria-label={`Download ${CHAT_MODEL.name}`}>
+        <div ref={fold} className="snd-box" role="group" aria-label={`Download ${CHAT_MODEL.name}`}>
           <p>
             {st.error ? `The download stopped: ${st.error}. ` : ''}Downloads <b>{formatBytes(missing)}</b>: {CHAT_MODEL.name}
             {models().progress([ONNX_RUNTIME.id]).missing > 0 ? ', with the model engine from this site' : ''}. From {CHAT_MODEL.host}, licence {CHAT_MODEL.licence}. It
@@ -68,7 +69,7 @@ export function ChatSettings() {
         </div>
       )}
       {p.chat && downloading && (
-        <div className="snd-box">
+        <div ref={fold} className="snd-box">
           <p>
             Downloading {formatBytes(got)} of {formatBytes(total)}
           </p>
@@ -83,7 +84,7 @@ export function ChatSettings() {
         </div>
       )}
       {offerDelete && !p.chat && (
-        <div className="snd-box" role="group" aria-label="Delete the downloaded chat model">
+        <div ref={fold} className="snd-box" role="group" aria-label="Delete the downloaded chat model">
           <p>Delete the chat model ({formatBytes(models().freeable([CHAT_MODEL.id]))}) from this browser? Keep it to turn the chat back on without downloading again.</p>
           <div className="snd-btns">
             <button type="button" className="px-pill" autoFocus onClick={() => void models().remove(CHAT_MODEL.id).then(() => setOfferDelete(false))}>
@@ -97,7 +98,7 @@ export function ChatSettings() {
       )}
 
       {p.chat && (
-        <div className="px-pref">
+        <div ref={fold} className="px-pref">
           <span className="flex-1 text-sm text-paper">Changes to what is playing</span>
           <div className="px-seg" role="radiogroup" aria-label="Changes to what is playing">
             {(
@@ -114,7 +115,7 @@ export function ChatSettings() {
         </div>
       )}
       {p.chat && p.chatApproval === 'ask' && always.length > 0 && (
-        <p className="snd-note">
+        <p ref={fold} className="snd-note">
           Never asks for: {always.join(', ')}.{' '}
           <button type="button" className="underline decoration-gold-500/60 underline-offset-2 hover:text-paper" onClick={() => policy().reset()}>
             Ask again for all

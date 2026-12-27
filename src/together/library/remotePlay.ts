@@ -50,6 +50,7 @@ export function sessionTrackOf(row: LibRow, src: LibSource, ownerName: string): 
     trackKey: row.key,
     title: row.title,
     artist: row.artist,
+    featuring: row.ft ?? [],
     album: row.album ?? null,
     durationMs: row.ms,
     owner: src.owner,

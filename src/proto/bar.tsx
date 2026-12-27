@@ -1,4 +1,6 @@
-import { lazy, Suspense, useMemo, useState, type ReactNode } from 'react';
+import { fold, quietly } from '@/ui/motion';
+import { flushSync } from 'react-dom';
+import { lazy, Suspense, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useBack } from '@/lib/back';
 import { player, useQueue, useTrack } from '@/player/player';
 import { isNeutral, useSound } from '@/player/sound';
@@ -151,7 +153,11 @@ export function QueueCard({ onClose, onArtist, footer, saveLook }: { onClose: ()
   const far = d.connected && d.side === 'remote';
   // The search is folded away until it is wanted; closing it shows the whole queue again.
   const [find, setFind] = useState<string | null>(null);
-  const closeFind = () => setFind(null);
+  const findKey = useRef<HTMLButtonElement>(null);
+  // (from the queue to what was found and back: another list, at once, not every song of it leaving by itself)
+  const seek = (v: string | null) => (!!find?.trim() === !!v?.trim() ? setFind(v) : quietly(() => flushSync(() => setFind(v))));
+  // (first the queue is back, then the empty field folds away: both at once would be one jump)
+  const closeFind = () => (seek(''), setFind(null), findKey.current?.focus());
   useBack(find !== null, closeFind);
   return (
     <>
@@ -161,7 +167,7 @@ export function QueueCard({ onClose, onArtist, footer, saveLook }: { onClose: ()
           <h2 className="pb-qtitle">Queue</h2>
           {saveLook === 'menu' && !far && <QueueSaveHeader onClose={onClose} />}
           <span className="ml-auto flex">
-            <button type="button" aria-label={find === null ? 'Search the queue' : 'Close the search'} aria-expanded={find !== null} onClick={() => setFind(find === null ? '' : null)} className="px-ibtn">
+            <button ref={findKey} type="button" aria-label={find === null ? 'Search the queue' : 'Close the search'} aria-expanded={find !== null} onClick={() => (find === null ? seek('') : closeFind())} className="px-ibtn">
               <I.search size={20} />
             </button>
             <button type="button" aria-label="Close queue" onClick={onClose} className="px-ibtn">
@@ -169,7 +175,7 @@ export function QueueCard({ onClose, onArtist, footer, saveLook }: { onClose: ()
             </button>
           </span>
           {find !== null && (
-            <div className="pb-qfind">
+            <div ref={fold} className="pb-qfind">
               <I.search size={16} />
               <input
                 autoFocus
@@ -177,7 +183,7 @@ export function QueueCard({ onClose, onArtist, footer, saveLook }: { onClose: ()
                 value={find}
                 placeholder="Search the queue"
                 aria-label="Search the queue"
-                onChange={(e) => setFind(e.target.value)}
+                onChange={(e) => seek(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key !== 'Escape') return;
                   e.preventDefault(); // (the search closes, not the card)
@@ -190,7 +196,7 @@ export function QueueCard({ onClose, onArtist, footer, saveLook }: { onClose: ()
         {d.connected && (
           // 2026-12-20: "Queue panel should have a toggle at the top when im listening remote"; it also picks what the
           // bottom bar shows (proto/deck.tsx).
-          <div className="px-4 pt-2">
+          <div ref={fold} className="px-4 pt-2">
             <div className="mx-sw is-wide" role="group" aria-label="Which queue to show">
               <button type="button" aria-pressed={!far} onClick={() => decks.setSide('local')}>
                 Local

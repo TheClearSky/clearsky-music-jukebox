@@ -40,7 +40,17 @@ export function moved<T>(list: readonly T[], from: number, to: number): T[] {
 
 const still = () => document.documentElement.dataset.motion === 'reduced' || !!document.querySelector('[data-motion="reduced"]') || matchMedia('(prefers-reduced-motion: reduce)').matches;
 const keyOf = (el: Element) => (el as HTMLElement).dataset.drag ?? (el as HTMLElement).dataset.key ?? '';
-const kidsOf = (ol: HTMLElement) => ([...ol.children] as HTMLElement[]).filter((el) => !el.classList.contains('dr-ghost'));
+const kidsOf = (ol: HTMLElement) => ([...ol.children] as HTMLElement[]).filter((el) => !el.classList.contains('dr-ghost') && !el.classList.contains('is-ghost'));
+function fadeAway(el: HTMLElement, ol: HTMLElement, top: number) {
+  el.classList.add('is-ghost');
+  el.setAttribute('aria-hidden', 'true');
+  el.inert = true;
+  for (const k of ['drag', 'key']) delete el.dataset[k];
+  Object.assign(el.style, { position: 'absolute', top: `${top}px`, left: '0', right: '0' });
+  ol.appendChild(el);
+  const end = () => el.remove();
+  el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 170, fill: 'forwards' }).finished.then(end, end);
+}
 function scrollerOf(el: HTMLElement): HTMLElement | null {
   for (let p = el.parentElement; p; p = p.parentElement) if (/auto|scroll/.test(getComputedStyle(p).overflowY)) return p;
   return null;
@@ -67,7 +77,7 @@ export function useDragRows(opts: Opts) {
   const held = useRef<unknown>(null);
   const focus = useRef<string | null>(null);
   const quiet = useRef<Drop>(null);
-  const was = useRef<{ keys: string; tops: Map<string, number> }>({ keys: '', tops: new Map() });
+  const was = useRef<{ keys: string; tops: Map<string, number>; els: Map<string, HTMLElement>; h: number }>({ keys: '', tops: new Map(), els: new Map(), h: 0 });
 
   // (the same function on every drawing: a new one would let go of the list, and of a row in the hand)
   const ref = useCallback((el: HTMLOListElement | null) => {
@@ -84,7 +94,7 @@ export function useDragRows(opts: Opts) {
     const keys = kids.map(keyOf).join('\n');
     const tops = new Map(kids.map((el) => [keyOf(el), el.offsetTop]));
     const old = was.current;
-    was.current = { keys, tops };
+    was.current = { keys, tops, els: new Map(kids.map((el) => [keyOf(el), el])), h: ol.offsetHeight };
     if (focus.current !== null) {
       const row = kids.find((el) => keyOf(el) === focus.current);
       focus.current = null;
@@ -102,6 +112,10 @@ export function useDragRows(opts: Opts) {
       if (from === undefined) el.animate([{ opacity: 0 }, { opacity: 1 }], 220);
       else if (from !== el.offsetTop) el.animate([{ transform: `translateY(${from - el.offsetTop}px)` }, { transform: 'none' }], SETTLE);
     }
+    // A row that went fades where it was, and what stands under the list moves along with the rows.
+    for (const [key, el] of old.els) if (!tops.has(key) && !el.isConnected) fadeAway(el, ol, old.tops.get(key) ?? 0);
+    const d = old.h - ol.offsetHeight;
+    if (d && Math.abs(d) < 400) ol.animate([{ marginBottom: `${d}px` }, { marginBottom: '0px' }], { duration: SETTLE.duration, easing: 'ease-out' });
   });
 
   return {

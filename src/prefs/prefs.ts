@@ -26,6 +26,10 @@ export const PrefsSchema = z.object({
   chatApproval: z.enum(['ask', 'always']).default('ask'),
   /** M10 Listen together: the host's "Let guests control" switch (guests may play/pause/skip/seek the host's player). */
   togetherGuestControl: z.boolean().default(true),
+  /** The title card shows one row (title, songs, filters, Listen together) instead of the whole card. */
+  headerFolded: z.boolean().default(false),
+  /** Playlists leave out the songs that are not on this device. */
+  hideMissing: z.boolean().default(false),
 });
 export type Prefs = z.infer<typeof PrefsSchema>;
 

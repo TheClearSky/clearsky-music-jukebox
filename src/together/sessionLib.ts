@@ -76,6 +76,9 @@ export function useRemoteKeys() {
   const on = useSyncExternalStore(sessionLib.subscribe, () => (lib && ui ? sharedOf(lib) : null));
   return on && ui ? { inMix: (t: Track) => on.has(t.trackKey), add: ui.add } : null;
 }
+/** On Remote: this device may not put songs of its own into the mix. (Before the host's first word nothing is known: the
+ *  press waits for it.) */
+export const useNoOwnSongs = () => useSyncExternalStore(sessionLib.subscribe, () => !!lib && !lib.isHost && !!lib.head() && !lib.may('P10'));
 /** (The same object until it changes, so rows re-render only then.) */
 let sharedWas: { l: SessionLibrary; sig: string; m: ReadonlyMap<string, string> } | null = null;
 function sharedOf(l: SessionLibrary) {

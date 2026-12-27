@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { FEEL_NAMES, feelsIn, KNOB_NAMES, knobsIn, type Knob } from './tune';
 
 /**
  * M8 WP2: the chat's tools. One zod schema per tool (what the model or a typed command must send) and one JSON schema
@@ -46,6 +47,9 @@ const bool = () => z.preprocess((v) => (v === 'true' ? true : v === 'false' ? fa
 /** Numbers the model may send as strings ("90") are accepted. */
 const num = (min: number, max: number) => z.preprocess((v) => (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : v), z.number().finite().min(min).max(max));
 
+/** Words, as a text or (from the model, or this app's own rules) a list. */
+const words = (max: number) => z.preprocess((v) => (Array.isArray(v) ? v.join(', ') : v), text(max));
+
 export const ToolArgs = {
   nowPlaying: z.object({}).passthrough(),
   searchLibrary: z.object({ query: text() }),
@@ -71,6 +75,20 @@ export const ToolArgs = {
   setEffect: z
     .object({ preset: text(40).optional(), on: bool().optional() })
     .refine((a) => a.preset !== undefined || a.on !== undefined, { message: 'say which preset, or on: true/false' }),
+  /** The Sound sliders (tune.ts): ready-made feels, one slider to a value, or a step more / less. */
+  tuneSound: z
+    .object({
+      feel: words(120).transform((v) => feelsIn(v).feels).optional(),
+      more: words(80).transform(knobsIn).optional(),
+      less: words(80).transform(knobsIn).optional(),
+      amount: num(0.1, 8).optional(),
+      autoPan: bool().optional(),
+      lowcut: num(20, 2000).optional(),
+      highcut: num(200, 20000).optional(),
+      echoTime: num(0.05, 1).optional(),
+      ...Object.fromEntries(KNOB_NAMES.map((k) => [k, num(-200, 200).optional()])) as Record<Knob, z.ZodOptional<z.ZodPreprocess<z.ZodNumber>>>,
+    })
+    .refine((a) => !!a.feel?.length || !!a.more?.length || !!a.less?.length || a.autoPan !== undefined || a.lowcut !== undefined || a.highcut !== undefined || a.echoTime !== undefined || KNOB_NAMES.some((k) => a[k] !== undefined), { message: `say a feel (${FEEL_NAMES.join(', ')}) or a slider (${KNOB_NAMES.join(', ')})` }),
   /** Mute (muted: true) or unmute the playback volume; the volume setting is kept. */
   mute: z.object({ muted: bool().default(true) }),
   /** M11 WP3: apply the user's saved filters (a filter preset) on the Songs screen; no `preset` = list them. */
@@ -87,7 +105,7 @@ export const TOOL_KIND: Record<ToolName, ToolKind> = {
   nowPlaying: 'read', searchLibrary: 'read', listPlaylists: 'read', similarTo: 'read', openPlaylist: 'read',
   makePlaylist: 'data', savePlaylist: 'data',
   playNow: 'playback', queueNext: 'playback', replaceQueue: 'playback', seek: 'playback', startRadio: 'playback', control: 'playback',
-  panel: 'ui', setEffect: 'sound', mute: 'sound', applyFilters: 'ui',
+  panel: 'ui', setEffect: 'sound', tuneSound: 'sound', mute: 'sound', applyFilters: 'ui',
 };
 /** Does this call change the song or the live queue (and so need approval while set to "ask")? */
 export function changesPlayback(c: { name: string; args?: unknown }): boolean {
@@ -171,6 +189,8 @@ export const MODEL_TOOLS = [
     preset: s('Preset name in the user’s words: Flat (= reset / no effect), Bass boost, Bright, Vocals, Late night, Lo-fi radio, Underwater, Big hall, Space echo, Slow+reverb, Nightcore, Chipmunk, Deep voice, Mono'),
     on: { type: 'boolean', description: 'false = effects off (the original sound), true = effects back on' },
   }),
+  // (tuneSound is not here: a request about the sound gets a small prompt of its own, prompt.ts soundPrompt. With it in this
+  // list the 2B model got worse at everything else, measured 2026-12-27.)
   fn('mute', 'Mute or unmute the music (the volume setting is kept). Applies at once (the user can undo).', {
     muted: { type: 'boolean', description: 'true = mute ("mute", "sound off"), false = unmute ("unmute", "sound on")' },
   }, ['muted']),

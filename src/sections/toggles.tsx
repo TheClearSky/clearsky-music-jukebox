@@ -1,3 +1,4 @@
+import { pop } from '@/ui/motion';
 import { useBack } from '@/lib/back';
 import { useEffect, useRef, useState } from 'react';
 import { prefs, usePrefs } from '@/prefs/prefs';
@@ -109,7 +110,7 @@ export function LineMenu() {
   }, [at]);
   if (!at) return null;
   return (
-    <div className="sx-tg-menu" role="menu" style={{ left: Math.min(at.x, window.innerWidth - 200), top: at.y - 8 }}>
+    <div ref={pop} className="sx-tg-menu" role="menu" style={{ left: Math.min(at.x, window.innerWidth - 200), top: at.y - 8 }}>
       <button type="button" role="menuitem" autoFocus onClick={() => (flipSections(), setAt(null))}>
         <SectionsIcon size={14} />
         {seekSections ? 'Hide sections' : 'Show sections'}

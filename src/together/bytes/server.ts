@@ -32,7 +32,7 @@ export type ServerOptions = {
 
 /** `part`: only some of its blocks are here (a song its owner left behind): the others are "not here", not a read error. */
 type Offer = { blob: Blob; manifest: Manifest; part?: boolean };
-type Job = { req: number; sid: string; next: number; end: number; prio: number; seq: number; buf: { start: number; bytes: Uint8Array } | null; at: number; sentFirst: boolean };
+type Job = { req: number; sid: string; next: number; end: number; prio: number; seq: number; buf: { start: number; bytes: Uint8Array } | null; at: number; sentFirst: boolean; /** Its priority holds up to this byte, then `low` again. */ until?: number; low?: number };
 type Bucket = { rate: number; tokens: number; last: number; cap: number };
 type PeerOut = {
   key: string;
@@ -44,6 +44,9 @@ type PeerOut = {
   low: number;
   drain: { t: number; acked: number; buffered: number; bps: number | null };
   onLow: () => void;
+  /** When its turn before the others began, and when it last asked for one. */
+  firstSince: number;
+  firstSeen: number;
 };
 
 const now = () => performance.now();
@@ -58,6 +61,10 @@ function refill(b: Bucket) {
   b.tokens = Math.min(b.cap, b.tokens + ((t - b.last) / 1000) * b.rate);
   b.last = t;
 }
+/** So long the seconds that somebody waits for go before everything else. */
+const FIRST_MS = 8000;
+/** ... and it gets such a turn again after so long without asking. */
+const FIRST_REST_MS = 3000;
 /** ms until `n` bytes may go (0 = now). */
 function waitFor(b: Bucket | null, n: number): number {
   if (!b) return 0;
@@ -148,6 +155,8 @@ export class ByteServer {
       key,
       chan,
       jobs: [],
+      firstSince: 0,
+      firstSeen: -1e9,
       sent: 0,
       bucket: bucket(this.keyBps.has(key) ? this.keyBps.get(key) : this.perPeerBps),
       // Adaptive: start small (a cold channel drains slowly; a seek must not wait behind a queued megabyte), then
@@ -189,7 +198,24 @@ export class ByteServer {
       p.jobs = p.jobs.filter((j) => j.req !== m.req);
       return;
     }
+    if (m.t === 'prio') {
+      const j = p.jobs.find((x) => x.req === m.req);
+      if (!j) return;
+      if (m.until <= j.next) return; // (too late: those bytes are on their way)
+      // Up to its end: it stays there. Else back to what it had last, not to what it had first.
+      if (m.until >= j.end) [j.prio, j.low, j.until] = [m.prio, undefined, undefined];
+      else [j.low, j.prio, j.until] = [j.until === undefined ? j.prio : j.low, m.prio, m.until];
+      if (m.prio === 0) this.wantsFirst(p);
+      return void this.wake();
+    }
     if (m.t === 'get') return this.onGet(p, m);
+  }
+
+  /** Somebody waits: its turn before the others starts, unless it had one just now (a slow line asks again and again). */
+  private wantsFirst(p: PeerOut) {
+    const t = now();
+    if (t - p.firstSeen > FIRST_REST_MS) p.firstSince = t;
+    p.firstSeen = t;
   }
 
   private onGet(p: PeerOut, m: GetMessage) {
@@ -202,6 +228,7 @@ export class ByteServer {
     }
     p.jobs = p.jobs.filter((j) => j.req !== m.req);
     p.jobs.push({ req: m.req, sid: m.sid, next: m.start, end: m.end, prio: m.prio, seq: ++this.seq, buf: null, at: now(), sentFirst: false });
+    if (m.prio === 0) this.wantsFirst(p);
     this.log?.('bytes: serve get', { req: m.req, prio: m.prio, buffered: p.chan.bufferedAmount, high: Math.round(p.high), running: this.running });
     this.wake();
     void this.loop();
@@ -281,8 +308,17 @@ export class ByteServer {
         if (!active.length) return;
         let sent = false;
         let minWait = Infinity;
+        // (before anybody is compared: a raise that is over must not hold the others back)
+        for (const p of active) for (const j of p.jobs) if (j.until !== undefined && j.next >= j.until) [j.prio, j.until] = [j.low!, undefined];
         // Songs for later (prio 3) wait while anybody still needs one that plays or comes next: the uplink is one.
         const urgent = active.some((p) => p.chan.readyState === 'open' && p.jobs.some((j) => j.prio < 3));
+        // The seconds somebody waits for go before the rest of the others' songs (not for ever: its line may be dead).
+        // Only a line that takes bytes now counts: while its own buffer is full, the others use the time.
+        const first = active.some((p) => {
+          if (!p.jobs.some((j) => j.prio === 0)) return false;
+          p.firstSeen = now();
+          return p.chan.readyState === 'open' && p.chan.bufferedAmount <= p.high && now() - p.firstSince < FIRST_MS;
+        });
         for (let k = 0; k < active.length; k++) {
           const p = active[(this.rr + k) % active.length];
           if (!this.peers.has(p.key) || !p.jobs.length) continue;
@@ -293,7 +329,7 @@ export class ByteServer {
           this.adapt(p);
           if (p.chan.bufferedAmount > p.high) continue; // bufferedamountlow wakes us
           const job = this.pick(p);
-          if (urgent && job.prio >= 3) continue;
+          if ((urgent && job.prio >= 3) || (first && job.prio > 0)) continue;
           if (!job.buf || job.next >= job.buf.start + job.buf.bytes.byteLength || job.next < job.buf.start) {
             if (!(await this.loadBlock(job))) {
               p.jobs = p.jobs.filter((j) => j !== job);

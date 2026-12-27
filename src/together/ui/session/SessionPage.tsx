@@ -16,13 +16,14 @@ import { sessionTrackOf } from '../../library/remotePlay';
 import { arrivedWords, matchRows, PLAY_MAX, viewOf, type RowView } from '../../library/sessionRows';
 import type { SessionLibrary } from '../../library/attach';
 import { SEE_MAX } from '../../library/timeline';
-import { sessionLib, useSessionLib, useSessionQuery } from '../../sessionLib';
+import { sessionLib, useNoOwnSongs, useSessionLib, useSessionQuery } from '../../sessionLib';
 import { enqueueSession, openShare, playSessionNow, soonProps } from './menu';
 import { mb, useMixSeed } from './seed';
-import { openImport, useOwnSongs } from './ImportQueue';
+import { openImport, useImportDim, useOwnSongs } from './ImportQueue';
 import { QuickKeys } from '@/proto/quick';
-import { allows } from '../../powers';
-import { useRemote } from '../../remote';
+import { allows, leastPower } from '../../powers';
+import { guestNotices, useRemote } from '../../remote';
+import { useRefusal } from '../../may';
 import { askToAdd, wholeTrack } from './whole';
 import './session.css';
 
@@ -55,7 +56,11 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
   const seed = useMixSeed();
   const playing = useTrack();
   const local = useOwnSongs();
+  const noOwn = useNoOwnSongs();
+  const noImport = useImportDim();
   const powers = useRemote().rules?.powers;
+  const refused = useRefusal(true);
+  const dim = { now: !!refused('now'), next: !!refused('next'), end: !!refused('add') };
   const [, beat] = useState('');
   useEffect(() => {
     if (!lib) return;
@@ -73,9 +78,6 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
   }, [lib]);
   const covers = useMemo(() => new Map(own.tracks.map((t) => [t.trackKey, t.coverId])), [own.tracks]);
 
-  const ownArtists = useMemo(() => new Set(own.tracks.map((t) => t.artist.toLowerCase())), [own.tracks]);
-  // "Go to <artist>" opens this device's own artist page, so only for an artist it has.
-  const go = (artist: string) => (ownArtists.has(artist.toLowerCase()) ? onArtist : undefined);
 
   if (!lib) return <p className="p-6 text-sm text-lilac">Opening the remote mix…</p>;
   const people = lib.people();
@@ -98,7 +100,7 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
   const trackOf = (v: RowView): Track => ({ ...viewTrack(sessionTrackOf(v.row, v.src, v.owners)), coverId: covers.get(v.row.key) ?? sessionCover(v.src.sid) });
   const artists = groupArtists(all.map(trackOf));
   const on = picked.filter((k) => artists.some((a) => a.key === k));
-  const shown = matchRows(all, target ? '' : q).filter((v) => !on.length || on.includes(v.row.artist.toLowerCase()));
+  const shown = matchRows(all, target ? '' : q).filter((v) => !on.length || [v.row.artist, ...(v.row.ft ?? [])].some((a) => on.includes(a.toLowerCase())));
   const narrowed = on.length > 0 || !!q.trim();
   const playable = shown.filter((v) => v.state !== 'away');
   const play = (v: RowView) => {
@@ -114,7 +116,10 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
         const j = Math.floor(Math.random() * (i + 1));
         [sids[i], sids[j]] = [sids[j], sids[i]];
       }
-    const some = sids.slice(0, PLAY_MAX);
+    // (all of it: the host mixes its own queue, however long it is)
+    const some = narrowed ? sids.slice(0, PLAY_MAX) : sids.slice(0, 1);
+    // (one song found: it plays, there is nothing to mix; one name alone means the whole mix)
+    if (narrowed && some.length === 1) return void lib.editQueue('now', some);
     if (some.length) playSessionNow(some, 0, shuffle);
   };
   // The host's own playlist, streamed: its song is marked too when it is in the mix.
@@ -133,14 +138,14 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
           </span>
         )}
         {v.state !== 'away' && v.src.sid !== now && (
-          <QuickKeys title={v.row.title} now={() => void lib.editQueue('now', [v.src.sid])} next={() => enqueueSession([v.src.sid], v.row.title, 'next')} end={() => enqueueSession([v.src.sid], v.row.title, 'end')} />
+          <QuickKeys dim={dim} title={v.row.title} now={() => void lib.editQueue('now', [v.src.sid])} next={() => enqueueSession([v.src.sid], v.row.title, 'next')} end={() => enqueueSession([v.src.sid], v.row.title, 'end')} />
         )}
       </>
     );
   };
   const mayMove = lib.isHost || allows(powers ?? new Set(), 'move');
   const drag = {
-    no: narrowed ? () => toast('Show all songs to move one') : mayMove ? undefined : () => toast(`${people.find((p) => p.host)?.name || 'The host'} hasn’t allowed moving songs`),
+    no: narrowed ? () => toast('Show all songs to move one') : mayMove ? undefined : () => guestNotices.push(`${people.find((p) => p.host)?.name || 'The host'} hasn’t allowed moving songs`, { power: leastPower('move'), what: 'move songs in the queue' }),
     onMove(from: number, to: number) {
       const i = queue?.i ?? -1;
       const waits = (v: RowView | undefined) => !!v && placeOf(v.row) > i && placeOf(v.row) < Infinity;
@@ -165,11 +170,11 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
         lead={
           <>
             <PlayAll tracks={playable.map(trackOf)} source="playlist" run={playAll} />
-            <button type="button" className="px-pill shrink-0" onClick={(e) => openShare(null, e.currentTarget)}>
+            <button type="button" className={`px-pill shrink-0${noOwn ? ' is-dim' : ''}`} onClick={(e) => openShare(null, e.currentTarget)}>
               Add songs…
             </button>
             {local.n > 0 && (
-              <button type="button" className="px-pill shrink-0" onClick={openImport}>
+              <button type="button" className={`px-pill shrink-0${noImport ? ' is-dim' : ''}`} onClick={openImport}>
                 Import local queue
               </button>
             )}
@@ -187,7 +192,8 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
           </>
         }
       />
-      {(seed || d.in > 1e5 || d.out > 1e5 || waits.length > 0) && (
+      {/* (always there: a line that came later pushed the list down under the hand) */}
+      {(
         <p className={`pl-basis${waits.length ? ' ss-wait' : ''}`} role={seed ? 'status' : undefined}>
           {seed ? `Adding your songs · ${seed.done} of ${seed.total}` : `Song data this session: ${mb(d.in)} received · ${mb(d.out)} sent`}
           {waits.length > 0 && (
@@ -202,7 +208,7 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
         </p>
       )}
       {target ? (
-        <WholeList key={target.id} member={target.id} name={target.name} q={q} rows={all} trackOf={trackOf} onPlay={play} keys={keys} go={go} covers={covers} />
+        <WholeList key={target.id} member={target.id} name={target.name} q={q} rows={all} trackOf={trackOf} onPlay={play} keys={keys} onArtist={onArtist} covers={covers} />
       ) : shown.length === 0 ? (
         list.total > list.rows.length || (!lib.isHost && !lib.head()) ? (
           <p className="p-6 text-sm text-lilac">Loading the remote mix…</p>
@@ -226,7 +232,7 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
           }}
           render={(v, i) => (
             <div className="contents" {...soonProps(v.src.sid)}>
-              <SongRow grip t={trackOf(v)} index={i} onPlay={() => play(v)} onArtist={go(v.row.artist)} extra={keys(v)} current={isOn(v)} lead={<ByTag parts={v.parts} />} tail={words(v)} />
+              <SongRow grip t={trackOf(v)} index={i} onPlay={() => play(v)} onArtist={onArtist} extra={keys(v)} current={isOn(v)} lead={<ByTag parts={v.parts} />} tail={words(v)} />
             </div>
           )}
         />
@@ -246,11 +252,12 @@ async function removeUnavailable() {
 /** Nothing in the mix yet: this device's own queue is one tap away (the host's usual start). */
 function EmptyMix() {
   const { n } = useOwnSongs();
+  const dim = useImportDim();
   return (
     <div className="grid justify-items-start gap-3 p-6 text-sm text-lilac">
       <p>Nothing is in the remote mix yet. Everyone in the session can play, queue and add songs here.</p>
       {n > 0 && (
-        <button type="button" className="px-pill is-gold" onClick={openImport}>
+        <button type="button" className={`px-pill is-gold${dim ? ' is-dim' : ''}`} onClick={openImport}>
           Import local queue · {n === 1 ? '1 song' : `${n} songs`}
         </button>
       )}
@@ -268,7 +275,7 @@ const WHOLE_LINE: Record<NonNullable<FoundMsg['err']>, (n: string) => string> = 
 };
 
 /** A member's whole library (Q10 B): asked for once, then searched on that member's device. */
-function WholeList({ member, name, q, rows, trackOf, onPlay, keys, go, covers }: { member: string; name: string; q: string; rows: readonly RowView[]; trackOf: (v: RowView) => Track; onPlay: (v: RowView) => void; keys: (v: RowView) => ReactNode; go: (artist: string) => ((name: string) => void) | undefined; covers: ReadonlyMap<string, string | null> }) {
+function WholeList({ member, name, q, rows, trackOf, onPlay, keys, onArtist, covers }: { member: string; name: string; q: string; rows: readonly RowView[]; trackOf: (v: RowView) => Track; onPlay: (v: RowView) => void; keys: (v: RowView) => ReactNode; onArtist?: (name: string) => void; covers: ReadonlyMap<string, string | null> }) {
   const lib = useSessionLib();
   const [asked, setAsked] = useState<ReadonlySet<string>>(new Set());
   const [got, setGot] = useState<{ q: string; m: FoundMsg | null } | null>(null);
@@ -304,7 +311,7 @@ function WholeList({ member, name, q, rows, trackOf, onPlay, keys, go, covers }:
       itemKey={(s) => s.key}
       render={(s, i) => {
         const v = byKey.get(s.key);
-        if (v) return <SongRow t={trackOf(v)} index={i} onPlay={() => onPlay(v)} onArtist={go(v.row.artist)} extra={keys(v)} lead={<ByTag parts={v.parts} />} tail=" · in the remote mix" />;
+        if (v) return <SongRow t={trackOf(v)} index={i} onPlay={() => onPlay(v)} onArtist={onArtist} extra={keys(v)} lead={<ByTag parts={v.parts} />} tail=" · in the remote mix" />;
         return <SongRow t={{ ...wholeTrack(member, name, s), coverId: covers.get(s.key) ?? memberCover(member, s.key) }} index={i} onPlay={() => add(s)} lead={<span className="px-qtag">{asked.has(s.key) ? 'Asked' : 'Tap to ask'} ·</span>} />;
       }}
     />

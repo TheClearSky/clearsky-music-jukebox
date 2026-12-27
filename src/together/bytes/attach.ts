@@ -55,7 +55,13 @@ export type SessionBytes = {
   /** Control-message round trips to `member` over the room's own channel (n samples, ms). */
   rtt(member: string, n?: number, gapMs?: number): Promise<number[]>;
   stats(): Record<string, unknown>;
-  end(): Promise<void>;
+  /** Every block of a received song is here. */
+  complete(sid: string): boolean;
+  /** A received song, also after `end({ keep: true })`. */
+  kept(sid: string): Promise<Blob | null>;
+  /** `keep`: what was received stays until `wipe()` (the question at the end of a session, leftover.ts). */
+  end(o?: { keep?: boolean }): Promise<void>;
+  wipe(): Promise<void>;
 };
 
 export async function attachSessionBytes(room: PeerRoom, log: Log, opts: { /** the page reloaded in this session */ resumed?: boolean } = {}): Promise<SessionBytes> {
@@ -85,6 +91,7 @@ export async function attachSessionBytes(room: PeerRoom, log: Log, opts: { /** t
   }
   const owned = new Map<string, Blob>();
   let ended = false;
+  let wiped = false;
 
   // ── byte channels ──
   const chans = new WeakMap<RTCPeerConnection, RTCDataChannel>();
@@ -123,11 +130,11 @@ export async function attachSessionBytes(room: PeerRoom, log: Log, opts: { /** t
   );
   const scanTimer = setInterval(scan, 2000);
   scan();
-  // Kicked / ended / rejected: delete every received byte at once.
+  // Kicked / rejected: delete every received byte at once. Ended: once the question at the end is answered.
   offs.push(
     room.subscribe(() => {
       const k = room.getSnapshot().status.kind;
-      if (k === 'kicked' || k === 'ended' || k === 'rejected') void api.end();
+      if (k === 'kicked' || k === 'ended' || k === 'rejected') void api.end({ keep: k === 'ended' });
     }),
   );
 
@@ -213,7 +220,16 @@ export async function attachSessionBytes(room: PeerRoom, log: Log, opts: { /** t
       for (const sid of [...owned.keys()]) songs[sid] = { owned: true };
       return { cache: cache.stats(), server: hub.server.stats(), peers: hub.peerList(), dropped: hub.dropped, sw: swControls(), spill: !!spill, songs };
     },
-    async end() {
+    complete: (sid) => cache.complete(sid),
+    kept: (sid) => cache.whole(sid),
+    async wipe() {
+      if (wiped) return;
+      wiped = true;
+      await cache.wipe();
+      await wipeSpillDir();
+      log('bytes: cache wiped');
+    },
+    async end(o = {}) {
       if (ended) return;
       ended = true;
       if (w.__jukeboxBytes === debug) delete w.__jukeboxBytes;
@@ -225,9 +241,9 @@ export async function attachSessionBytes(room: PeerRoom, log: Log, opts: { /** t
       offSw();
       for (const sid of owned.keys()) hub.server.withdraw(sid);
       owned.clear();
-      await hub.end();
-      await wipeSpillDir();
-      log('bytes: ended, cache wiped');
+      hub.end();
+      log('bytes: ended', { keep: !!o.keep });
+      if (!o.keep) await api.wipe();
     },
   };
   // Tests and the e2e drive the transport through this (only while the flag is on).

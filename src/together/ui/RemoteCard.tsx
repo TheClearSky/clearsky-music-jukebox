@@ -1,3 +1,4 @@
+import { fold } from '@/ui/motion';
 import { openSession, useSessionTitle } from './session/shell';
 import './remoteCard.css';
 
@@ -10,7 +11,7 @@ export function RemoteSection() {
   const ses = useSessionCard();
   if (!ses) return null;
   return (
-    <section className="pl-sec" aria-label="Remote mix">
+    <section ref={fold} className="pl-sec" aria-label="Remote mix">
       <h2 className="pl-h">
         <span>Remote</span>
         <span className="pl-h-note">One temporary playlist for everyone here · it ends with the session</span>

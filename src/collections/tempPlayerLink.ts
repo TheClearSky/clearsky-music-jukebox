@@ -8,6 +8,7 @@ import { player, playerStore, useOwnQueue } from '@/player/player';
 import { useCollections } from './collections';
 import { useFolderPlaylists } from './folderPlaylists';
 import { useFilterPresets } from './filterPresets';
+import { autoNamed } from './autoLists';
 import type { ListRef } from './playlistsView';
 import { playingTemp, tempPlaylists, useTempPlaylists, type TempPlaylists } from './tempPlaylists';
 import { useRemote } from '@/together/remote';
@@ -109,6 +110,8 @@ export function usePlayingPlaylist(): PlayingPlaylist | null {
     if (f) return { ref: { kind: 'folder', id: f.id }, name: f.name, temporary: false };
     // M11b: a smart playlist (saved filters shown in Playlists) plays under its name.
     const sp = presets.presets.find((x) => x.show && x.name === q.label);
-    return sp ? { ref: { kind: 'smart', id: sp.id }, name: sp.name, temporary: false } : null;
+    if (sp) return { ref: { kind: 'smart', id: sp.id }, name: sp.name, temporary: false };
+    const made = autoNamed(q.label);
+    return made ? { ref: { kind: 'auto', id: made.id }, name: made.name, temporary: false } : null;
   }, [q, temps, playlists, folders, presets, remoteOn]);
 }
