@@ -53,6 +53,8 @@ export type SaveQueueDeps = {
   session(): ListeningSession | null;
   rows(s: ListeningSession | null): Promise<PlayRow[]>;
   playlistNames(): string[];
+  /** The saved playlists: a queue that is saved already is not saved twice. */
+  playlists?(): readonly { id: string; name: string; items: readonly string[] }[];
   createPlaylist(name: string, keys: string[]): Promise<{ id: string; name: string }>;
   now(): Date;
 };
@@ -67,14 +69,17 @@ export async function queueSaveCounts(d: SaveQueueDeps): Promise<{ rest: number;
   return { rest: queueSaveKeys('rest', o).length, session: queueSaveKeys('session', o).length, played: played.length };
 }
 
-/** Save now under `name` (default "Queue, 19 Dec"). Null when there is nothing to save. */
-export async function saveQueueWith(d: SaveQueueDeps, scope: SaveScope, name?: string): Promise<{ id: string; name: string; count: number } | null> {
+/** Save now under `name` (default "Queue, 19 Dec"). Null when there is nothing to save. Without a name, a playlist with the
+ * same songs in the same order is that save already (`already`): a second press makes no copy. */
+export async function saveQueueWith(d: SaveQueueDeps, scope: SaveScope, name?: string): Promise<{ id: string; name: string; count: number; already?: true } | null> {
   const tracks = d.tracks();
   const keyOf = new Map(tracks.map((t) => [trackId(t), t.trackKey]));
   const known = new Set(tracks.map((t) => t.trackKey));
   const played = scope === 'session' ? sessionPlayed(await d.rows(d.session()), d.session()) : [];
   const keys = queueSaveKeys(scope, { queue: d.queue(), keyOf: (id) => keyOf.get(id), played, known });
   if (!keys.length) return null;
+  const same = name?.trim() ? undefined : d.playlists?.().find((p) => p.items.length === keys.length && p.items.every((k, i) => k === keys[i]));
+  if (same) return { id: same.id, name: same.name, count: keys.length, already: true };
   const nm = name?.trim() || queueSaveName(d.now(), new Set(d.playlistNames()));
   const p = await d.createPlaylist(nm, keys);
   return { id: p.id, name: p.name, count: keys.length };
@@ -94,6 +99,7 @@ export async function appSaveQueueDeps(): Promise<SaveQueueDeps> {
     session: () => listeningSession.get(),
     rows: async (s) => readSessionRows(await libraryDb(), s),
     playlistNames: () => collections().get().playlists.map((p) => p.name),
+    playlists: () => collections().get().playlists,
     createPlaylist: (name, keys) => collections().createPlaylist(name, keys),
     now: () => new Date(),
   };

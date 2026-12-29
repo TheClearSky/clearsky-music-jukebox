@@ -5,7 +5,7 @@ import { useBack } from '@/lib/back';
 import { player, useQueue, useTrack } from '@/player/player';
 import { isNeutral, useSound } from '@/player/sound';
 import { paletteVars, useNowPalette } from '@/theme/nowPalette';
-import { Cover, I, NpCoverSrc, QueuePanel, Seek, Transport, Volume, useData, type Track } from './kit';
+import { Cover, I, NpCoverSrc, QueuePanel, Seek, SongMenu, Transport, Volume, useData, type Track } from './kit';
 import { PlayingFromButton } from '@/collections/PlaylistsTab';
 import { usePlayingPlaylist } from '@/collections/tempPlayerLink';
 import { playlistsView } from '@/collections/playlistsView';
@@ -42,7 +42,7 @@ export type BarAddon = { className?: string; top?: ReactNode; seek?: ReactNode; 
 export function PlayerBar(p: Parameters<typeof Bar>[0]) {
   return <Bar {...p} />;
 }
-function Bar({ look, onOpen, onQueue, queueOpen, onSound, soundOpen, addon: addonIn, phone }: { look: BarLook; onOpen: () => void; onQueue: () => void; queueOpen: boolean; onSound: () => void; soundOpen: boolean; addon?: BarAddon; phone?: () => ReactNode }) {
+function Bar({ look, onOpen, onQueue, queueOpen, onSound, soundOpen, addon: addonIn, phone, onArtist }: { onArtist?: (name: string) => void; look: BarLook; onOpen: () => void; onQueue: () => void; queueOpen: boolean; onSound: () => void; soundOpen: boolean; addon?: BarAddon; phone?: () => ReactNode }) {
   const fxOn = useSound();
   const shaped = fxOn.on && !isNeutral(fxOn);
   const t = useTrack();
@@ -90,14 +90,11 @@ function Bar({ look, onOpen, onQueue, queueOpen, onSound, soundOpen, addon: addo
       {addon?.seek}
       {addon?.top}
       <div className="pb-row">
-        {addon?.now ? (
-          <span className="pb-nowwrap">
-            {now}
-            {addon.now}
-          </span>
-        ) : (
-          now
-        )}
+        <span className="pb-nowwrap">
+          {now}
+          {addon?.now}
+          <SongMenu t={t} onArtist={onArtist} current className="pb-dots" />
+        </span>
         <Transport size={42} minimal className="@3xl:hidden" />
         <Transport size={44} className="pb-transport hidden flex-1 justify-center @3xl:flex" />
         <Volume className="pb-vol hidden @4xl:block" />
@@ -165,7 +162,7 @@ export function QueueCard({ onClose, onArtist, footer, saveLook }: { onClose: ()
       <section className="pb-qcard" role="dialog" aria-label="Queue">
         <header className="flex flex-wrap items-center justify-between px-4 pt-3">
           <h2 className="pb-qtitle">Queue</h2>
-          {saveLook === 'menu' && !far && <QueueSaveHeader onClose={onClose} />}
+          {saveLook === 'menu' && !far && <QueueSaveHeader />}
           <span className="ml-auto flex">
             <button ref={findKey} type="button" aria-label={find === null ? 'Search the queue' : 'Close the search'} aria-expanded={find !== null} onClick={() => (find === null ? seek('') : closeFind())} className="px-ibtn">
               <I.search size={20} />

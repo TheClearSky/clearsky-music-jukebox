@@ -1,6 +1,8 @@
 import { saveLocal } from '@/lib/keepStorage';
 import { useSyncExternalStore } from 'react';
 import { createFx, probeFx, probePitch, type Fx } from './fx';
+import { createBlend, type Deck, type Source } from './drop/blend';
+import { prefs } from '@/prefs/prefs';
 import { sound, type Sound } from './sound';
 import { audioLog } from './audioLog';
 import { createClockWatch, createRateOwner, rateTarget, type RateOwner } from './rate';
@@ -117,6 +119,9 @@ export const heardSound = (): Sound => state.ownerSound?.sound ?? sound.get();
 /** The ONLY writer of the element's playbackRate / defaultPlaybackRate / preservesPitch (rate.ts explains why). The
  *  owner's speed of a session song is composed through it too (rateTarget(heardSound())). */
 const rateOwner: RateOwner = createRateOwner({ el: () => audio, sound: () => heardSound(), log: (e, d) => audioLog.add(e, d) });
+/** The same for drop mode's second element (null while there is none in use). */
+let spare: HTMLAudioElement | null = null;
+const spareOwner: RateOwner = createRateOwner({ el: () => spare, sound: () => heardSound(), log: () => {} });
 /** How fast the song really moves vs the wall clock (catches a browser that plays an element fast on its own). */
 const clockWatch = createClockWatch();
 /** Per file: how often the clock watch already reloaded it in place (at most once; never a loop). */
@@ -137,6 +142,7 @@ sound.subscribe(() => {
   }
   lastSound = s;
   rateOwner.apply('settings');
+  spareOwner.apply('settings');
   clockSteady = false;
 });
 
@@ -207,6 +213,7 @@ function reloadInPlace(why: string) {
 
 /** A new file went into the element: the clock starts over and the speed is written again. */
 function newFile() {
+  rateOwner.setMatch(1, 'new file');
   clockWatch.reset();
   clockSteady = false;
   clockReloads = 0;
@@ -290,28 +297,36 @@ async function silentStart(old: HTMLAudioElement): Promise<boolean> {
 
 function ensureAudio(make?: HTMLVideoElement): HTMLAudioElement {
   if (audio) return audio;
-  audio = make ?? new Audio();
-  audio.preload = 'auto';
+  audio = newElement(make);
   rateOwner.apply('new element');
-  audio.addEventListener('timeupdate', () => {
+  watchPage();
+  return audio;
+}
+/** An element with the player's listeners. They hear it only while it is the player's own (drop mode has a second one, a
+ *  silent start changes it). */
+function newElement(make?: HTMLVideoElement): HTMLAudioElement {
+  const el = make ?? new Audio();
+  el.preload = 'auto';
+  const on = (ev: string, fn: () => void) => el.addEventListener(ev, () => el === audio && fn());
+  on('timeupdate', () => {
     if (demo || switching()) return;
     set({ position: audio!.currentTime });
     tracker?.position(audio!.currentTime * 1000);
     watchClock();
     if (performance.now() - lastCheck > 1000) checkAudio('playing');
   });
-  audio.addEventListener('durationchange', () => {
+  on('durationchange', () => {
     if (demo || switching()) return;
     // A new src first reports NaN: keep the length from the tags (set in load) until the file's own is known.
     set({ duration: Number.isFinite(audio!.duration) ? audio!.duration : tagDuration(state.track) });
     updatePositionState();
   });
-  audio.addEventListener('loadedmetadata', () => checkAudio('loadedmetadata'));
-  audio.addEventListener('play', () => {
+  on('loadedmetadata', () => checkAudio('loadedmetadata'));
+  on('play', () => {
     audioLog.add('element play', { ctx: ctx?.state ?? null });
     checkAudio('play');
   });
-  audio.addEventListener('playing', () => {
+  on('playing', () => {
     audioLog.add('element playing');
     if (demo) return;
     failed.clear();
@@ -320,9 +335,10 @@ function ensureAudio(make?: HTMLVideoElement): HTMLAudioElement {
     setPlaybackState('playing');
     updatePositionState();
   });
-  audio.addEventListener('pause', () => {
+  on('pause', () => {
     audioLog.add('element pause', { ended: audio!.ended, hidden: document.hidden });
     clockSteady = false;
+    if (blend.busy()) blend.cancel('paused');
     tracker?.paused(Date.now(), !audio!.ended);
     if (demo) return;
     // The end of an own song is no pause: the next one follows (`advance` says so when none does). Saying "paused" for
@@ -332,33 +348,33 @@ function ensureAudio(make?: HTMLVideoElement): HTMLAudioElement {
     setPlaybackState('paused');
     updatePositionState();
   });
-  audio.addEventListener('waiting', () => {
+  on('waiting', () => {
     audioLog.add('element waiting');
     clockSteady = false;
     tracker?.paused(Date.now(), false);
   });
-  for (const ev of ['stalled', 'emptied'] as const) audio.addEventListener(ev, () => audioLog.add(`element ${ev}`));
-  audio.addEventListener('seeking', () => (clockSteady = false));
-  audio.addEventListener('seeked', () => {
+  for (const ev of ['stalled', 'emptied'] as const) on(ev, () => audioLog.add(`element ${ev}`));
+  on('seeking', () => ((clockSteady = false), blend.moved()));
+  on('seeked', () => {
     clockSteady = false;
     tracker?.seeked(Date.now(), audio!.currentTime * 1000);
     if (!audio!.paused) tracker?.playing(Date.now());
     updatePositionState();
   });
-  audio.addEventListener('ratechange', () => {
+  on('ratechange', () => {
     clockSteady = false;
     tracker?.rateChanged(Date.now(), audio!.playbackRate);
     // A rate the settings did not ask for (any other writer, or the browser) is put back here and logged.
     checkAudio('ratechange');
     updatePositionState();
   });
-  audio.addEventListener('ended', () => {
+  on('ended', () => {
     audioLog.add('element ended');
     // M13 WP-E (P13): in a synced session the song change is the host's event; an element that ends early waits.
     if (governed()) return void closeSafely('completed');
     void advance(true);
   });
-  audio.addEventListener('error', () => {
+  on('error', () => {
     audioLog.add('element error', { code: audio!.error?.code ?? null });
     if (governed() && state.queue.current) {
       // M13 WP-E: this device can't play it; the session goes on without it (the sync engine stops asking for it).
@@ -367,8 +383,7 @@ function ensureAudio(make?: HTMLVideoElement): HTMLAudioElement {
     }
     songFailed(!audio!.paused);
   });
-  watchPage();
-  return audio;
+  return el;
 }
 
 /** Songs in a row whose file could not be played (any sound clears it): a list of only such songs must come to a stop. */
@@ -439,6 +454,21 @@ function wakeContext(why: string, tries = 4) {
   ask(1);
 }
 
+/** Each element's way into the sound chain: its bass and its level (drop mode moves them; else they do nothing). */
+const decks = new WeakMap<HTMLAudioElement, Deck>();
+function deckOf(el: HTMLAudioElement): Deck | null {
+  if (!ctx || !fx) return null;
+  let d = decks.get(el);
+  if (!d) {
+    d = { vol: ctx.createGain(), bass: ctx.createBiquadFilter() };
+    d.bass.type = 'lowshelf';
+    d.bass.frequency.value = 180;
+    ctx.createMediaElementSource(el).connect(d.bass).connect(d.vol).connect(fx.input);
+    decks.set(el, d);
+  }
+  return d;
+}
+
 function ensureGraph(allowed = false) {
   if (ctx || !audio || (!allowed && untouchedHost())) return;
   try {
@@ -462,7 +492,6 @@ function ensureGraph(allowed = false) {
       clockSteady = false;
       wake();
     });
-    const src = ctx.createMediaElementSource(audio);
     audio.volume = 1; // the volume is the gain node's from here on (a slider moved before the first Play counted twice)
     gain = ctx.createGain();
     gain.gain.value = heard();
@@ -472,7 +501,7 @@ function ensureGraph(allowed = false) {
     // rateOwner writes it (and the sound subscription above re-applies both).
     fx = createFx(ctx);
     fx.apply(heardSound());
-    src.connect(fx.input);
+    deckOf(audio);
     fx.output.connect(gain);
     gain.connect(ctx.destination);
     gain.connect(analyser);
@@ -660,6 +689,8 @@ let tracker: PlayTracker | null = null;
 let checkpointTimer: number | undefined;
 
 async function closePlay(reason: EndReason) {
+  // (at once: a crossing must not move the queue while the row is being written)
+  if (reason !== 'blended') blend.cancel(reason);
   if (!tracker) return;
   const row = tracker.end(Date.now(), reason);
   tracker = null;
@@ -687,6 +718,7 @@ function openPlay(t: Track, startSec: number) {
     startSec * 1000,
     new Date().getTimezoneOffset(),
   );
+  tracker.visibility(Date.now(), document.hidden);
   // Checkpoint every 15 s: a crash or a closed tab becomes a 'recovered' row on the next start.
   checkpointTimer = window.setInterval(() => {
     if (tracker) void libraryDb().then((d) => d.put('meta', tracker!.checkpoint(Date.now()), tabKey('currentPlay')));
@@ -756,6 +788,7 @@ const tagDuration = (t: Track | null) => (t && t.durationMs > 0 ? t.durationMs /
 async function load(id: string | null, autoplay: boolean, startSec = 0, chain?: SkipChain, byItself = false): Promise<void> {
   if (demo) dropDemo(); // a real song takes over from the picker's demo clock
   let el = ensureAudio();
+  blend.cancel('another song');
   const my = ++loadSeq;
   if (!id) {
     el.pause();
@@ -767,6 +800,10 @@ async function load(id: string | null, autoplay: boolean, startSec = 0, chain?: 
   const t = st ? viewTrack(st) : (tracksById().get(id) ?? null);
   if (!t) return skipOver(id, autoplay, chain);
   if (st && unplayableHere.has(id)) return skipUnplayable(id, autoplay, t.title, 'format');
+  if (autoplay && !startSec && !st && dropOn()) {
+    startSec = await blend.start(t);
+    if (my !== loadSeq) return;
+  }
   naming = true;
   set({ track: t, session: st, error: null, position: startSec, duration: tagDuration(t) });
   try {
@@ -837,6 +874,70 @@ async function skipFolder(e: FolderClosed, t: Track): Promise<void> {
   await load(q.current, true, 0, undefined, true);
 }
 
+/* ---------- drop mode (drop/) ---------- */
+/** On, and this device plays its own queue (the remote mix is everybody's: it keeps its own times). */
+const dropOn = () => prefs.get().dropMode && side.kind === 'own' && !demo && !state.silent;
+export const blend = createBlend({
+  audio: () => audio,
+  ctx: () => (ctx?.state === 'running' ? ctx : null),
+  anyCtx: () => (ctx?.state === 'closed' ? null : ctx),
+  deck: deckOf,
+  element: newElement,
+  on: () => dropOn() && !switching() && !state.session && fileSeq === loadSeq && !!tracker, // (no log row = the song is being changed)
+  bars: () => prefs.get().dropBars,
+  current: () => state.track,
+  duration: () => state.duration,
+  upcoming() {
+    const q = next(state.queue, true);
+    return q === state.queue || q.ended || !q.current ? null : (tracksById().get(q.current) ?? null);
+  },
+  async map(t) {
+    const m = await import('@/analysis/analysisService');
+    return m.analysisOf(t);
+  },
+  open: (t) => sourceFor(t, false),
+  swap(el, t, src) {
+    const old: Source | null = objectUrl && revokeSrc ? { url: objectUrl, revoke: revokeSrc } : null;
+    void closeSafely('blended'); // (its row is closed at once; only the writing takes time)
+    fileSeq = ++loadSeq;
+    naming = false;
+    audio = el;
+    spare = null;
+    objectUrl = src.url;
+    revokeSrc = src.revoke;
+    clockWatch.reset();
+    clockSteady = false;
+    clockReloads = 0;
+    rateOwner.setNudge(1, 'drop: next song');
+    rateOwner.setMatch(spareOwner.match, 'drop: next song');
+    rateOwner.apply('drop: next song');
+    set({ queue: next(state.queue, true), track: t, session: null, error: null, position: el.currentTime, duration: Number.isFinite(el.duration) ? el.duration : tagDuration(t) });
+    openPlay(t, el.currentTime);
+    tracker?.playing(Date.now());
+    updateMediaSession(t);
+    updatePositionState();
+    saveResume();
+    return old;
+  },
+  using: (el) => void (spare = el),
+  main: rateOwner,
+  spare: spareOwner,
+  log: (e, d) => audioLog.add(e, d),
+  now: () => performance.now(),
+});
+let dropTimer: ReturnType<typeof setInterval> | undefined;
+/** The clock of drop mode runs only while it is switched on. */
+function dropClock() {
+  const on = prefs.get().dropMode;
+  if (on === !!dropTimer) return;
+  if (on) return void (dropTimer = setInterval(blend.tick, 100));
+  clearInterval(dropTimer);
+  dropTimer = undefined;
+  blend.tick(); // (it sees that it is off, and puts everything back)
+}
+prefs.subscribe(dropClock);
+dropClock();
+
 /* RL-3 / I4: a missing song is skipped (it goes to Skipped, never Removed) and playback continues. The note is shown
  * once per song per List; several in one go give one note. */
 type SkipChain = { tried: Set<string>; titles: string[] };
@@ -897,9 +998,9 @@ async function advance(auto: boolean, reason?: EndReason) {
   }
   if (q === before) {
     if (auto && q.repeat === 'one' && q.current) {
-      audio!.currentTime = 0;
-      const t = state.track;
-      if (t) openPlay(t, 0);
+      const t = state.track, at = t && dropOn() ? blend.startNow(t) : 0;
+      audio!.currentTime = at;
+      if (t) openPlay(t, at);
       await audio!.play().catch(() => set({ playing: false }));
     } else if (audio?.paused) set({ playing: false });
     return;

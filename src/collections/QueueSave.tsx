@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLibrary } from '@/library/store';
 import { player, useOwnQueue } from '@/player/player';
+import { restOfQueue } from '@/player/queue';
 import { listeningSession, sessionRules, useListeningSession } from '@/player/session';
 import { I, toast } from '@/proto/kit';
 import { MenuList, PopMenu, usePopup } from '@/proto/phone/PhoneMenu';
@@ -15,7 +16,7 @@ import './queueSave.css';
  * PopMenu + MenuList, the paper card's ink). Every action answers with a toast + Undo, never a modal.
  *
  * Placement (picker round m11r2, ids FROZEN): APP_QUEUE_SAVE is the app's default, one switch.
- *   menu  a · Save + ⋯ in the card's header: Save opens a paper choice (two rows + Save); ⋯ holds Clear / New session
+ *   menu  a · Save, Clear and ⋯ in the card's header: both act at once; ⋯ holds what Save keeps / New session
  *   strip b · A strip pinned under the list: the two choices as a paper switch, Save, then Clear queue · Start new session
  *   slip  c · A session slip at the top of the list: "Listening since 21:04 · 7 played", two direct save keys, two links
  */
@@ -41,16 +42,18 @@ export function sinceLabel(t: number, now = Date.now()): string {
 
 /* ---------------- actions (shared by every look and the tests' browser check) ---------------- */
 
-/** Save now under the default name, open it, toast with Undo (deletes it again). */
+let saving = false;
+/** Save now under the default name; a toast with Undo (deletes it again). `onOpen`: also open it (the picker's boards). */
 export async function saveQueueNow(scope: SaveScope, onOpen?: () => void): Promise<void> {
+  if (saving) return; // (a double click is one save)
+  saving = true;
   try {
     const saved = await saveQueueWith(await appSaveQueueDeps(), scope);
     if (!saved) return void toast('Nothing in the queue to save yet');
-    if (playlistsView.canOpen()) {
-      playlistsView.open({ kind: 'saved', id: saved.id });
-      onOpen?.();
-    }
-    toast(`Saved “${saved.name}” · ${songs(saved.count)}`, {
+    const open = () => playlistsView.open({ kind: 'saved', id: saved.id });
+    if (saved.already) return void toast(`Already saved as “${saved.name}”`, playlistsView.canOpen() ? { label: 'Open', run: open } : undefined);
+    if (onOpen && playlistsView.canOpen()) (open(), onOpen());
+    toast(`Saved “${saved.name}” in Playlists · ${songs(saved.count)}`, {
       label: 'Undo',
       run: () => {
         const v = playlistsView.get().open;
@@ -60,6 +63,8 @@ export async function saveQueueNow(scope: SaveScope, onOpen?: () => void): Promi
     });
   } catch (e) {
     toast(e instanceof Error ? e.message : String(e));
+  } finally {
+    saving = false;
   }
 }
 
@@ -137,37 +142,34 @@ function ChoiceRows({ st }: { st: ReturnType<typeof useQueueSave> }) {
   );
 }
 
-/* ---------------- a · menu: Save + ⋯ in the header ---------------- */
+/* ---------------- a · menu: Save, Clear, ⋯ in the header ---------------- */
 
-export function QueueSaveHeader({ onClose }: { onClose: () => void }) {
+/** Save and Clear act at once (each with Undo); what Save keeps is chosen in the three dots. */
+export function QueueSaveHeader() {
   const st = useQueueSave();
-  const save = usePopup();
+  const left = useOwnQueue();
   const more = usePopup();
   const n = st.counts?.[st.choice];
+  const what = st.choice === 'rest' ? 'the rest of the queue' : 'everything this session';
   return (
     <span className="qs-keys">
-      <button ref={save.btn} type="button" className="qs-key" aria-haspopup="menu" aria-expanded={save.open} disabled={!st.canSave} onClick={() => save.setOpen((v) => !v)}>
+      <button type="button" className="qs-key" disabled={!n} title={`Save ${what} as a playlist${n ? ` (${songs(n)})` : ''}`} onClick={() => void saveQueueNow(st.choice)}>
         <SaveIcon /> Save
       </button>
-      {save.open && (
-        <PopMenu p={save} dir="down" label="Save queue as playlist" className="qs-pop">
-          <p className="ph-paper-h">Save as a playlist</p>
-          <ChoiceRows st={st} />
-          <button type="button" role="menuitem" className="qs-go" disabled={!n} onClick={() => (save.close(), void saveQueueNow(st.choice, onClose))}>
-            Save “{st.name}”{n ? ` · ${songs(n)}` : ''}
-          </button>
-        </PopMenu>
-      )}
-      <button ref={more.btn} type="button" className="qs-key is-icon" aria-haspopup="menu" aria-expanded={more.open} aria-label="More: clear queue, start new session" onClick={() => more.setOpen((v) => !v)}>
+      <button type="button" className="qs-key" disabled={restOfQueue(left).length < 2} title="Clear the queue; the playing song goes on" onClick={clearQueueNow}>
+        Clear
+      </button>
+      <button ref={more.btn} type="button" className="qs-key is-icon" aria-haspopup="menu" aria-expanded={more.open} aria-label="More: what Save keeps, start new session" onClick={() => more.setOpen((v) => !v)}>
         <I.more size={18} />
       </button>
       {more.open && (
         <PopMenu p={more} dir="down" label="Queue" className="qs-pop">
-          <p className="ph-paper-h">Queue</p>
+          <p className="ph-paper-h">Save keeps</p>
+          <ChoiceRows st={st} />
+          <p className="ph-paper-h">Listening session</p>
           <MenuList
             close={more.close}
             items={[
-              { id: 'clear', label: 'Clear queue', hint: 'Keeps the playing song · new session', icon: <I.close size={18} />, run: clearQueueNow },
               { id: 'new', label: 'Start new session', hint: st.since ? `This one: since ${st.since} · ${st.counts?.played ?? 0} played` : 'Nothing played yet', icon: <NewIcon />, run: startNewSessionNow },
             ]}
           />

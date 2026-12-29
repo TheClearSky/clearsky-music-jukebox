@@ -2,7 +2,8 @@ import 'fake-indexeddb/auto';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { Sound } from '@/player/sound';
 import type { PeerRoom } from '@theclearsky/easy-peer-room';
 
 // sound.set writes localStorage; the session library reads sessionStorage (both stubs; made-up data only).
@@ -16,7 +17,7 @@ g.sessionStorage ??= mem();
 g.window ??= globalThis;
 
 const { roomImpulse, ROOM_SEED } = await import('@/player/fx');
-const { reverbSeconds, presetValues, sound, FLAT } = await import('@/player/sound');
+const { reverbSeconds, presetValues, sound, FLAT, SoundSchema } = await import('@/player/sound');
 const { manifestFor } = await import('@/together/bytes/blocks');
 const { canPlayHere, checkManifest, manifestDigest, wholeHashOf } = await import('@/together/library/verify');
 const { prepareShare } = await import('@/together/library/share');
@@ -30,7 +31,9 @@ const { trackKeyOf } = await import('@/library/identity');
 const { createCollections } = await import('@/collections/collections');
 const { openLibraryDb } = await import('@/library/db');
 const { setSessionKeys } = await import('@/player/sessionTrack');
-const { hostRules } = await import('@/together/hostRules');
+const { hostRules, hostEvents } = await import('@/together/hostRules');
+const { guestNotices } = await import('@/together/remote');
+const { READY } = await import('@/player/graph/ready');
 
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 const bytesOf = (n: number, seed: number) => new Uint8Array(n).map((_, i) => (i * seed + (i >> 7)) & 255);
@@ -250,6 +253,23 @@ describe('M13 WP-D: P11 "change the sound" (enforced on the host, out of the pre
     await tick(30);
     expect(net.sent.slice(before).filter((m) => m.ch === 'jb.lib.snd' && m.t === 'set').map((m) => [m.from, m.to])).toEqual([['host', 'ga']]);
     expect(sound.get()).toMatchObject({ preset: 'slowed', speed: 0.85 });
+    // 3b. somebody who only ADDED a song has shared no ref: "as it is now" reaches it too. An edit is the whole sound, so
+    //     wired effects it leaves out go, and Undo puts them back.
+    const graph = SoundSchema.parse({ graph: READY[0].graph }).graph!;
+    for (const [owner, said] of [['ga', guestNotices], ['host', hostEvents]] as const) {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3_600_000);
+      sound.set({ ...FLAT, graph } as Sound);
+      expect(await B.editSound(owner, 'snd-now', { ...FLAT, reverb: 0.5 })).toEqual({ ok: true });
+      await tick(30);
+      expect(sound.get()).toMatchObject({ reverb: 0.5 });
+      expect(sound.get().graph).toBeUndefined();
+      expect(said.get()?.text).toBe('Tablet changed your effects');
+      said.get()!.undo!();
+      expect(sound.get().graph).toEqual(graph);
+      expect(sound.get().reverb).toBe(0);
+      vi.restoreAllMocks();
+    }
+    expect(await B.editSound('nobody', 'snd-now', FLAT)).toMatchObject({ ok: false });
     // 4. a modified client posing as the host: a 'set' of A's ref from B straight to A is dropped
     sound.set(FLAT);
     rb.inject('jb.lib.snd', 'ga', { t: 'set', v: 1, ref: aSrc.snd.ref, ver: 9, sound: presetValues('nightcore') });

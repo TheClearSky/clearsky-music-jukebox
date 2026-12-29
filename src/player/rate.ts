@@ -5,7 +5,7 @@ import type { Sound } from './sound';
  * wont let it happen ever again"). The ONE owner of the song element's speed.
  *
  *   Sound settings (speed, keep pitch, on/off) ──┐
- *   sync nudge (future Listen-together drift fix) ┴─> rateTarget() ─> RateOwner.apply/check ─> <audio>.playbackRate
+ *   sync nudge (Listen together, drop mode) x tempo match (drop mode) ┴─> rateTarget() ─> RateOwner.apply/check ─> <audio>.playbackRate
  *                                                                                            .defaultPlaybackRate
  *                                                                                            .preservesPitch
  *
@@ -25,6 +25,8 @@ export const SPEED_MIN = 0.5;
 export const SPEED_MAX = 1.5;
 /** A sync nudge (drift correction) may move the speed by at most this much either way. */
 export const NUDGE_MAX = 0.05;
+/** Drop mode: a song that meets another one's tempo may be up to this much faster or slower than it is. */
+export const MATCH_MAX = 0.15;
 /** Two rates closer than this are the same (the element stores doubles; a nudge is never this small). */
 const SAME = 1e-3;
 
@@ -34,10 +36,11 @@ export type RateElement = { playbackRate: number; defaultPlaybackRate: number; p
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 
 /** What the element must play at: the session speed (1 when effects are off) times the sync nudge, both bounded. */
-export function rateTarget(s: Pick<Sound, 'on' | 'speed' | 'keepPitch'>, nudge = 1): RateTarget {
+export function rateTarget(s: Pick<Sound, 'on' | 'speed' | 'keepPitch'>, nudge = 1, match = 1): RateTarget {
   const speed = s.on && Number.isFinite(s.speed) ? clamp(s.speed, SPEED_MIN, SPEED_MAX) : 1;
   const n = Number.isFinite(nudge) ? clamp(nudge, 1 - NUDGE_MAX, 1 + NUDGE_MAX) : 1;
-  return { rate: Math.round(speed * n * 10000) / 10000, preservesPitch: s.on ? s.keepPitch !== false : true };
+  const m = Number.isFinite(match) ? clamp(match, 1 - MATCH_MAX, 1 + MATCH_MAX) : 1;
+  return { rate: Math.round(speed * n * m * 10000) / 10000, preservesPitch: s.on ? s.keepPitch !== false : true };
 }
 
 export type RateMismatch = {
@@ -50,8 +53,9 @@ export type RateOwner = ReturnType<typeof createRateOwner>;
 
 export function createRateOwner(opts: { el: () => RateElement | null; sound: () => Pick<Sound, 'on' | 'speed' | 'keepPitch'>; log: (event: string, data?: unknown) => void }) {
   let nudge = 1;
+  let match = 1;
   let lastLogged = '';
-  const target = () => rateTarget(opts.sound(), nudge);
+  const target = () => rateTarget(opts.sound(), nudge, match);
   const write = (el: RateElement, t: RateTarget) => {
     // preservesPitch first: setting the rate with the old pitch mode would glitch for one block.
     el.preservesPitch = t.preservesPitch;
@@ -68,14 +72,24 @@ export function createRateOwner(opts: { el: () => RateElement | null; sound: () 
     get nudge() {
       return nudge;
     },
+    get match() {
+      return match;
+    },
+    /** Drop mode's tempo (1 = the song's own), on top of the settings and the nudge. */
+    setMatch(m: number, why: string, quiet = false) {
+      const next = Number.isFinite(m) ? clamp(m, 1 - MATCH_MAX, 1 + MATCH_MAX) : 1;
+      if (Math.abs(next - match) < 1e-4) return;
+      match = next;
+      this.apply(why, quiet);
+    },
     /** Settings changed (or a new element): write the target. Logs only when the target itself changes. */
-    apply(why: string) {
+    apply(why: string, quiet = false) {
       const el = opts.el();
       if (!el) return;
       const t = target();
       const key = `${t.rate}|${t.preservesPitch}`;
       if (key !== lastLogged) {
-        opts.log('rate set', { why, rate: t.rate, keepPitch: t.preservesPitch, nudge });
+        if (!quiet) opts.log('rate set', { why, rate: t.rate, keepPitch: t.preservesPitch, nudge });
         lastLogged = key;
       }
       write(el, t);

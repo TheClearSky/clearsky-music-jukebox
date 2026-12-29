@@ -1,4 +1,5 @@
-import { SOUND_ASK, SOUND_WISH, tuneIn } from './tune';
+import { feelsIn, SOUND_ASK, SOUND_WISH, tuneIn } from './tune';
+import { effectsIn, scenesIn } from './wire';
 import type { ScreenPanel } from './deps';
 import { presetIn } from './effects';
 import { SECTIONS, validateCall, type ToolCall } from './schema';
@@ -301,9 +302,27 @@ function uiParse(t0: string): QuickResult | null {
   // The sliders: "less bass", "pan left", "make it dreamy and far away". (Named presets below keep their own words:
   // "more bass" is Bass boost, "make it sound like a hall" is Big hall.)
   const named = presetIn(t, FX_CUE.test(t));
-  if (!(named && !leftover(named.rest, FX_FILLER) && !/\b(less|kam|reduce|lower|without|no)\b/.test(t))) {
+  // ("make it sound underwater" is built as wired effects; "underwater" by itself is the preset)
+  const place = SOUND_ASK.test(t) && scenesIn(bare).found.length > 0;
+  const ask = asking(t0.toLowerCase().replace(/[?!]+|\.(?!\d)/g, ', '));
+  if (isQuestion(t) ? false : place || !(named && !leftover(named.rest, FX_FILLER) && !/\b(less|kam|reduce|lower|without|no)\b/.test(t))) {
     const tn = tuneIn(bare);
-    if (tn && (!tn.feel || SOUND_ASK.test(t))) return calls(call('tuneSound', tn as Record<string, unknown>));
+    if (tn && (!(tn.feel || tn.scene) || (SOUND_ASK.test(ask) && ASKED.test(ask)) || (tn.scene && /\b(effects?|mode|filter|voice)\b/.test(t)))) return calls(call('tuneSound', tn as Record<string, unknown>));
+  }
+  // A place named among words the rules do not know ("I want it to sound like a robot is singing"): it was named, so it is
+  // surer than the model. Not when something is said against it, or about a slider too.
+  const there = scenesIn(bare);
+  // ("find songs that sound like disco", "skip this, it's too harsh", "who sings this? it sounds haunted": not about the sound)
+  // (what is left beside the scene's own words: "a live show" is one)
+  const other = isQuestion(t) || /\b(?:find|search|show|songs|playlists?|queue|skip|next(?! (?:door|room))|dhundo|dhoondo)\b/.test(there.rest);
+  // What people complain about has one cure each.
+  const plain = !other && /\b(sounds?|music|song|it|this|is|voice)\b/.test(t) && !has(t, HAS_VERB) && !/\b(not|isn't|less|more|never)\b/.test(t);
+  if (plain && /\btoo (?:harsh|sharp|shrill|tinny|bright|piercing)\b/.test(t)) return calls(call('tuneSound', { less: ['treble'] }));
+  if (plain && /\btoo (?:boomy|muddy|bassy|heavy)\b/.test(t)) return calls(call('tuneSound', { less: ['bass'] }));
+  if (plain && SOUND_WISH.test(t) && /\b(?:next door|next room|other room|neighbou?rs?)\b/.test(t)) return calls(call('tuneSound', { feel: ['next room'] }));
+  if (!other && scenesIn(ask).found.length && (SOUND_ASK.test(ask) || SOUND_WISH.test(ask) || /\b(?:sound|music) should\b/.test(ask)) && ASKED.test(ask) && !has(t, HAS_VERB) && !AGAINST.test(t.replace(/\bon and off\b/g, '')) && !NOT.test(t) && !/\b(less|more|extra|boost|instead|undo)\b/.test(t)) {
+    const { feels } = feelsIn(there.rest);
+    return calls(call('tuneSound', { scene: there.found, ...(feels.length ? { feel: feels } : {}) }));
   }
   // A preset by name.
   const verb = has(t, HAS_VERB);
@@ -315,6 +334,18 @@ function uiParse(t0: string): QuickResult | null {
   return calls(call('setEffect', { preset: off ? 'Flat' : hit.preset.name }));
 }
 
+/** The rules for sounds act on a request only, never on a remark ("it sounds choppy"), a question or a "get rid of". */
+const ASKED = /\b(make|change|get|have (?:it|this)|turn|want|wish|should|could|would|can|give|put|needs?|has to|i'd (?:like|love)|let|isko|ise|gaane ko|sound (?:like|more|less)|sounding|chahiye|karo|kar do|banao|bana do)\b/;
+const ASKED_FX = /^with\b|\bon(?: please)?[ ?.!]*$|\b(?:turn|switch) (?:\w+ ){0,3}on\b|\b(enable|put|add|give|want|needs?|i'd (?:like|love)|use|apply|make|try|lagao|laga do|dalo|daalo|karo|kar do|chahiye)\b/;
+// ("is gaane ko" = "this song"; "kya aap … sakte ho" and "make it like someone who is drunk" ask for something: no questions)
+const QUESTION = /^(?:is(?! (?:(?:gaan[ae]|gan[ae]|song|music|sound|audio|awaaz) (?:ko|pe|par|me|mein|ka|ki|ke)|par|pe|me|mein|ko|awaaz)\b)|are|does|did|was|has|have (?:you|they|we|i)|when|where|how)\b|\b(?:who|what|which|why|kaun|kaunsa|kaise|kya)\b/;
+const REQUEST = /^(?:please |can you |could you )?(?:make|turn|change|put|add|give|have|get) (?!me\b)|\b(?:sakt[aei]|doge|karoge|do ge)\b/;
+export const isQuestion = (t: string) => QUESTION.test(t) && !REQUEST.test(t);
+const AGAINST = /\b(off|disable|get rid|take (?:it |this |that |the )?(?:away|out|off)|remove|stop|kill|without|no|hatao|hata do|band (?:karo|kar do|kardo)|bandh)\b/;
+/** "it sounds choppy" tells, it does not ask: what is left when that is taken out. */
+const asking = (t: string) => t.replace(/(\b(?:make|change|so|that|sure|want|wish) )?\b\w+ sounds\b[^,.;!]*/g, (all, req?: string) => (req ? all.replace(/ sounds\b/, ' sound') : ' '));
+const NOT = /\b(not|don't|dont|doesn't|never|isn't|mat|nahi)\b/;
+
 /** Plain words to calls, or null when the rules do not know (the model, if on, is asked instead). */
 export function quickParse(text: string): QuickResult | null {
   const cmd = parseCommand(text);
@@ -324,6 +355,14 @@ export function quickParse(text: string): QuickResult | null {
   const ui = uiParse(t);
   if (ui) return ui;
   if (SOUND_WISH.test(t) && !has(t, HAS_VERB)) return null;
+  // "Put a nice swirly phaser on this": "put" plays nothing here. (A chorus can be a part of the song.)
+  const fx = effectsIn(t).found.filter((x) => x !== 'chorus');
+  if (fx.length && has(t, /\b(sound|effects?|it|this|on|off)\b/) && !has(t.replace(/\bis (?:song|gaan[ae]) (?:me|mein|pe|par|ko)\b/, ' '), /\b(play|bajao|chalao|queue|songs?|gaan[ae]|playlist|find|search)\b/)) {
+    if (isQuestion(t) || NOT.test(t)) return null;
+    if (AGAINST.test(t)) return calls(call('tuneSound', { remove: fx }));
+    if (has(t, /\b(too (?:much|many|strong|loud|heavy)|less|reduce|lower|softer|kam|zyada hai)\b/)) return calls(call('tuneSound', { ease: fx }));
+    return ASKED_FX.test(t) ? calls(call('tuneSound', { add: fx })) : null;
+  }
   // Two requests: "play X, then Y" / "X bajao, uske baad Y".
   const two = /^(.*?)(?:,?\s*\bthen\b|,?\s*\buske baad\b|,?\s*\bphir\b)\s+(.+)$/.exec(t);
   if (two && has(two[1], HAS_VERB)) {

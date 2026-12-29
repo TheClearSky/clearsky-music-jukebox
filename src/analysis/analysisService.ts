@@ -43,6 +43,26 @@ export function analyseLibraryInBackground(): void {
   analysisQueue().enqueue(libraryStore.get().tracks.filter((t) => !t.unplayable).map((t) => t.trackKey));
 }
 
+const hopeless = new Set<string>();
+let watching = false;
+/** What is stored about a song. Nothing yet: it is worked out next, and this says null for now; false = not now (its folder
+ *  is closed) or never (too long, a file that does not decode: that one is not read again in this visit). */
+export async function analysisOf(t: Track): Promise<SongAnalysis | null | false> {
+  const a = await getAnalysis(await libraryDb(), t.trackKey);
+  if (a) return a;
+  if (tooLongToAnalyse(t) || hopeless.has(t.trackKey)) return false;
+  const open = (x: Track | null) => !!x && readTrackFile(x, { prompt: false }).then((f) => !!f, () => false);
+  if (!(await open(t))) return false;
+  const q = analysisQueue();
+  if (!watching) {
+    watching = true;
+    // (given up although it can be read: the file itself is the reason)
+    q.onGiveUp((k) => void Promise.resolve(open(trackByKey(k))).then((can) => can && hopeless.add(k)));
+  }
+  q.enqueue([t.trackKey], { front: true });
+  return null;
+}
+
 export function useAnalysisQueue(): QueueState {
   const q = analysisQueue();
   return useSyncExternalStore(q.subscribe, q.state);

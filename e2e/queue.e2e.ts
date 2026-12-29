@@ -13,6 +13,7 @@ test.afterEach(async () => {
 const partsIn = (p: Page) => () => p.locator('.pb-qcard').locator('.dr-list > li:not(.is-ghost)').evaluateAll((els) => els.map((el) => ((el as HTMLElement).dataset.drag ? el.querySelector('.text-paper, .truncate')!.textContent! : `# ${el.querySelector('.px-qsub')!.textContent!.replace(/ · \d+$/, '')}`)));
 const dragIn = (p: Page) => async (title: string, onto: string, where: 'above' | 'below') => {
   const grip = p.locator('.pb-qcard').locator('li[data-drag]', { hasText: title }).locator('.dr-grip');
+  await grip.evaluate((el) => el.scrollIntoView({ block: 'center' })); // (picked up at the edge, the list scrolls under the pointer)
   await expect.poll(() => grip.evaluate((el) => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })).toBe(true);
   const g = (await grip.boundingBox())!;
   const t = (await p.locator('.pb-qcard').locator('li', { hasText: onto }).first().boundingBox())!;

@@ -607,6 +607,19 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       sndTimer = setTimeout(() => (sndTimer = null, toHost({ t: 'sndv', v: 1, ref: sndRef, ver: sndVer })), 400);
     }),
   );
+  /** Somebody else changes this device's sound (allowed): all of it, so what the edit leaves out goes. One line per run of
+   *  changes says so, and its Undo puts back what was there before the first of them. */
+  let editedAt = 0;
+  let beforeEdit = sound.get();
+  const applyEdit = (s: Sound, by?: string) => {
+    const now = Date.now();
+    const first = now - editedAt > 30_000;
+    editedAt = now;
+    if (first) beforeEdit = sound.get();
+    const was = beforeEdit;
+    sound.set({ graph: undefined, ...s });
+    if (first) (isHost ? hostEvents.push : guestNotices.changed)(`${(by && nameOf(by)) || 'Somebody'} changed your effects`, () => sound.set({ graph: undefined, ...was }));
+  };
   /** The newest edit of this device's sound that came from the host. */
   let editN: number | undefined;
   /** Host: edits on their way to the owner (sent again until its `sa`), and what to do then. */
@@ -630,7 +643,8 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         sendVia(snd, { t: 'set', v: 1, ref: m.ref, ver: sndVer, sound: sound.get() }, from.memberId);
         return;
       }
-      if (m.ref === sndRef) {
+      if (m.ref === sndRef || (m.ref === SND_NOW && m.n !== undefined && from.memberId === hostId() && !isHost)) {
+        // (SND_NOW with a number is an edit too: a member that only ADDED somebody else's song has shared no ref)
         // WP-D (P11): an edit of THIS device's sound, allowed by the host (only the host may send it). Applied to this
         // device's own settings ("it changes it for that original device"); the version bump reaches everyone (sndv).
         if (from.memberId !== hostId() || isHost) return void dropped++;
@@ -638,7 +652,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         if (m.n !== undefined && !isNewer(m.n, editN)) return; // (applied already, or a newer edit is)
         editN = m.n;
         log('library: sound changed by an allowed edit');
-        sound.set(m.sound);
+        applyEdit(m.sound, m.by);
         return;
       }
       const k = `${from.memberId}|${m.ref}`;
@@ -1109,7 +1123,8 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       case 'sndset': {
         // WP-D (P11): the owner must be in the session and `ref` its sound (one of its shared songs, or the host's own).
         const src = index.rows().flatMap((r) => r.src).find((x) => x.owner === m.owner && x.snd.ref === m.ref);
-        const ownerKnown = (m.owner === me() && m.ref === sndRef) || (!!src && (m.owner === me() || !!room.getSnapshot().room?.members[m.owner]));
+        const now = m.ref === SND_NOW; // (whoever added the playing song, with or without songs of its own)
+        const ownerKnown = (m.owner === me() && (now || m.ref === sndRef)) || ((now || !!src) && (m.owner === me() || !!room.getSnapshot().room?.members[m.owner]));
         const d = soundEditDecision({ from: who, host: me(), members: members(), p11: p11Of(who), ownerKnown });
         const ack = () => toMember({ t: 'ack', v: 1, id: m.id, ok: d.ok, took: [], refused: [], ...(!d.ok && d.need ? { need: d.need } : {}) }, who);
         const k = `${who}|${m.owner}`;
@@ -1120,10 +1135,10 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         if (!d.ok) return ack();
         const edit = { n: m.n, done: m.owner === me() };
         edits.set(k, edit);
-        if (m.owner === me()) return void (sound.set(m.sound), ack()); // the host's own sound
+        if (m.owner === me()) return void (applyEdit(m.sound, who), ack()); // the host's own sound
         // The editor hears "ok" once the owner has it (X19); until then the owner gets the same copy again.
         const n = nextN();
-        const send = () => void sendVia(snd, { t: 'set', v: 1, ref: m.ref, ver: src?.snd.ver ?? 0, sound: m.sound, n }, m.owner);
+        const send = () => void sendVia(snd, { t: 'set', v: 1, ref: m.ref, ver: src?.snd.ver ?? 0, sound: m.sound, n, by: who }, m.owner);
         editWaits.set(n, { owner: m.owner, done: () => ((edit.done = true), ack()) });
         while (editWaits.size > 100) editWaits.delete(editWaits.keys().next().value!);
         editResend.sent(n, send);

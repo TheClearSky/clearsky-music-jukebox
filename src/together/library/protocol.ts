@@ -284,7 +284,7 @@ const SlimAnalysis = z.object({
 export const LibSndSchema = z
   .discriminatedUnion('t', [
     z.object({ t: z.literal('get'), v: z.literal(1), ref: SndRefSchema.shape.ref }),
-    z.object({ t: z.literal('set'), v: z.literal(1), ref: SndRefSchema.shape.ref, ver: SndRefSchema.shape.ver, sound: SoundSchema, /** An allowed edit from the host: its number; the owner answers `sa`. */ n: rev.optional() }),
+    z.object({ t: z.literal('set'), v: z.literal(1), ref: SndRefSchema.shape.ref, ver: SndRefSchema.shape.ver, sound: SoundSchema, /** An allowed edit from the host: its number; the owner answers `sa`. */ n: rev.optional(), /** ...and who made it. */ by: memberStr.optional() }),
     z.object({ t: z.literal('sa'), v: z.literal(1), n: rev }),
     // Pictures (covers.ts): "send me these" / one small picture (null: the song has none). `of`: a sid of the remote mix,
     // or "|" + the trackKey of a song the asked device has. A device from before this ignores them.

@@ -483,7 +483,7 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
 
   const kinds: FacetKind[] = ['duration', 'vibe', 'playlist', ...(m.hasGenres ? (['genre'] as const) : [])];
   const openNp = () => go(() => (setQueueRaw(false), setSndRaw(false), setNp(true)));
-  const barCtx: PhoneBarCtx = { onOpen: openNp, onQueue: () => setQueue(!queue), queueOpen: queue, onSound: () => setSnd(!snd), soundOpen: snd, addon: barAddon };
+  const barCtx: PhoneBarCtx = { onOpen: openNp, onQueue: () => setQueue(!queue), queueOpen: queue, onSound: () => setSnd(!snd), soundOpen: snd, addon: barAddon, onArtist: openArtist };
   // M14 filter leftovers: everything above the song list; on short phones it scrolls away WITH the list (SongList
   // `head`, switch phoneFit.artistBarScrolls). Not for the smart list (c), which has no head.
   const barAway = useBarScrollsAway() && smart !== 'c';
@@ -617,8 +617,9 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
             <SentenceLine m={m} filters={filters} preview={query.trim() ? (m.suggestions[0] ?? null) : null} onOpen={(kind, anchor) => setMenu({ kind, anchor })} folderPhrase={folderLook.phrase} folderAlways={folderLook.always} />
           )}
           {ses ? <SessionSearch icon={<I.search size={18} />} /> : search}
-          {sentence && sentOpen && !ses && (
-            <div ref={fold} className={`fx-spanel is-${sentence}`}>
+          {/* (a Fold: to Remote and back it also moves inside the page's own transition, so nothing below jumps) */}
+          <Fold open={!!sentence && sentOpen && !ses}>
+            <div className={`fx-spanel is-${sentence}`}>
               <SentenceLine
                 id="fx-sentence-panel"
                 className="is-panel"
@@ -643,7 +644,7 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
               )}
               {filterSave === 'line' && !list && <PresetLine ctx={fsCtx} />}
             </div>
-          )}
+          </Fold>
           {mode === 'sentence' && m.suggestions.length > 1 && (
             <p className="fx-also">
               or:{' '}
@@ -730,7 +731,7 @@ export function ProtoA3({ keepPlace = false, mode, sentence, soundVariant = 'cla
             </>
           )}
         </main>
-        <PlayerBar look="glow" onOpen={openNp} onQueue={barCtx.onQueue} queueOpen={queue} onSound={barCtx.onSound} soundOpen={snd} addon={barAddon} phone={phone?.bar && (() => phone.bar!(barCtx))} />
+        <PlayerBar look="glow" onArtist={openArtist} onOpen={openNp} onQueue={barCtx.onQueue} queueOpen={queue} onSound={barCtx.onSound} soundOpen={snd} addon={barAddon} phone={phone?.bar && (() => phone.bar!(barCtx))} />
       </div>
 
       {mode === 'rail' && searchFocus && query.trim() !== '' && m.suggestions.length > 0 && searchRef.current && (

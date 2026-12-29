@@ -190,6 +190,12 @@ describe('M11 WP1: Save queue as playlist', () => {
     const all = await saveQueueWith(d, 'session', '  Late set  ');
     expect(made[1]).toEqual({ name: 'Late set', keys: ['a', 'b', 'c', 'd'] });
     expect(all?.count).toBe(4);
+    // A second press makes no copy of the same songs; a name of one's own does.
+    d.playlists = () => made.map((m, i) => ({ id: `p${i + 1}`, name: m.name, items: m.keys }));
+    expect(await saveQueueWith(d, 'rest')).toEqual({ id: 'p1', name: made[0].name, count: 3, already: true });
+    expect(made).toHaveLength(2);
+    expect((await saveQueueWith(d, 'rest', 'Mine'))?.already).toBeUndefined();
+    expect(made).toHaveLength(3);
     const empty = deps(emptyQueue(), []);
     expect(await saveQueueWith(empty.d, 'session')).toBeNull();
     expect(empty.made).toEqual([]);

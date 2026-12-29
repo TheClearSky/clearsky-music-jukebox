@@ -56,6 +56,8 @@ import { SESSION_FOLDER } from '@/player/sessionTrack';
 import { nextLen } from '@/player/line';
 import { RemoteEmptyLink } from '@/together/ui/RemoteCard';
 import { setRelayOn } from '@/together/relay/relay';
+import { openRecap } from '@/recap/open';
+import { DropRow } from '@/player/drop/DropRow';
 import { RELAY_LABEL, RelayStale, relayWords, useRelayOn } from '@/together/relay/RelaySwitch';
 import '@/proto/variants.css';
 import './proto.css';
@@ -531,12 +533,39 @@ export const openAddToPlaylist = (t: Track, opener?: HTMLElement | null) => open
  * (virtual lists, content-visibility tiles) never cuts it off. Coordinates are divided by the root's scale, so it
  * also lands right inside the picker's scaled device frame.
  */
-export function SongMenu({ t, onArtist }: { t: Track; onArtist?: (name: string) => void }) {
-  const [open, setOpen] = useState<null | { root: HTMLElement; x: number; y: number; up: boolean; room: number }>(null);
+type MenuAt = { root: HTMLElement; x: number; y: number; up: boolean; room: number };
+/** Room for the whole menu (a short one simply leaves some free). */
+const MENU_H = 430;
+/** Where the menu of this key goes: under it, or over it when there is more room there (it scrolls inside if neither
+ *  side holds it all). In the root's own px. */
+function menuAt(b: HTMLElement | null): MenuAt | null {
+  const root = b?.closest<HTMLElement>('.px-root');
+  if (!b || !root) return null;
+  const rr = root.getBoundingClientRect();
+  const br = b.getBoundingClientRect();
+  const k = rr.width / root.offsetWidth || 1;
+  const y = (br.bottom - rr.top) / k;
+  const below = root.offsetHeight - y;
+  const above = (br.top - rr.top) / k;
+  const up = below < MENU_H && above > below;
+  // (not past the left edge either: a key at the left of the screen, as in the player bar)
+  const x = Math.min((rr.right - br.right) / k, Math.max(8, root.offsetWidth - 268));
+  return { root, x, y: up ? (rr.bottom - br.top) / k : y, up, room: Math.max(120, (up ? above : below) - 12) };
+}
+/** Is the key still to be seen inside what was scrolled? */
+function inView(b: HTMLElement, box: Element | null) {
+  const r = b.getBoundingClientRect();
+  const v = box?.getBoundingClientRect() ?? new DOMRect(0, 0, innerWidth, innerHeight);
+  const y = r.top + r.height / 2;
+  return y >= v.top && y <= v.bottom;
+}
+
+/** A song's menu for any key: `btn` is the key it hangs from. `current`: the song that plays (no "Play now"). */
+export function useSongMenu({ t, onArtist, current, btn }: { t: Track | null; onArtist?: (name: string) => void; current?: boolean; btn: React.RefObject<HTMLButtonElement | null> }) {
+  const [open, setOpen] = useState<null | MenuAt>(null);
   const { likes, playlists } = useCollections();
   const hasArtist = useHasArtist();
   const artistOpen = useContext(ArtistOpen);
-  const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const menuRef = useBoth(menu, pop);
   useBack(!!open, () => setOpen(null));
@@ -546,53 +575,42 @@ export function SongMenu({ t, onArtist }: { t: Track; onArtist?: (name: string) 
       const n = e.target as Node;
       if (!menu.current?.contains(n) && !btn.current?.contains(n)) setOpen(null);
     };
-    const esc = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), setOpen(null), btn.current?.focus());
-    const scroll = (e: Event) => !menu.current?.contains(e.target as Node) && setOpen(null);
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), e.stopPropagation(), setOpen(null), btn.current?.focus());
+    // The list moves under the open menu (the last of a wheel's or a finger's swing, often just after the press): the
+    // menu goes along with its key, and closes once the key is out of sight. Anything else that scrolls is not its business.
+    const scroll = (e: Event) => {
+      const b = btn.current;
+      const box = e.target as Node;
+      if (!b || !box.contains(b)) return;
+      setOpen(inView(b, box instanceof Element ? box : null) ? menuAt(b) : null);
+    };
     window.addEventListener('pointerdown', close);
-    window.addEventListener('keydown', esc);
+    window.addEventListener('keydown', esc, true);
     window.addEventListener('scroll', scroll, true);
-    // preventScroll: on a short phone the first row could sit outside the shell, and focusing it scrolled the shell,
-    // which closed the menu at once (M14 phone survey, 320 x 568).
-    menu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
     return () => {
       window.removeEventListener('pointerdown', close);
-      window.removeEventListener('keydown', esc);
+      window.removeEventListener('keydown', esc, true);
       window.removeEventListener('scroll', scroll, true);
     };
-  }, [open]);
-  const toggle = () => {
-    if (open) return setOpen(null);
-    const b = btn.current;
-    const root = b?.closest<HTMLElement>('.px-root');
-    if (!b || !root) return;
-    const rr = root.getBoundingClientRect();
-    const br = b.getBoundingClientRect();
-    const k = rr.width / root.offsetWidth || 1;
-    const y = (br.bottom - rr.top) / k;
-    // Open toward the side with room; on a short phone neither side may hold the whole menu, so it scrolls inside.
-    const below = root.offsetHeight - y;
-    const above = (br.top - rr.top) / k;
-    const up = y + 300 > root.offsetHeight && above > below;
-    setOpen({ root, x: (rr.right - br.right) / k, y: up ? (rr.bottom - br.top) / k : y, up, room: Math.max(120, (up ? above : below) - 12) });
-  };
+  }, [!!open]); // eslint-disable-line react-hooks/exhaustive-deps
+  // preventScroll: on a short phone the first row could sit outside the shell, and focusing it scrolled the shell
+  // (M14 phone survey, 320 x 568).
+  useEffect(() => {
+    if (open) menu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+  }, [!!open]); // eslint-disable-line react-hooks/exhaustive-deps
+  const toggle = () => setOpen(open ? null : menuAt(btn.current));
   const item = (label: string, fn: () => void) => (
     <button type="button" role="menuitem" onClick={(e) => (e.stopPropagation(), setOpen(null), fn())} className="px-menu-item">
       {label}
     </button>
   );
   // M13 WP-H: in a session with the session library a song can be shared, and a session song has its own lines.
-  const ses = open ? sessionLib.ui()?.menu(t) : undefined;
+  const ses = open && t ? sessionLib.ui()?.menu(t) : undefined;
   const sesLines = ses?.lines.map((l) => <Fragment key={l.label}>{item(l.label, () => btn.current && l.run(btn.current))}</Fragment>);
-  return (
-    <div className="relative" onClick={(e) => e.stopPropagation()}>
-      <button ref={btn} type="button" aria-label={`More for ${t.title}`} aria-haspopup="menu" aria-expanded={!!open} onClick={toggle} className="px-ibtn">
-        <I.more size={20} />
-      </button>
-      {open &&
-        createPortal(
-        <div ref={menuRef} role="menu" aria-label={`Actions for ${t.title}`} className={`px-menu ${open.up ? 'is-up' : ''}`} style={{ ...(open.up ? { right: open.x, bottom: open.y + 4 } : { right: open.x, top: open.y + 4 }), maxWidth: `calc(100cqw - ${Math.round(open.x) + 8}px)`, maxHeight: open.room, overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
+  const node = open && t && createPortal(
+        <div ref={menuRef} role="menu" aria-label={`Actions for ${t.title}`} className={`px-menu ${open.up ? 'is-up' : ''}`} style={{ ...(open.up ? { right: open.x, top: 'auto', bottom: open.y + 4 } : { right: open.x, top: open.y + 4 }), maxWidth: `calc(100cqw - ${Math.round(open.x) + 8}px)`, maxHeight: open.room, overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
           {ses?.only ? sesLines : <>
-          {item('Play now', () => void player.playNow(trackId(t)))}
+          {!current && item('Play now', () => void player.playNow(trackId(t)))}
           {item('Play next', () => queueSong(t, true))}
           {item('Add to queue', () => queueSong(t, false))}
           {item('Add to playlist…', () => openAdd?.(t, btn.current))}
@@ -607,7 +625,10 @@ export function SongMenu({ t, onArtist }: { t: Track; onArtist?: (name: string) 
           })()}
           {item(likes.has(t.trackKey) ? 'Unlike' : 'Like', () => void collections().toggleLike(t.trackKey))}
           {/* M5: songs that sound like this one, and an endless radio from it. */}
-          {item('More like this', () => soundView.openSimilar(t))}
+          {item('More like this', () => {
+            window.dispatchEvent(new CustomEvent('jukebox:now-playing', { detail: { open: false } })); // (its page lies under Now Playing)
+            soundView.openSimilar(t);
+          })}
           {item('Start radio', () =>
             void understanding
               .startRadio(t.trackKey)
@@ -621,7 +642,19 @@ export function SongMenu({ t, onArtist }: { t: Track; onArtist?: (name: string) 
           {onArtist && [t.artist, ...t.featuring].filter((a) => a.toLowerCase() !== artistOpen && hasArtist(a)).map((a) => <Fragment key={a}>{item(`Go to ${a}`, () => onArtist(a))}</Fragment>)}
         </div>,
           open.root,
-        )}
+        );
+  return { open: !!open, toggle, node };
+}
+
+export function SongMenu({ t, onArtist, current, className = '' }: { t: Track; onArtist?: (name: string) => void; current?: boolean; className?: string }) {
+  const btn = useRef<HTMLButtonElement>(null);
+  const m = useSongMenu({ t, onArtist, current, btn });
+  return (
+    <div className={`relative ${className}`} onClick={(e) => e.stopPropagation()}>
+      <button ref={btn} type="button" aria-label={`More for ${t.title}`} title={current ? 'More for this song' : undefined} aria-haspopup="menu" aria-expanded={m.open} onClick={m.toggle} className="px-ibtn">
+        <I.more size={20} />
+      </button>
+      {m.node}
     </div>
   );
 }
@@ -839,6 +872,7 @@ export function QueuePanel({ onArtist, compact, from, bare, find = '' }: { /** O
                 Repeat one is on: <b>{title(v.current)}</b> loops
               </p>
             )}
+            <DropRow />
           </div>
         )}
         {v.ended && <p ref={folds} className="px-qend is-stop">End of the queue · Press play to start again</p>}
@@ -997,6 +1031,11 @@ export function PrefsPanel() {
         <h3 className="px-cap">Ask the jukebox</h3>
         {/* M8: the switch made real: size first, the model offered (never downloaded unasked), delete when off. */}
         <ChatSettings />
+      </section>
+      <section>
+        <h3 className="px-cap">Your year</h3>
+        <p className="mb-2 text-xs leading-snug text-lilac">Your listening on this device as a set of cards: minutes, top songs, your day, your streaks. It is counted here and sent nowhere.</p>
+        <button type="button" className="px-pill" onClick={(e) => void openRecap(e.currentTarget)}>Show my year</button>
       </section>
       <section>
         <h3 className="px-cap">Relay server</h3>
@@ -1219,7 +1258,8 @@ export function NowPlayingOverlay({ onClose, onQueue, onArtist, stageVariant, ad
   }, []);
   useBack(true, onClose);
   useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    // (a menu or a dialog over the stage closes first, by itself)
+    const k = (e: KeyboardEvent) => e.key === 'Escape' && !document.querySelector('[aria-modal="true"]:not(.is-ghost *)') && onClose();
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
   }, [onClose]);
@@ -1255,7 +1295,7 @@ export function NowPlayingOverlay({ onClose, onQueue, onArtist, stageVariant, ad
                 <p className="truncate font-[Cormorant_Garamond,serif] text-3xl font-semibold leading-tight text-gold-100 @3xl:text-4xl">{t.title}</p>
                 {!own ? <p className="block max-w-full truncate text-left text-sm text-paper/85">{t.artist}</p> : <ArtistLinks t={own} onArtist={onArtist} className="block max-w-full truncate text-left text-sm text-paper/85" />}
               </div>
-              {own && <><RemoteAdd t={own} size={22} /><LikeToggle t={own} size={22} /></>}
+              {own && <><RemoteAdd t={own} size={22} /><LikeToggle t={own} size={22} /><SongMenu t={own} onArtist={onArtist} current /></>}
             </div>
             {addon}
             <Seek className="mt-4" />

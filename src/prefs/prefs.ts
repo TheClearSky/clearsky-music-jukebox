@@ -28,6 +28,9 @@ export const PrefsSchema = z.object({
   togetherGuestControl: z.boolean().default(true),
   /** The title card shows one row (title, songs, filters, Listen together) instead of the whole card. */
   headerFolded: z.boolean().default(false),
+  /** Drop mode (player/drop): songs start before their drop and cross over to the next one this many bars after it. */
+  dropMode: z.boolean().default(false),
+  dropBars: z.union([z.literal(8), z.literal(16), z.literal(32)]).default(16),
   /** Playlists leave out the songs that are not on this device. */
   hideMissing: z.boolean().default(false),
 });

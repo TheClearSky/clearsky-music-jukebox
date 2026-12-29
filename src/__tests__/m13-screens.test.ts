@@ -77,6 +77,10 @@ describe('M13 WP-H the owner’s sound in the normal panel', () => {
     await wait(30);
     expect(a.refused).toEqual([{ ok: false, need: 'P11' }]);
     expect(a.t.get().reverb).toBe(0.4);
+    const c = mkTarget(false);
+    c.t.set({ reverb: 0.8 });
+    c.t.end(); // (Done right after the last change)
+    expect(c.sent).toEqual([0.8]);
     const b = mkTarget(false);
     b.t.set({ reverb: 0.9 });
     b.t.setLocked(true);

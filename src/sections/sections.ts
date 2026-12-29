@@ -140,6 +140,14 @@ export function highlights(secs: readonly DisplaySection[], a: Pick<SongAnalysis
   return kept.sort((x, y) => x.time - y.time);
 }
 
+/** The hook, for its note on the ribbon: only when the app is sure of it, not at the song's very start, and not on top of a
+ * drop's own mark. */
+export function hookMark(secs: readonly DisplaySection[], a: Pick<SongAnalysis, 'hook'> | null, duration: number): number | null {
+  const h = a?.hook;
+  if (!h || h.conf < 0.5 || h.start < 1 || h.start >= duration) return null;
+  return secs.some((s) => s.label === 'drop' && Math.abs(s.start - h.start) < duration * 0.015) ? null : h.start;
+}
+
 /** The countdown to the next drop: shown in the last `window` seconds before it (or from its build-up, if shorter). */
 export function dropCountdown(hs: readonly Highlight[], t: number, window = 16): { drop: Highlight; inSec: number } | null {
   const drop = hs.find((h) => h.kind === 'drop' && h.time > t + 0.3);

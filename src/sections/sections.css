@@ -24,6 +24,12 @@
 .sx-a-ghost { position: absolute; top: 4px; width: 3px; height: 18px; margin-left: -1.5px; border-radius: 2px; background: rgb(244 241 232 / .55); box-shadow: 0 0 0 1px rgb(0 0 0 / .35); pointer-events: none; }
 .sx-a-wash { position: absolute; top: 10px; height: 6px; background: rgb(244 241 232 / .22); pointer-events: none; }
 .sx-a-drop { position: absolute; top: 1px; margin-left: -4px; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 6px solid #f4f1e8; pointer-events: none; }
+/* the hook: a small note standing on the line (its key is wider than the note, for a finger) */
+.sx-a-hook { position: absolute; top: -2px; bottom: 0; width: 26px; margin-left: -13px; padding: 0; background: none; cursor: pointer; border-radius: 3px; }
+.sx-a-hook svg { position: absolute; left: 4px; top: -3px; fill: #f4e2a6; stroke: #07061a; stroke-width: 1.6px; paint-order: stroke; transition: translate .15s; }
+@media (hover: hover) { .sx-a-hook:hover svg { translate: 0 -2px; } }
+.sx-a-hook:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 1px; }
+[data-motion='reduced'] .sx-a-hook svg { transition: none; }
 .sx-a-tip { position: absolute; bottom: calc(100% + 4px); translate: -50% 0; display: flex; align-items: center; gap: 6px; white-space: nowrap; padding: 4px 9px; border-radius: 6px;
   background: #0a0826; color: #f4f1e8; font-size: 12px; font-variant-numeric: tabular-nums; border: 1px solid rgb(244 241 232 / .3); box-shadow: 0 6px 18px rgb(0 0 0 / .55); pointer-events: none; }
 .sx-a-tip i { width: 8px; height: 8px; border-radius: 2px; }

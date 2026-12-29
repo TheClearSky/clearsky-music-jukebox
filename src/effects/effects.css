@@ -25,6 +25,12 @@
 .ae-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 18px; }
 .ae-add { min-height: 34px; padding: 4px 10px; border-radius: 2px; border: 1px solid #d9a93c; background: #14102e; color: var(--gold); font-weight: 700; font-size: 13px; cursor: pointer; }
 .ae select option, .ae select optgroup { background: #14102e; color: #f4f1e8; }
+.ae-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 0 1 430px; min-width: min(100%, 280px); }
+.ae-ask input { flex: 1; min-width: 0; min-height: 34px; padding: 4px 2px; background: transparent; border: 0; border-bottom: 1.5px solid #d9a93c; color: var(--paper); font-size: 14px; outline: none; }
+.ae-ask input::placeholder { color: #b9b2c9; }
+.ae-ask p { flex-basis: 100%; font-size: 13px; color: var(--gold); }
+.ae-ask button { min-height: 34px; padding: 4px 12px; border: 1px solid #d9a93c; border-radius: 2px; background: #14102e; color: var(--gold); font-size: 13px; font-weight: 700; cursor: pointer; }
+.ae-ask button:disabled { color: #b9b2c9; border-color: rgb(185 178 201 / .4); cursor: default; }
 .ae-hint { font-size: 13px; color: #cfc6e2; flex: 1; min-width: 200px; }
 .ae-problem { font-size: 14px; font-weight: 700; color: #ffd2c9; flex: 1; min-width: 200px; }
 .ae-wait { padding: 30px 20px; color: #cfc6e2; font-size: 15px; }

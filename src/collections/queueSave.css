@@ -2,6 +2,10 @@
    ink #0b0a08 on paper #f4f1e8 (17.5:1), second ink #3d362d (>= 10:1 on the paper's darkest #ece3cf). Keys carry their
    own paper so they read on any card. No green; cyan only as the focus ring on buttons; no animation of their own. */
 .qs-keys { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; margin-right: 6px; }
+@container (max-width: 400px) { .qs-keys { gap: 4px; margin-right: 0; } .qs-keys .qs-key:not(.is-icon) { padding: 0 9px; } .qs-keys .qs-key:not(.is-icon) svg { display: none; } }
+.qs-keys + .ml-auto { margin-left: 0; } /* (one group at the right: two auto margins would share the free space and leave Save in the middle) */
+@container (max-width: 340px) { .qs-keys + .ml-auto { margin-left: auto; } } /* (here the two icons take a line of their own) */
+.qs-pop .ph-paper-h { align-self: flex-start; width: calc((100% - 20px) / .86); max-width: none; margin-right: 0; } /* (its letters are drawn narrower, and the lines with them) */
 .qs-key { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 12px; border: 1.5px solid #0b0a08; border-radius: 2px;
   background: #f4f1e8; color: #0b0a08; font: 600 13px/1 var(--font-ui, system-ui); white-space: nowrap; }
 .qs-key.is-icon { width: 36px; padding: 0; justify-content: center; }

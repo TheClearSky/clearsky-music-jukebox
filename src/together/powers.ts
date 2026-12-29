@@ -295,13 +295,11 @@ export function shareDecision(sizes: readonly number[], ctx: ShareContext): Shar
  * per-guest exception, which wins (D4 tiers). Enforced on the host for every edit (src/together/library/attach.ts).
  */
 export const P11 = 'P11' as const;
-export const P11_INFO = { name: 'Change the sound', hint: "Change a song's effects, speed and pitch on its owner's device" };
+export const P11_INFO = { name: 'Change the sound', hint: 'Change the effects, speed and pitch of whoever added the song. It changes that person’s own settings' };
 /** WP-H: the two session-library powers, asked for and allowed through the same requests as P1-P9 (D3). */
 export const LIB_POWERS = [P10, P11] as const;
 /** 2026-12-20: "The person who added it decides effects ... the remote effects are read only": nobody edits another's
- *  sound, so the permission is not offered. One switch: false = P11 as a permission again (its engine is unchanged). */
-export const REMOTE_SOUND_READ_ONLY: boolean = true;
-export const LIB_POWERS_OFFERED: readonly (typeof LIB_POWERS)[number][] = REMOTE_SOUND_READ_ONLY ? [P10] : LIB_POWERS;
+ *  sound. 2026-12-28: guests may, when the host allows it (off until then), so P11 is offered like the others. */
 export type LibPower = (typeof LIB_POWERS)[number];
 export type AnyPower = Power | LibPower;
 export const isLibPower = (x: unknown): x is LibPower => x === P10 || x === P11;

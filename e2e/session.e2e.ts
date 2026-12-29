@@ -133,7 +133,7 @@ test('the guest hears the host’s song and pauses it for everyone; one press is
 type Win = { __jukeboxLibrary: { list(): { total: number; rows: { title: string; src: { sid: string }[] }[] }; enqueue(s: string[], w: 'next' | 'end'): boolean; modes(): { repeat: string } | null; queue(): { next: { sid: string; ti: string; h?: boolean }[] } | null } };
 const waiting = (p: Page) => p.evaluate(() => ((window as unknown as Win).__jukeboxLibrary.queue()?.next ?? []).map((x) => `${x.h ? '*' : ''}${x.ti}`));
 
-test('the guest hears the owner’s wired effects (M15), and sees their name read only', async ({ browser }) => {
+test('the guest hears the owner’s wired effects (M15), read only; when the host allows it, it changes them, sliders and wires', async ({ browser }) => {
   [host, guest] = await Promise.all([device(browser), device(browser)]);
   const [H, G] = [host.page, guest.page];
   await songs(H, HOST_SONGS);
@@ -153,6 +153,35 @@ test('the guest hears the owner’s wired effects (M15), and sees their name rea
   await G.getByRole('button', { name: /^Sound: equalizer/ }).filter({ visible: true }).click();
   await expect(G.locator('.er-now')).toContainText('Chopper');
   await expect(G.locator('.er-open')).toHaveCount(0);
+
+  // 2026-12-28 "Should guests be able to change effects when the host allows it? yep"
+  const theirs = (p: Page) => p.evaluate(async (src) => { const s = (await import(/* @vite-ignore */ `${src}player/sound.ts`)).sound.get(); return { reverb: s.reverb as number, graph: (s.graph?.name ?? null) as string | null }; }, SRC);
+  const own = await theirs(G);
+  await G.getByRole('button', { name: 'Ask Desk to let you change it' }).click();
+  await openPanel(H);
+  await H.getByRole('button', { name: 'Allow for Pocket' }).click();
+  await expect(G.locator('.ss-owner')).not.toHaveClass(/is-locked/, { timeout: 10_000 });
+  await G.locator('.ss-owner').getByRole('slider', { name: /^Reverb/ }).first().press('PageUp');
+  await expect.poll(async () => (await theirs(H)).reverb, { timeout: 10_000 }).toBeGreaterThan(0.05);
+  expect((await theirs(H)).graph).toBe('Chopper'); // (the wires stay)
+  await expect(H.getByText('Pocket changed your effects')).toBeVisible();
+  await G.screenshot({ path: joinPath(import.meta.dirname, '.out', 'their-sound.png') });
+  await G.locator('.er-open').click();
+  const page = G.getByRole('dialog', { name: /Chopper/ });
+  await expect(page.locator('.ae-kicker')).toHaveText('Desk’s effects');
+  const other = page.getByRole('group', { name: 'Ready-made effects' }).locator('button:not([aria-pressed="true"])').first();
+  const name = (await other.textContent())!;
+  await other.click();
+  await expect.poll(async () => (await theirs(H)).graph, { timeout: 10_000 }).toBe(name);
+  await expect.poll(async () => (await heard())?.name, { timeout: 10_000 }).toBe(name);
+  await G.waitForTimeout(500);
+  await G.screenshot({ path: joinPath(import.meta.dirname, '.out', 'their-effects.png') });
+  await G.getByRole('button', { name: 'Remove all' }).click();
+  await expect.poll(async () => (await theirs(H)).graph, { timeout: 10_000 }).toBeNull();
+  expect(await theirs(G)).toEqual(own); // (the guest's own sound was never touched)
+  // The host takes it back: the editor closes.
+  await H.evaluate(() => { const l = (window as unknown as { __jukeboxLibrary: { setGuest(m: string, p: string, v: boolean): void; people(): { id: string; host?: boolean }[] } }).__jukeboxLibrary; l.setGuest(l.people().find((x) => !x.host)!.id, 'P11', false); });
+  await expect(G.locator('.ae')).toHaveCount(0, { timeout: 10_000 });
 });
 
 test('Play next is a part of its own in the queue; songs are dragged inside it, into it and out of it', async ({ browser }) => {

@@ -1,7 +1,10 @@
 import { z } from 'zod';
 
 /** Bumped when the scanner extracts new fields; tracks scanned with an older version are re-read. */
-export const METADATA_VERSION = 5; // 2: quote unwrapping, "Title" by Artist, bracketed artists, 【】 tags; 3: K-pop Artist 'Title', label channels + 4: quoted title followed by noise (2026-12-10); 5: multi-artist credits (x / vs / 、 / comma lists / multi-value ARTISTS tag split into artist + featuring, known acts kept whole) (2026-12-12)
+export const METADATA_VERSION = 6; // 6: film songs ("Song | Film | Actors | Singers", credits.ts) (2026-12-28); 2: quote unwrapping, "Title" by Artist, bracketed artists, 【】 tags; 3: K-pop Artist 'Title', label channels + 4: quoted title followed by noise (2026-12-10); 5: multi-artist credits (x / vs / 、 / comma lists / multi-value ARTISTS tag split into artist + featuring, known acts kept whole) (2026-12-12)
+
+/** The folder of songs kept inside the app (keptSongs.ts), in the browser's private storage. */
+export const KEPT_ID = 'kept-from-sessions';
 
 export const AUDIO_EXTENSIONS = ['mp3', 'm4a', 'aac', 'opus', 'ogg', 'oga', 'webm', 'flac', 'wav'] as const;
 export const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp'] as const;

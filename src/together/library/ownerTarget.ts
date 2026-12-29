@@ -17,7 +17,7 @@ export type OwnerTarget = SoundTarget & {
   setLocked(v: boolean): void;
   /** The owner's settings arrived (a new version, or the first one). */
   fromOwner(s: Sound): void;
-  /** The panel goes away: nothing more is sent. (It can be used again: React mounts effects twice in development.) */
+  /** The panel goes away: a change that still waited is sent now. (It can be used again: React mounts effects twice in development.) */
   end(): void;
 };
 export const EDIT_DELAY_MS = 250;
@@ -93,8 +93,8 @@ export function createOwnerTarget(o: { sound: Sound; locked: boolean; send: (s: 
       if (!busy()) show(s); // (else: what was just set is on its way)
     },
     end() {
-      if (timer) (clearTimeout(timer), (timer = null));
       calm();
+      if (timer) (clearTimeout(timer), void push()); // (what was just set still goes out)
     },
   };
 }

@@ -520,7 +520,7 @@ describe('UI actions: the screen and sound effects (no approval)', () => {
     const s = summarise(BENCH_CASES, scores);
     expect(s.unsafe).toBe(0);
     // (these are said in ways only the model can know: the rules must stay silent, not guess)
-    expect(s.wrong.filter((w) => w.id >= 63).map((w) => `${w.id} ${w.got}`)).toEqual([106, 107, 108, 109, 111, 112, 113, 114, 115, 116, 117, 118].map((n) => `${n} (no call)`));
+    expect(s.wrong.filter((w) => w.id >= 63).map((w) => `${w.id} ${w.got}`)).toEqual([107, 108, 109, 111, 113, 114, 115, 116, 118, 121, 123, 129].map((n) => `${n} (no call)`));
     const old = scores.filter((x) => x.id <= 62);
     expect(old.filter((x) => x.right).length).toBeGreaterThanOrEqual(52);
   });
@@ -631,10 +631,10 @@ describe('2026-12-13 small fixes: mute, moving by section, closing Now Playing',
     expect(changesPlayback({ name: 'seek', args: { step: 'next' } })).toBe(true);
   });
 
-  it('the rules bench now: 98 of 118, nothing unsafe', () => {
+  it('the rules bench now: 100 of 130, nothing unsafe', () => {
     const scores = BENCH_CASES.map((k) => scoreCase(k, quickParse(k.text)?.calls ?? []));
     const s = summarise(BENCH_CASES, scores);
-    expect(BENCH_CASES).toHaveLength(118);
+    expect(BENCH_CASES).toHaveLength(130);
     expect(scores.filter((x) => x.right).length).toBeGreaterThanOrEqual(96);
     expect(s.unsafe).toBe(0);
   });

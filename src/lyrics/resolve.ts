@@ -71,7 +71,8 @@ export async function resolveLyrics(t: Track, deps: ResolveDeps): Promise<Resolv
   let online: Candidate | null = null;
   if (deps.online && (needsOnline([sidecar, embedded]) || deps.forceOnline)) {
     const r = recs.lrclib;
-    const fresh = r && !deps.forceOnline && (r.found || now() - r.at < NOT_FOUND_RETRY_MS);
+    const asked = `${t.artist}|${t.title}`; // (a song whose names were read better since is looked for again)
+    const fresh = r && !deps.forceOnline && (r.found || (r.sig === asked && now() - r.at < NOT_FOUND_RETRY_MS));
     if (fresh) {
       online = toCandidate(r);
       info.onlineChecked = true;
@@ -80,7 +81,7 @@ export async function resolveLyrics(t: Track, deps: ResolveDeps): Promise<Resolv
         const res = await deps.lookup({ artist: t.artist, title: t.title, album: t.album, durationSec: t.durationMs / 1000 });
         const rec = await putRecord(deps.db, res.found
           ? { trackKey: t.trackKey, source: 'lrclib', found: true, synced: res.synced, plain: res.plain, instrumental: res.instrumental, words: res.words, at: now() }
-          : { trackKey: t.trackKey, source: 'lrclib', found: false, synced: null, plain: null, at: now() });
+          : { trackKey: t.trackKey, source: 'lrclib', found: false, synced: null, plain: null, sig: asked, at: now() });
         online = toCandidate(rec);
         info.onlineChecked = true;
       } catch (e) {

@@ -3,13 +3,15 @@ import '@theclearsky/react-blender-nodes/style.css';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type { EffectId, FxGraph } from '@/player/graph/effects';
 import { appendEffect, removeEffect } from '@/player/graph/edit';
+import { GRAPH_LOOK } from './looks';
+import './looks.css';
 import { dots, fromEditor, nodeFor, toEditor, type EditorState, type Ids } from './convert';
 
 const plain = (g: FxGraph) => JSON.stringify({ ...g, name: undefined });
 const key = (w: [string, string]) => w.join('>');
 
 /**
- * The node editor (in the package's own dark look: `GraphThemeProvider`).
+ * The node editor (its look: looks.ts).
  * `adder`: puts one more effect before Out as one step of the editor's own undo.
  */
 export default function GraphCanvas({ graph, onChange, adder }: { graph: FxGraph; onChange: (g: FxGraph) => void; adder: RefObject<((t: EffectId) => void) | null> }) {
@@ -185,7 +187,7 @@ export default function GraphCanvas({ graph, onChange, adder }: { graph: FxGraph
         <button type="button" disabled={!chosen.nodes.length && !chosen.edges.length} onClick={remove}>Remove</button>
       </div>
       <div ref={box} className="ae-graph">
-      <GraphThemeProvider preset="blenderDark">
+      <GraphThemeProvider theme={GRAPH_LOOK}>
         <FullGraph state={state} dispatch={act} />
       </GraphThemeProvider>
       </div>

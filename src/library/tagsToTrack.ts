@@ -1,3 +1,4 @@
+import { readFilmSong } from './credits';
 import { normKey, trackKeyOf } from './identity';
 import { cleanChannel, featuringWithout, parseVideoTitle, splitArtistCredit, splitLoneAmpersand, uploaderNames } from './titleParse';
 
@@ -67,7 +68,7 @@ export type TrackFields = {
 };
 
 /** Map raw tags (+ the filename as a last resort) to the library's track fields. Pure. */
-export function tagsToTrack(t: RawTags, fileName: string): TrackFields {
+export function tagsToTrack(t: RawTags, fileName: string, opts: { /** Without the film-song reading (METADATA_VERSION 6): the names, and so the key, of before. */ before6?: boolean } = {}): TrackFields {
   const video = looksLikeVideoRip(t);
   const fileStem = fileName.replace(/\.[^.]+$/, '').replace(/^\d{1,4}\s*-\s*/, '').replace(/\s*\[[\w-]{11}\]$/, '');
   const rawTitle = t.title?.trim() || fileStem;
@@ -79,7 +80,13 @@ export function tagsToTrack(t: RawTags, fileName: string): TrackFields {
   let featuring: string[] = [];
   let album = t.album?.trim() || null;
 
-  if (video || !tagArtist) {
+  const film = (video || !tagArtist) && !opts.before6 ? readFilmSong(rawTitle, t.comment, tagArtist) : null;
+  if (film) {
+    title = film.title;
+    artist = film.artist ?? (tagArtist ? cleanChannel(tagArtist) : 'Unknown artist');
+    featuring = film.featuring;
+    album = album ?? film.album;
+  } else if (video || !tagArtist) {
     // On a video rip the artist tag is the uploader channel(s), so a comma list there is channels, not people.
     const p = parseVideoTitle(rawTitle);
     const channel = tagArtist ? cleanChannel(tagArtist) : null;

@@ -1,0 +1,12 @@
+.dm { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 6px; padding-top: 4px; border-top: 1px solid color-mix(in srgb, currentColor 30%, transparent); color: #f4f1e8; }
+.dm-on { display: inline-flex; align-items: center; gap: 9px; min-height: 32px; font-size: 13px; cursor: pointer; }
+.dm-bars { display: inline-flex; align-items: center; font-size: 12.5px; }
+.dm-bars button { min-width: 34px; min-height: 30px; border: 1px solid currentColor; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; }
+.dm-bars button + button { border-left: 0; }
+.dm-bars button[aria-pressed='true'] { background: #f4e2a6; color: #0b0a08; }
+.dm-bars > span { margin-left: 7px; }
+.dm-hint { font-size: 12.5px; }
+.dm-say { flex-basis: 100%; font-size: 12.5px; line-height: 1.4; }
+/* on the paper card: ink */
+.mk:is(.mk-paper, .mk-card, .mk-strap, .ms-queue-a) .pb-qcard:not(.snd-card) .dm { color: #0b0a08; }
+.mk:is(.mk-paper, .mk-card, .mk-strap, .ms-queue-a) .pb-qcard:not(.snd-card) .dm-bars button[aria-pressed='true'] { background: #0b0a08; color: #f4e2a6; }

@@ -5,7 +5,7 @@ import { openLibraryDb, type LibraryDb, type StoredFolder } from './db';
 import { isSessionCover, sessionCoverUrl } from './sessionCovers';
 import { keepStorage } from '@/lib/keepStorage';
 import { trackKeyOf } from './identity';
-import type { Track } from './model';
+import { KEPT_ID, METADATA_VERSION, type Track } from './model';
 import type { ScanProgress } from './scan';
 import { startScan, type ScanHandle } from './scanClient';
 import { buildIndex, loadIndex, patchIndex, serialiseIndex, trackId } from './search';
@@ -289,10 +289,23 @@ async function reload(extra: Partial<LibraryState> = {}): Promise<void> {
 /** A first scan that the page did not live to finish goes on at the next visit (never one the user stopped). */
 async function finishScans(): Promise<void> {
   for (const f of state.folders) if (f.handle && f.access === 'granted' && f.lastScanAt === null && !f.stopped) await library.rescan(f.id).catch(() => {});
+  await rereadOld().catch(() => {});
 }
 
-/** The folder of songs kept inside the app (keptSongs.ts), in the browser's private storage. */
-export const KEPT_ID = 'kept-from-sessions';
+/** The player reads names better since these songs were scanned: each folder is read again once, by itself. */
+async function rereadOld(): Promise<void> {
+  const d = await db();
+  const old = new Set([...allRows.values()].filter((t) => t.metadataVersion < METADATA_VERSION).map((t) => t.folderId));
+  for (const f of state.folders) {
+    if (!old.has(f.id) || !f.handle || f.access !== 'granted' || f.stopped) continue;
+    const tried = ((await d.get('meta', 'reread')) ?? {}) as Record<string, number>;
+    if (tried[f.id] === METADATA_VERSION) continue; // (songs that cannot be reached stay as they were)
+    await library.rescan(f.id);
+    if (state.folders.some((x) => x.id === f.id && !x.stopped && (x.lastScanAt ?? 0) > (f.lastScanAt ?? 0))) await d.put('meta', { ...tried, [f.id]: METADATA_VERSION }, 'reread');
+  }
+}
+
+export { KEPT_ID };
 export const KEPT_NAME = 'From sessions';
 const KEPT_DIR = 'jb-kept-songs';
 const privateRoot = async () => (typeof navigator === 'undefined' ? null : ((await navigator.storage?.getDirectory?.().catch(() => null)) ?? null));
@@ -395,6 +408,7 @@ export const library = {
     if (!f?.handle) return false;
     const granted = (await folderPermission(f.handle, true, 'read')) === 'granted';
     await reload();
+    if (granted) void rereadOld().catch(() => {});
     return granted;
   },
 

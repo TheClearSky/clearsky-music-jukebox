@@ -33,6 +33,7 @@ self.onmessage = async (event: MessageEvent<ScanRequest>) => {
     const result = await scanFolder(root, req.folderId, {
       existing: new Map(existing.map((t) => [t.fileKey, t])),
       keptKeys: new Map(Object.entries(((await db.get('meta', 'keptKeys')) ?? {}) as Record<string, string>)),
+      usedKeys: new Set([...(await db.getAllKeys('likes')), ...(await db.getAllKeys('analysis')), ...(await db.getAll('playlists')).flatMap((p) => p.items)]),
       saveBatch: async (tracks, covers) => {
         await putBatch(db, tracks, covers);
         if (tracks.length) post({ type: 'batch', tracks });
