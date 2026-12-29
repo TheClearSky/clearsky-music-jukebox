@@ -77,7 +77,7 @@ export function AddToPlaylistDialog({ track, onClose, opener }: { track: Track; 
     onClose();
   };
   return (
-    <div ref={pop} className="cv-add-scrim scrim-in fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={onClose} role="presentation">
+    <div ref={pop} className="cv-add-scrim scrim-in fixed inset-0 z-[57] flex items-center justify-center bg-black/70 p-4" onClick={onClose} role="presentation">
       {/* cv-add*: hooks for the m4r3 paper menu skins (src/proto/menu-skins.css); no styles of their own */}
       <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Add to playlist" onClick={(e) => e.stopPropagation()} className="cv-add pop-in relative w-full max-w-sm rounded-xl border border-gold-500/40 bg-night-900 p-5 shadow-2xl outline-none">
         <button type="button" aria-label="Close" title="Close (Esc)" onClick={onClose} className="cv-add-x px-ibtn absolute top-[11px] right-[14px]">

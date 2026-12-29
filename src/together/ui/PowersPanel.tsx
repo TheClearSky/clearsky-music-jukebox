@@ -3,7 +3,7 @@ import { Fold } from '@/ui/Fold';
 import { fold } from '@/ui/motion';
 import { useEffect, useState } from 'react';
 import { toast } from '@/proto/kit';
-import { CAP_CHOICES, effectivePowers, fullCards, hasException, isLibPower, minimisedCards, LIB_POWERS, LIB_POWERS_OFFERED, POWER_INFO, powerInfo, POWERS, PRESET_INFO, PRESET_POWERS, PRESETS, type Power, type PresetId } from '../powers';
+import { CAP_CHOICES, effectivePowers, fullCards, hasException, isLibPower, minimisedCards, LIB_POWERS, POWER_INFO, powerInfo, POWERS, PRESET_INFO, PRESET_POWERS, PRESETS, type Power, type PresetId } from '../powers';
 import { hostEvents, hostRules, useHostEvent, useHostRules } from '../hostRules';
 import { useSessionLib } from '../sessionLib';
 import { guestNotices, remoteApi, useGuestNotice } from '../remote';
@@ -60,7 +60,7 @@ function PowerChecks() {
         </label>
       ))}
       {lib &&
-        LIB_POWERS_OFFERED.map((p) => (
+        LIB_POWERS.map((p) => (
           <label key={p} className="tg-pp-power">
             <input type="checkbox" checked={lib.sessionMay(p)} onChange={(e) => lib.setSession(p, e.target.checked)} />
             <span className="tg-pp-box" aria-hidden>
@@ -120,7 +120,7 @@ function GuestException({ id, name }: { id: string; name: string }) {
         );
       })}
       {lib &&
-        LIB_POWERS_OFFERED.map((p) => (
+        LIB_POWERS.map((p) => (
           <div key={p} className="tg-pp-exrow">
             <span>{powerInfo(p).name}</span>
             <span className="tg-pp-tri" role="group" aria-label={`${powerInfo(p).name} for ${name}`}>
@@ -149,8 +149,8 @@ function guestLine(id: string, lib: ReturnType<typeof useSessionLib>) {
   const r = hostRules.get();
   const p = effectivePowers(r.rule, r.exceptions[id]);
   const ex = hasException(r.exceptions[id]) || (!!lib && LIB_POWERS.some((x) => lib.guestRule(id)[x] !== undefined));
-  const n = POWERS.filter((x) => p.has(x)).length + (lib ? LIB_POWERS_OFFERED.filter((x) => lib.guestMay(id, x)).length : 0);
-  return `${ex ? 'Own rule' : 'Session rule'} · ${n === 0 ? 'listen only' : `${n} of ${POWERS.length + (lib ? LIB_POWERS_OFFERED.length : 0)} powers`}`;
+  const n = POWERS.filter((x) => p.has(x)).length + (lib ? LIB_POWERS.filter((x) => lib.guestMay(id, x)).length : 0);
+  return `${ex ? 'Own rule' : 'Session rule'} · ${n === 0 ? 'listen only' : `${n} of ${POWERS.length + (lib ? LIB_POWERS.length : 0)} powers`}`;
 }
 
 function Guests({ s }: { s: TogetherState }) {
@@ -369,7 +369,7 @@ export function GuestToasts() {
   useEffect(() => {
     if (!n) return;
     const a = n.ask;
-    toast(n.text, a ? { label: 'Ask', run: () => void remoteApi().ask(a.power, a.what) } : undefined);
+    toast(n.text, a ? { label: 'Ask', run: () => void remoteApi().ask(a.power, a.what) } : n.undo ? { label: 'Undo', run: n.undo } : undefined);
   }, [n?.n]); // eslint-disable-line react-hooks/exhaustive-deps
   return null;
 }

@@ -1,8 +1,8 @@
 import type { ChatDeps } from './deps';
 import { mustAsk, type PolicyStore } from './gate';
-import { soundTopic } from './tune';
+import { soundTopic, tuneIn } from './tune';
 import { buildMessages, buildSoundMessages, parseAnswer, retryNote, type ChatTurn, type PromptContext } from './prompt';
-import { COMMAND_HELP, parseCommand, quickParse, uiQuick } from './quick';
+import { isQuestion, COMMAND_HELP, parseCommand, quickParse, uiQuick } from './quick';
 import type { TempList } from './resolve';
 import { changesPlayback, type ToolCall, type ToolName } from './schema';
 import { plan, type FollowUp, type SongLite } from './tools';
@@ -101,11 +101,11 @@ export function createChat({ deps, policy, model = () => null, undoMs = 10_000 }
   }
 
   /** Run validated calls in order (the gate decides for each playback change). */
-  async function runCalls(calls: ToolCall[]) {
+  async function runCalls(calls: ToolCall[], shown = false) {
     for (const c of calls) {
       let pl;
       try {
-        pl = await plan(c, deps, { temp: state.temp });
+        pl = await plan(c, deps, { temp: state.temp, shown });
       } catch (e) {
         push({ role: 'bot', text: `That didn’t work: ${e instanceof Error ? e.message : String(e)}`, tone: 'error' });
         continue;
@@ -215,6 +215,42 @@ export function createChat({ deps, policy, model = () => null, undoMs = 10_000 }
         const q = quickParse(text);
         if (q?.calls.length) await runCalls(q.calls);
         else push({ role: 'bot', text: NO_MODEL, tone: 'help' });
+      } finally {
+        set({ busy: false });
+      }
+    },
+    /**
+     * The Advanced Effects page's "Describe a sound": only ever changes the sound. "Robot" is enough there, no "make it".
+     * `id` = the change, for Undo; without it nothing changed and `text` says why.
+     */
+    async askSound(input: string): Promise<{ text: string; id?: number }> {
+      const text = input.trim();
+      if (!text) return { text: '' };
+      if (isQuestion(text.toLowerCase())) return { text: 'Say what it should sound like: underwater, robot, cathedral, or “add a phaser”. Questions go to the chat.' };
+      if (state.busy) return { text: 'One moment, the last request is still running.' };
+      const only = (calls: readonly ToolCall[] | undefined, ...names: ToolCall['name'][]) => (calls?.length && calls.every((c) => names.includes(c.name)) ? [...calls] : null);
+      set({ busy: true });
+      try {
+        // (the sliders' words first: "more bass" and "echo" turn them, the wired effects stay)
+        const tuned = (words: string): ToolCall[] | null => {
+          const args = tuneIn(words);
+          return args && [{ name: 'tuneSound', args } as ToolCall];
+        };
+        let calls = tuned(text) ?? only(quickParse(text)?.calls, 'tuneSound') ?? only(quickParse(`make it sound ${text}`)?.calls, 'tuneSound') ?? tuned(`more ${text}`) ?? only(quickParse(`add ${text}`)?.calls, 'tuneSound') ?? only(quickParse(text)?.calls, 'setEffect');
+        if (calls?.[0].name === 'setEffect' && calls[0].args.preset !== undefined && deps.soundNow().graph) return { text: 'That is one of the ready-made sounds on the Sound card. It would take your wired effects away, so choose it there if you want it.' };
+        const m = model();
+        if (!calls && m?.ready()) {
+          try {
+            calls = only(parseAnswer((await m.generate(buildSoundMessages(soundTopic(text) ? text : `make it sound ${text}`), () => {}, [])).text).calls.slice(0, 1), 'tuneSound');
+          } catch {
+            // (the model stopped: the answer below)
+          }
+        }
+        if (!calls) return { text: `I don’t know that sound${m?.ready() ? '' : ' without the chat model (Settings)'}. Try underwater, robot, cathedral, old game, haunted, or “add a phaser”.` };
+        push({ role: 'user', text });
+        await runCalls(calls, true);
+        const last = state.msgs[state.msgs.length - 1];
+        return last?.role === 'action' && last.status === 'done' ? { text: last.result ?? last.summary, id: last.id } : { text: last?.role === 'bot' ? last.text : 'That didn’t work.' };
       } finally {
         set({ busy: false });
       }

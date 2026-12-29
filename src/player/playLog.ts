@@ -3,7 +3,7 @@
  * so the accounting is unit-tested. "Heard" is real playing time x rate, never position deltas
  * (a seek to 90 % is not 90 % listened; Snae counted max position).
  */
-export type EndReason = 'completed' | 'next' | 'prev' | 'picked-other' | 'stopped' | 'error' | 'recovered';
+export type EndReason = 'completed' | 'next' | 'prev' | 'picked-other' | 'stopped' | 'error' | 'recovered' | /** Drop mode crossed over to the next song: neither played out nor skipped. */ 'blended';
 export type SourceKind = 'songs' | 'album' | 'artist' | 'folder' | 'search' | 'playlist' | 'liked' | 'radio' | 'queue' | 'chat' | 'resume';
 
 export type PlayRow = {
@@ -109,7 +109,8 @@ export function finish(r: Omit<PlayRow, 'end' | 'skip' | 'counted'>, end: EndRea
     bg: Math.round(r.bg),
     end,
     skip: userEnded && heard < Math.min(30_000, r.d * 0.5),
-    counted: r.d > 30_000 && heard >= Math.min(240_000, r.d * 0.5),
+    // (drop mode plays only a part on purpose: hearing that part is the play)
+    counted: r.d > 30_000 && heard >= Math.min(end === 'blended' ? 20_000 : 240_000, r.d * 0.5),
   };
 }
 

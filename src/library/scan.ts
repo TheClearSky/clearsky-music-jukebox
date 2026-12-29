@@ -1,5 +1,5 @@
 import { pickCover, sha256Hex } from './covers';
-import { METADATA_VERSION, isAudioFile, type Cover, type Track } from './model';
+import { KEPT_ID, METADATA_VERSION, isAudioFile, type Cover, type Track } from './model';
 import { MAX_TAG_READ_BYTES, readTags, type ReadResult } from './readTags';
 import { normKey } from './identity';
 import { tagsToTrack } from './tagsToTrack';
@@ -22,6 +22,8 @@ export type ScanSink = {
   progress(p: ScanProgress): void;
   /** Keys songs had before their folder was removed (fresh key -> the one their likes hang on). */
   keptKeys?: ReadonlyMap<string, string>;
+  /** Keys that likes, playlists or measurements hang on: a song read under another name by an older version is known by them. */
+  usedKeys?: ReadonlySet<string>;
   /** Files whose song is known already (kept from a session), by fileKey: their key, and their words where a tag is missing. */
   named?: ReadonlyMap<string, { key: string; title?: string; artist?: string }>;
   /** Return true to stop early (user cancelled). */
@@ -101,9 +103,12 @@ export async function scanFolder(root: DirLike, folderId: string, sink: ScanSink
       } else {
         const read: ReadResult | null = file.size <= MAX_TAG_READ_BYTES ? await readTags(file) : null;
         const name = f.fileKey.slice(f.fileKey.lastIndexOf('/') + 1);
-        const fields = tagsToTrack(read?.tags ?? { title: null, artist: null, artists: [], album: null, albumArtist: null, trackNo: null, discNo: null, year: null, date: null, genres: [], lyrics: null, comment: null, purl: null, durationMs: 0 }, name);
+        const tags = read?.tags ?? { title: null, artist: null, artists: [], album: null, albumArtist: null, trackNo: null, discNo: null, year: null, date: null, genres: [], lyrics: null, comment: null, purl: null, durationMs: 0 };
+        const fields = tagsToTrack(tags, name);
+        const before6 = sink.usedKeys?.size ? tagsToTrack(tags, name, { before6: true }).trackKey : fields.trackKey;
 
-        const known = sink.named?.get(f.fileKey);
+        // (a song kept from a session goes on with the names it had there)
+        const known = sink.named?.get(f.fileKey) ?? (prev && folderId === KEPT_ID ? { key: prev.trackKey, title: prev.title, artist: prev.artist } : undefined);
         // (a file without tags would be read from its file name, which says title and artist the other way round)
         if (known?.title && !read?.tags.title) Object.assign(fields, { title: known.title, artist: known.artist || fields.artist, featuring: [] });
         else if (known?.artist && !read?.tags.artist) fields.artist = known.artist;
@@ -138,7 +143,7 @@ export async function scanFolder(root: DirLike, folderId: string, sink: ScanSink
           // A re-read of a file we already know keeps its identity: likes, playlists and stats are keyed on trackKey,
           // and a better artist split (METADATA_VERSION 5: "Lussö x Kaye" -> Lussö + [Kaye]) must not orphan them.
           // (Another song saved over the same file name is not that song: another title or artist AND another length.)
-          trackKey: prev && !replaced(prev, fields, read?.tags.durationMs ?? 0) ? prev.trackKey : (known?.key ?? sink.keptKeys?.get(fields.trackKey) ?? fields.trackKey),
+          trackKey: prev && !replaced(prev, fields, read?.tags.durationMs ?? 0) ? prev.trackKey : (known?.key ?? sink.keptKeys?.get(fields.trackKey) ?? sink.keptKeys?.get(before6) ?? (sink.usedKeys?.has(before6) ? before6 : fields.trackKey)),
           fileKey: f.fileKey,
           folderId,
           durationMs: read?.tags.durationMs ?? 0,

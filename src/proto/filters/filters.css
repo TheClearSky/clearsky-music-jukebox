@@ -233,9 +233,9 @@
 .fx-add { transition: background-color .2s, color .2s, border-color .2s; }
 .fx-add[aria-expanded='true'] { background: var(--fx-ink, #1a1450); color: var(--fx-paper, #f4f1e8); border: 1px solid var(--fx-ink, #1a1450); }
 @media (hover: hover) { .fx-add[aria-expanded='true']:hover { background: #0b0a08; color: #fff1c2; border-color: #0b0a08; } }
-.fx-spanel { margin-top: 10px; padding-top: 8px; border-top: 1px dashed rgb(75 61 122 / .35); max-width: 760px; animation: fx-unfold .28s cubic-bezier(.2,.9,.3,1); }
+.fx-spanel { margin-top: 10px; padding-top: 8px; border-top: 1px dashed rgb(75 61 122 / .35); max-width: 760px; }
 @keyframes fx-unfold { from { opacity: 0; transform: translateY(-4px); } }
-[data-motion='reduced'] .fx-spanel, [data-motion='reduced'] .fx-shelf { animation: none; }
+[data-motion='reduced'] .fx-shelf { animation: none; }
 .fx-sentence.is-panel { margin: 0; font-size: 20px; }
 .fx-phrase[aria-expanded='true'] { color: #0b0a08; background: rgb(75 61 122 / .12); border-bottom-color: #0b0a08; }
 

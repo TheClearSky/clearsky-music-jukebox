@@ -58,6 +58,19 @@ describe('library: nothing is lost', () => {
     await scanFolder(dir('M', tree), 'f', { ...sink(db, []), keptKeys: new Map([[fresh, 'the-older-key']]) } as any);
     expect((await tracksInFolder(db, 'f'))[0].trackKey).toBe('the-older-key');
   });
+  it('a film song whose folder was linked by an older version keeps the key its likes hang on', async () => {
+    const db = await openLibraryDb('k2');
+    const name = 'Paper Moon Full Video Song - City Of Rain - Shreya Ghoshal.wav';
+    await scanFolder(dir('M', { [name]: { bytes: wav(2), m: 1 } }), 'f', sink(db, []) as any);
+    const [now] = await tracksInFolder(db, 'f');
+    expect(now).toMatchObject({ title: 'Paper Moon', artist: 'Shreya Ghoshal' });
+    const old = trackKeyOf('Paper Moon Full Video Song', 'City Of Rain - Shreya Ghoshal', now.durationMs);
+    await scanFolder(dir('M', { [name]: { bytes: wav(2), m: 1 } }), 'f', { ...sink(db, []), usedKeys: new Set([old]) } as any);
+    expect((await tracksInFolder(db, 'f'))[0]).toMatchObject({ title: 'Paper Moon', trackKey: old });
+    // read again after an update of the player: new names, the same key
+    await scanFolder(dir('M', { [name]: { bytes: wav(2), m: 1 } }), 'f', sink(db, [{ ...now, title: 'City Of Rain - Shreya Ghoshal', artist: 'Paper Moon Full Video Song', trackKey: old, metadataVersion: 5 }]) as any);
+    expect((await tracksInFolder(db, 'f'))[0]).toMatchObject({ title: 'Paper Moon', trackKey: old });
+  });
   it('a song kept from a session keeps the name and key it had there, also without tags', async () => {
     const db = await openLibraryDb('n1');
     const name = 'Paper Crowns - Ida Lune.wav'; // (read as artist - title, this would be the wrong way round)

@@ -57,7 +57,7 @@ export const setRemoteApi = (a: RemoteApi | null) => void (api = a ?? noop);
 
 /* ---------------- guest notices (toasts the UI shows) ---------------- */
 
-export type GuestNotice = { n: number; text: string; ask?: { power: AnyPower; what: string } };
+export type GuestNotice = { n: number; text: string; ask?: { power: AnyPower; what: string }; undo?: () => void };
 let notice: GuestNotice | null = null;
 const noticeListeners = new Set<() => void>();
 export const guestNotices = {
@@ -65,6 +65,11 @@ export const guestNotices = {
   subscribe: (l: () => void) => (noticeListeners.add(l), () => void noticeListeners.delete(l)),
   push(text: string, ask?: GuestNotice['ask']) {
     notice = { n: (notice?.n ?? 0) + 1, text, ask };
+    for (const l of [...noticeListeners]) l();
+  },
+  /** Something of this device was changed by somebody else: it can be put back. */
+  changed(text: string, undo: () => void) {
+    notice = { n: (notice?.n ?? 0) + 1, text, undo };
     for (const l of [...noticeListeners]) l();
   },
 };

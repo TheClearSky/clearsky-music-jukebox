@@ -28,6 +28,32 @@ export function roomNoise(seconds: number, dampHz: number, rate: number): [Float
   };
   return [make(), make()];
 }
+/**
+ * The metallic room: three all-passes in a row, then four combs side by side (the old Stanford recipe), worked out as one
+ * response. (As loops of audio nodes it came out different each time: a browser may run a loop's nodes in any order, and
+ * each order moves a path by one block.)
+ */
+export function metalRoom(room: number, rate: number): Float32Array<ArrayBuffer> {
+  const back = 0.6 + 0.38 * room, len = Math.ceil(rate * Math.min(6, (0.0437 * -6.9) / Math.log(back) + 0.05));
+  let x = new Float32Array(len);
+  x[0] = 1;
+  for (const t of [0.0072, 0.0052, 0.0041]) {
+    const n = Math.round(t * rate), a = new Float32Array(len), y = new Float32Array(len);
+    for (let i = 0; i < len; i++) {
+      const old = i >= n ? a[i - n] : 0;
+      a[i] = x[i] + 0.7 * old;
+      y[i] = old - 0.7 * a[i];
+    }
+    x = y;
+  }
+  const out = new Float32Array(len), fade = Math.round(rate * 0.2);
+  for (const t of [0.0299, 0.0371, 0.0411, 0.0437]) {
+    const n = Math.round(t * rate), d = new Float32Array(len);
+    for (let i = n; i < len; i++) out[i] += 0.3 * (d[i] = x[i - n] + back * d[i - n]);
+  }
+  for (let i = Math.max(0, len - fade); i < len; i++) out[i] *= (len - i) / fade;
+  return out;
+}
 /** The samples of a 90 degree turn (Hilbert), for the frequency shifter. */
 function quarterTurn(half: number): Float32Array<ArrayBuffer> {
   const d = new Float32Array(2 * half + 1);
@@ -184,13 +210,22 @@ export function buildGraph(ctx: BaseAudioContext, g: FxGraph, onReady?: () => vo
       };
     },
     jcReverb: () => {
-      // Three all-passes in a row, then four combs side by side (the old Stanford recipe).
-      const i = gain(), sum = gain(0.3);
-      let at: AudioNode = i;
-      for (const t of [0.0072, 0.0052, 0.0041]) { const a = gain(), d = keep(ctx.createDelay(0.1)), fwd = gain(-0.7), back = gain(0.7), o = gain(); d.delayTime.value = t; at.connect(a).connect(d).connect(o); a.connect(fwd).connect(o); d.connect(back).connect(a); at = o; }
-      const combs = [0.0299, 0.0371, 0.0411, 0.0437].map((t) => { const d = keep(ctx.createDelay(0.1)), fb = gain(0); d.delayTime.value = t; at.connect(d).connect(sum); d.connect(fb).connect(d); return fb; });
-      const m = mixed(i, sum);
-      return { ...m, set(v, glide) { for (const c of combs) glide(c.gain, 0.6 + 0.38 * v('room')); m.wet(v('wet'), glide); } };
+      const c = keep(ctx.createConvolver()), m = mixed(c, c);
+      c.normalize = false;
+      let was = NaN, timer: ReturnType<typeof setTimeout> | undefined;
+      return {
+        ...m,
+        set(v, glide) {
+          const room = v('room'), go = () => void (c.buffer = impulse([metalRoom(room, ctx.sampleRate)]));
+          if (room !== was) {
+            clearTimeout(timer);
+            if (!Number.isNaN(was) && live) timer = setTimeout(go, 150); // (as above)
+            else go();
+            was = room;
+          }
+          m.wet(v('wet'), glide);
+        },
+      };
     },
     freqShift: () => {
       const i = gain(), turn = keep(ctx.createConvolver()), wait = keep(ctx.createDelay(0.1)), re = gain(0), im = gain(0), o = gain();

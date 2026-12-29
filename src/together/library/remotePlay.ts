@@ -235,11 +235,11 @@ export function attachRemotePlay(o: {
       const p = getSessionPlayer();
       const cur = p?.current();
       if (!cur) return { ok: false, reason: 'nothing-playing' };
-      const base = cur.owner === o.me() ? null : p?.ownerSound();
+      const by = adderOf(cur); // (the sound it plays with)
+      const base = by === o.me() ? null : p?.ownerSound();
       const parsed = SoundSchema.safeParse({ ...(base?.sound ?? FLAT), preset: 'custom', ...patch });
       if (!parsed.success) return { ok: false, reason: 'bad-request' };
-      const src = findRow(cur.sid)?.src;
-      return lib.editSound(cur.owner, src?.snd.ref ?? cur.snd.ref, parsed.data);
+      return lib.editSound(by, SND_NOW, parsed.data);
     },
     state() {
       const p = getSessionPlayer();

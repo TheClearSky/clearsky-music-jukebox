@@ -15,7 +15,6 @@ import { usePlayerSel } from '@/player/player';
 
 /** M13 WP-H: the same panel on the OWNER's settings while a session song plays (loaded only then). */
 const OwnerPanel = lazy(() => import('@/together/ui/session/OwnerPanel'));
-const StreamSound = lazy(() => import('@/together/ui/session/OwnerPanel').then((m) => ({ default: m.StreamSound })));
 
 /** R3s: which Sound panel design the card shows (2026-12-11: "sound effects panel looks a bit too generic, experiment"). */
 export type SoundVariant = 'classic' | 'console' | 'pad' | 'sky' | 'tape' | 'cards' | 'blendA' | 'blendB' | 'blendC' | 'blendW1' | 'blendW2' | 'blendW3' | 'blendX1' | 'blendX2' | 'final';
@@ -221,7 +220,7 @@ export function SoundCard({ onClose, variant = 'classic' }: { onClose: () => voi
               )}
             </div>
           )}
-          {theirs && side === 'remote' ? <Suspense fallback={null}>{owner ? <OwnerPanel o={owner}><Panel /></OwnerPanel> : <StreamSound><Panel /></StreamSound>}</Suspense> : <Panel />}
+          {owner && side === 'remote' ? <Suspense fallback={null}><OwnerPanel o={owner}><Panel /></OwnerPanel></Suspense> : <Panel />}
         </div>
       </section>
     </>

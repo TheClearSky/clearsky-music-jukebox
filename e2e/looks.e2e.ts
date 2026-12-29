@@ -1,0 +1,41 @@
+import { expect, test } from '@playwright/test';
+import { join } from 'node:path';
+import { device, row, songs, tone, SRC } from './helpers';
+
+test('Advanced Effects: a described sound becomes effects, Undo takes them away; the graph has the look of the app', async ({ browser }) => {
+  const OUT = join(import.meta.dirname, '.out');
+  const { page: p, errors } = await device(browser, { viewport: { width: 1360, height: 860 } });
+  await songs(p, [tone(join(OUT, 'songs'), 'Amber Quay', 280, 60)]);
+  await row(p, 'Amber Quay').click();
+  const open = () => p.evaluate(async (src) => (await import(/* @vite-ignore */ `${src}effects/open.ts`)).openEffects(), SRC);
+  const nodes = p.locator('.react-flow__node');
+  await open();
+  const say = p.getByLabel('Describe a sound'), build = p.getByRole('button', { name: 'Build' });
+  await say.fill('play my liked songs');
+  await build.click();
+  await expect(p.locator('.ae-ask p')).toContainText('I don’t know that sound');
+  await expect(nodes).toHaveCount(2);
+  await say.fill('robot in a cathedral');
+  await build.click();
+  await expect(nodes).toHaveCount(7);
+  await p.getByRole('button', { name: 'Undo' }).last().click();
+  await expect(nodes).toHaveCount(2);
+  await say.fill('underwater');
+  await say.press('Enter');
+  await expect.poll(() => nodes.count()).toBeGreaterThan(3);
+  await p.locator('.react-flow__pane').click({ button: 'right', position: { x: 120, y: 420 } });
+  await p.getByText('Add Node').hover();
+  const list = p.locator('.ng-menu').filter({ hasText: 'Pitch and width' }).last();
+  await expect(list).toBeVisible();
+  expect(await list.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
+  // The look: square cream cards with an ink band, off-white titles (looks.css is really on the graph and its menu).
+  const css = (sel: string, k: string) => p.locator(sel).last().evaluate((e, k) => getComputedStyle(e).getPropertyValue(k), k);
+  expect(await css('.ng-node', 'border-top-left-radius')).toBe('0px');
+  expect(await css('.ng-node-header', 'color')).toBe('rgb(244, 241, 232)');
+  expect(await css('.ng-node-body', 'background-color')).toBe('rgb(247, 244, 236)');
+  expect(await css('.ng-menu', 'background-color')).toBe('rgb(247, 244, 236)');
+  await p.waitForTimeout(300);
+  await p.screenshot({ path: join(OUT, 'look.png') });
+  expect(errors).toEqual([]);
+  await p.context().close();
+});

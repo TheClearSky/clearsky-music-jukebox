@@ -1,3 +1,4 @@
+import { effectsIn, scenesIn, type Wiring } from './wire';
 import { EQ_FREQS, EQ_MAX_DB, FLAT, HIGHCUT, LOWCUT, PITCH_MAX, SoundSchema, type Sound } from '@/player/sound';
 
 /**
@@ -7,6 +8,7 @@ import { EQ_FREQS, EQ_MAX_DB, FLAT, HIGHCUT, LOWCUT, PITCH_MAX, SoundSchema, typ
  *            model is small: it picks pieces by name instead of inventing numbers.
  *   sliders  one slider set to a value, or moved a step ("more" / "less").
  * A feel starts from Flat, as a preset does; sliders alone start from what is set now.
+ * What sliders cannot do ("underwater", "like a robot", "add a phaser") is wired as Advanced Effects: wire.ts.
  */
 const KNOBS = {
   bass: { name: 'bass', w: [1, 1, 0.8, 0.4, 0, 0, 0, 0, 0, 0], step: 3, unit: 'dB' },
@@ -95,7 +97,7 @@ function move(s: Sound, k: Knob, by: number): Sound {
 }
 const setTo = (s: Sound, k: Knob, value: number) => move(s, k, KNOBS[k].unit === 'dB' || KNOBS[k].unit === 'st' ? value - knobValue(s, k) : (value - knobValue(s, k)) / 100);
 
-export type Tune = {
+export type Tune = Wiring & {
   feel?: readonly Feel[];
   more?: readonly Knob[];
   less?: readonly Knob[];
@@ -108,6 +110,9 @@ export type Tune = {
   /** Seconds. */
   echoTime?: number;
 } & Partial<Record<Knob, number>>;
+
+/** Does it move a slider (or only wires)? */
+export const slides = ({ scene: _s, add: _a, remove: _r, ease: _e, amount: _n, ...rest }: Tune) => Object.values(rest).some((v) => v !== undefined && !(Array.isArray(v) && !v.length));
 
 /** Several pieces as one sound: tone adds up, effects take the strongest, the narrower cut wins. */
 function blend(feels: readonly Feel[]): Sound {
@@ -169,7 +174,7 @@ const FEEL_RE = FEEL_NAMES.map((f) => [f, re(FEEL_WORDS[f])] as const);
 const KNOB_RE = KNOB_NAMES.map((k) => [k, re(KNOB_WORDS[k])] as const);
 const UP = /\b(more|increase|raise|boost|up|higher|louder|add|badhao|badha do|zyada|jyada|extra|turn up)\b/;
 const DOWN = /\b(less|decrease|reduce|lower|down|cut|quieter|kam|ghatao|ghata do|remove|no|without|turn down)\b/;
-const GONE = /\b(remove|no|without|hatao|hata do|off)\b/;
+const GONE = /\b(remove|no|without|hatao|hata do|off|turn off|switch off|disable|get rid of|kill|stop|take out|take away|band karo|band kar do|bandh karo|bandh)\b/;
 const BIT = /\b(a bit|a little|bit|little|slightly|thoda|thodi|thoda sa)\b/g;
 const LOT = /\b(a lot|lots of|much|way|far more|bahut|bohot|heavily)\b/g;
 const left = (s: string, ...rs: RegExp[]) => rs.reduce((x, r) => x.replace(new RegExp(r.source, 'g'), ' '), s).replace(POLITE, ' ').replace(/[,.!?+&%]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -189,7 +194,9 @@ export function knobsIn(text: string): Knob[] {
 /** "Less bass", "pan left", "speed 120%", "make it dreamy and far away" -> a Tune; null = these rules do not know. */
 export function tuneIn(text: string): Tune | null {
   const t = text.toLowerCase().trim();
-  const amount = BIT.test(t) ? 0.5 : LOT.test(t) ? 2 : undefined;
+  // (a "bit crusher" is no "bit")
+  const fx = effectsIn(t), said = fx.found.length ? fx.rest : t;
+  const amount = BIT.test(said) ? 0.5 : LOT.test(said) ? 2 : undefined;
   BIT.lastIndex = LOT.lastIndex = 0;
   const strength = amount === undefined ? {} : { amount };
   if (/^(?:turn |switch )?(?:on |off )?auto ?pan(?:ning)?(?: on| off)?$/.test(t)) return { autoPan: !/\boff\b/.test(t) };
@@ -210,7 +217,19 @@ export function tuneIn(text: string): Tune | null {
     if (side === null || left(t, /\b(pan(?:ned|ning)?|fully|full|hard|left|right|middle|center|centre|reset|off|percent)\b/, /\d+/, BIT, LOT)) return null;
     return { pan: side * (n ? Math.min(100, Number(n[1])) : amount === 0.5 ? 30 : /\b(hard|full|fully)\b/.test(t) || amount === 2 ? 100 : 60) };
   }
-  const knobs = knobsIn(t);
+  // An effect by its name: "add a phaser", "less chorus", "remove the tremolo".
+  if (fx.found.length && !left(fx.rest, UP, DOWN, GONE, BIT, LOT, /\b(use|apply)\b/)) {
+    if (GONE.test(t)) return { remove: fx.found };
+    if (DOWN.test(t)) return UP.test(t) ? null : { ease: fx.found, ...strength };
+    return UP.test(t) || amount || /\b(use|apply|effect|lagao|give|put|with)\b/.test(t) ? { add: fx.found, ...strength } : null;
+  }
+  // A place or a creature: "make it sound underwater", "like a robot in a cathedral". Feels mix with it ("and slow").
+  const places = scenesIn(t);
+  if (places.found.length) {
+    const { feels, rest } = feelsIn(places.rest);
+    return left(rest, /\b(isko|ise|iska|isse|voice|awaaz|mode|filter|sunao|inside|playing|being|i'm|i am|we are|we're|were|was)\b/) ? null : { scene: places.found, ...(feels.length ? { feel: feels } : {}) };
+  }
+  const knobs = knobsIn(t), down = DOWN.test(t) || GONE.test(t);
   if (knobs.length) {
     const words = KNOB_RE.filter(([k]) => knobs.includes(k)).map(([, r]) => r);
     if (left(t, ...words, UP, DOWN, GONE, BIT, LOT, /[-+−]?\d+(?:\.\d+)?x?/, /\b(percent|db|semitones?|by)\b/)) return null;
@@ -219,14 +238,14 @@ export function tuneIn(text: string): Tune | null {
       if (knobs.length > 1) return null;
       const k = knobs[0];
       const v = Number(n[2]) * (n[1] === '-' || n[1] === '−' ? -1 : 1);
-      const signed = KNOBS[k].unit === 'dB' || KNOBS[k].unit === 'st' ? (DOWN.test(t) ? -Math.abs(v) : v) : k === 'speed' && (n[3] || v <= 2) ? v * 100 : v;
+      const signed = KNOBS[k].unit === 'dB' || KNOBS[k].unit === 'st' ? (down ? -Math.abs(v) : v) : k === 'speed' && (n[3] || v <= 2) ? v * 100 : v;
       // ("speed up by 10", "raise the reverb by 20": a step, not a place)
-      if (/\bby\b/.test(t) && KNOBS[k].unit === '%') return { [DOWN.test(t) ? 'less' : 'more']: [k], amount: v / 100 / KNOBS[k].step };
+      if (/\bby\b/.test(t) && KNOBS[k].unit === '%') return { [down ? 'less' : 'more']: [k], amount: v / 100 / KNOBS[k].step };
       return { [k]: signed };
     }
     const zeroable = knobs.every((k) => ['reverb', 'echo', 'grit'].includes(k));
-    if (GONE.test(t) && zeroable) return Object.fromEntries(knobs.map((k) => [k, 0]));
-    if (DOWN.test(t)) return UP.test(t) ? null : { less: knobs, ...strength };
+    if (GONE.test(t) && zeroable && amount === undefined) return Object.fromEntries(knobs.map((k) => [k, 0]));
+    if (down) return UP.test(t) ? null : { less: knobs, ...strength };
     return UP.test(t) || amount ? { more: knobs, ...strength } : null;
   }
   const { feels, rest } = feelsIn(t);
@@ -240,7 +259,7 @@ export const SOUND_WISH = /\b(?:it|this|the (?:song|music|sound)|everything)\b.{
 export const soundTopic = (text: string) => {
   const t = text.toLowerCase();
   if (/\b(play|queue|playlist|next song|songs?|gaane|lyrics|section|skip|pause|who|which|kaun|kya)\b/.test(t.replace(/\b(?:the|this) song\b/g, ' '))) return false;
-  return SOUND_WISH.test(t) || SOUND_ASK.test(t) || knobsIn(t).length > 0 || /\b(hear|loud|boomy|muddy|sharp|harsh|hurts?|drums?|singer|headphones?|ears?|sunai)\b/.test(t);
+  return SOUND_WISH.test(t) || SOUND_ASK.test(t) || knobsIn(t).length > 0 || effectsIn(t).found.some((x) => x !== 'chorus') || /\b(hear|loud|boomy|muddy|sharp|harsh|hurts?|drums?|singer|headphones?|ears?|sunai)\b/.test(t);
 };
 
 /** A sound asked for in words, not a song: "make it …", "sound …" (else "something dreamy" would stop being music). */

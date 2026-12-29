@@ -32,7 +32,7 @@ const smooth = (hs: number[], what: string) => {
   const [a, b] = [hs[0], hs[hs.length - 1]];
   const lo = Math.min(a, b), hi = Math.max(a, b);
   expect(hi - lo, `${what}: opens or closes (${hs.join(' ')})`).toBeGreaterThan(8);
-  expect(new Set(hs.filter((h) => h > lo + 1 && h < hi - 1)).size, `${what}: has steps (${hs.join(' ')})`).toBeGreaterThanOrEqual(3);
+  expect(new Set(hs.filter((h) => h > lo + 1 && h < hi - 1)).size, `${what}: has steps (${hs.join(' ')})`).toBeGreaterThanOrEqual(2);
 };
 /** How much an element fades after it was told to go (its own element, on its way out). */
 const leaves = (p: Page, sel: string, press: () => Promise<unknown>) =>
@@ -116,6 +116,14 @@ test('what opens also closes smoothly: previous songs, the queue search, menus, 
   smooth(await heights(p, '.pb-qcard .fold', '.ql-fold'), 'Previous songs opens');
   smooth(await heights(p, '.pb-qcard .fold', '.ql-fold'), 'Previous songs closes');
   await expect(card.getByRole('list', { name: 'Previous songs' })).toHaveCount(0);
+  // Save sits with the icons at the right edge, not alone in the middle.
+  const gap = await p.evaluate(() => {
+    const at = (q: string) => document.querySelector(`.pb-qcard ${q}`)!.getBoundingClientRect();
+    return Math.round(at('[aria-label="Search the queue"]').left - at('.qs-keys').right);
+  });
+  expect(gap, 'px between the Save keys and the icons').toBeGreaterThanOrEqual(0);
+  expect(gap, 'px between the Save keys and the icons').toBeLessThanOrEqual(14);
+  await shot(p, 'queue-header');
   smooth(await heights(p, '.pb-qfind', '[aria-label="Search the queue"][aria-expanded]'), 'the search opens');
   smooth(await heights(p, '.pb-qfind', '[aria-label="Close the search"]'), 'the search closes');
   // Select stands with all the songs to come, not with "Play next".

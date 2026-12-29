@@ -6,14 +6,16 @@ import { appendEffect, sameEffects } from '@/player/graph/edit';
 import { EMPTY, READY } from '@/player/graph/ready';
 import { savedEffects, useSavedEffects, type Saved } from '@/player/graph/saved';
 import { usePlayerSel } from '@/player/player';
-import { sound, useSound } from '@/player/sound';
+import { useSoundTarget, useTargetSound } from '@/proto/sound/shared';
 import { toast } from '@/proto/kit';
 import { pop, useBoth } from '@/ui/motion';
+import { AskSound } from './AskSound';
 import { EffectList } from './EffectList';
 import { takeEffects } from './pick';
 import './effects.css';
 
 const GraphCanvas = lazy(() => import('./GraphCanvas'));
+const OwnerEffects = lazy(() => import('@/together/ui/session/OwnerPanel').then((m) => ({ default: m.OwnerEffects })));
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
@@ -25,13 +27,13 @@ function close() {
   back?.focus?.({ preventScroll: true });
   back = null;
 }
-export function mountEffects(near: HTMLElement | null) {
+export function mountEffects(near: HTMLElement | null, theirs = false) {
   close();
   back = near;
   host = document.createElement('div');
   (document.querySelector('.px-root') ?? document.body).appendChild(host);
   root = createRoot(host);
-  root.render(<AdvancedEffects onClose={close} />);
+  root.render(theirs ? <Suspense fallback={null}><OwnerEffects onEnd={close}>{(name) => <AdvancedEffects onClose={close} whose={name} />}</OwnerEffects></Suspense> : <AdvancedEffects onClose={close} />);
 }
 
 const wideQuery = typeof matchMedia === 'function' ? matchMedia('(min-width: 700px)') : null;
@@ -54,9 +56,11 @@ function useAboveBar() {
   return ref;
 }
 
-/** M15: the effects of this device's sound, wired as nodes. What is changed here is heard at once. */
-function AdvancedEffects({ onClose }: { onClose: () => void }) {
-  const s = useSound();
+/** M15: the effects of this device's sound (`whose`: of the person who added the playing session song), wired as nodes.
+ *  What is changed here is heard at once. */
+function AdvancedEffects({ onClose, whose }: { onClose: () => void; whose?: string }) {
+  const sound = useSoundTarget();
+  const s = useTargetSound();
   const saved = useSavedEffects();
   const wide = useWide();
   const box = useAboveBar();
@@ -118,8 +122,8 @@ function AdvancedEffects({ onClose }: { onClose: () => void }) {
       <header className="ae-head">
         <div className="ae-top">
           <div className="ae-title">
-            <p className="ae-kicker">Advanced Effects</p>
-            <h2 id={title}>{g.nodes.length ? `${g.name ?? 'Your effects'}${changed ? ' (changed)' : ''}` : 'No effects yet'}</h2>
+            <p className="ae-kicker">{whose ? `${whose}’s effects` : 'Advanced Effects'}</p>
+            <h2 id={title}>{g.nodes.length ? `${g.name ?? (whose ? 'Wired effects' : 'Your effects')}${changed ? ' (changed)' : ''}` : 'No effects yet'}</h2>
           </div>
           <div className="ae-keys">
             <button type="button" className="ae-key" role="switch" aria-checked={s.on} onClick={() => sound.set({ on: !s.on, preset: s.preset })} title="Compare with the original sound">
@@ -156,6 +160,7 @@ function AdvancedEffects({ onClose }: { onClose: () => void }) {
         </div>
       </header>
       <div className="ae-bar">
+        {!whose && <AskSound />}
         <select className="ae-add" aria-label="Add an effect" value="" onChange={(e) => e.target.value && add(e.target.value as EffectId)}>
           <option value="">+ Add effect</option>
           {(['tone', 'dirt', 'move', 'space', 'pitch'] as const).map((k) => (
@@ -165,7 +170,7 @@ function AdvancedEffects({ onClose }: { onClose: () => void }) {
           ))}
         </select>
         <p className={problem ? 'ae-problem' : 'ae-hint'} role={problem ? 'alert' : undefined}>
-          {problem ?? (other ? `You hear ${other.name}’s sound with this song. These effects are for your own songs.` : g.nodes.length && !graphActs(g) ? 'Nothing goes from In through an effect to Out yet: the song plays as it is.' : wide ? 'Drag from one dot to another to wire. Select an effect or a wire, then Remove (or the Delete key) takes it away.' : 'The song goes through these from top to bottom. Wiring them freely needs a wider screen.')}
+          {problem ?? (whose ? `You are changing ${whose}’s effects: everyone hears them, and they stay in ${whose}’s settings.` : other ? `You hear ${other.name}’s sound with this song. These effects are for your own songs.` : g.nodes.length && !graphActs(g) ? 'Nothing goes from In through an effect to Out yet: the song plays as it is.' : wide ? 'Drag from one dot to another to wire. Select an effect or a wire, then Remove (or the Delete key) takes it away.' : 'The song goes through these from top to bottom. Wiring them freely needs a wider screen.')}
         </p>
       </div>
       {wide ? (

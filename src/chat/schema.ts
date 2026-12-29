@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { FEEL_NAMES, feelsIn, KNOB_NAMES, knobsIn, type Knob } from './tune';
+import { FEEL_NAMES, feelsIn, KNOB_NAMES, knobsIn, slides, type Knob, type Tune } from './tune';
+import { ADD_IDS, effectsIn, SCENE_NAMES, scenesIn, wires } from './wire';
 
 /**
  * M8 WP2: the chat's tools. One zod schema per tool (what the model or a typed command must send) and one JSON schema
@@ -50,6 +51,15 @@ const num = (min: number, max: number) => z.preprocess((v) => (typeof v === 'str
 /** Words, as a text or (from the model, or this app's own rules) a list. */
 const words = (max: number) => z.preprocess((v) => (Array.isArray(v) ? v.join(', ') : v), text(max));
 
+/** The model names feels and scenes in one list ("underwater, slow"); the scenes go their own way. */
+function placesApart(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object') return raw;
+  const { feel, scene, ...rest } = raw as Record<string, unknown>;
+  const said = [feel, scene].flat().filter((x): x is string => typeof x === 'string').join(', ');
+  const { found, rest: other } = scenesIn(said);
+  return { ...rest, ...(found.length ? { scene: found.slice(0, 3) } : {}), ...(feelsIn(other).feels.length || (said && !found.length) ? { feel: other.trim() } : {}) };
+}
+
 export const ToolArgs = {
   nowPlaying: z.object({}).passthrough(),
   searchLibrary: z.object({ query: text() }),
@@ -76,8 +86,13 @@ export const ToolArgs = {
     .object({ preset: text(40).optional(), on: bool().optional() })
     .refine((a) => a.preset !== undefined || a.on !== undefined, { message: 'say which preset, or on: true/false' }),
   /** The Sound sliders (tune.ts): ready-made feels, one slider to a value, or a step more / less. */
-  tuneSound: z
+  tuneSound: z.preprocess(placesApart, z
     .object({
+      /** Advanced Effects (wire.ts): whole scenes, and single effects added, removed or made weaker. */
+      scene: z.array(z.enum(SCENE_NAMES)).max(3).optional(),
+      add: words(80).transform((v) => effectsIn(v).found).optional(),
+      remove: words(80).transform((v) => effectsIn(v).found).optional(),
+      ease: words(80).transform((v) => effectsIn(v).found).optional(),
       feel: words(120).transform((v) => feelsIn(v).feels).optional(),
       more: words(80).transform(knobsIn).optional(),
       less: words(80).transform(knobsIn).optional(),
@@ -88,7 +103,7 @@ export const ToolArgs = {
       echoTime: num(0.05, 1).optional(),
       ...Object.fromEntries(KNOB_NAMES.map((k) => [k, num(-200, 200).optional()])) as Record<Knob, z.ZodOptional<z.ZodPreprocess<z.ZodNumber>>>,
     })
-    .refine((a) => !!a.feel?.length || !!a.more?.length || !!a.less?.length || a.autoPan !== undefined || a.lowcut !== undefined || a.highcut !== undefined || a.echoTime !== undefined || KNOB_NAMES.some((k) => a[k] !== undefined), { message: `say a feel (${FEEL_NAMES.join(', ')}) or a slider (${KNOB_NAMES.join(', ')})` }),
+    .refine((a) => wires(a) || slides(a as Tune), { message: `say a feel (${FEEL_NAMES.join(', ')}), a place (${SCENE_NAMES.join(', ')}), an effect to add (${ADD_IDS.join(', ')}) or a slider (${KNOB_NAMES.join(', ')})` })),
   /** Mute (muted: true) or unmute the playback volume; the volume setting is kept. */
   mute: z.object({ muted: bool().default(true) }),
   /** M11 WP3: apply the user's saved filters (a filter preset) on the Songs screen; no `preset` = list them. */

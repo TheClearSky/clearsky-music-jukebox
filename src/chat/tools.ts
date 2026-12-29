@@ -5,8 +5,9 @@ import { sectionAt } from '@/sections/sections';
 import type { ChatDeps, ScreenPanel } from './deps';
 import { effectName, EFFECT_PRESETS, findPreset } from './effects';
 import { fold, meansThis, resolveTarget, type TempList } from './resolve';
-import { FLAT } from '@/player/sound';
-import { changes, tune } from './tune';
+import { FLAT, type Sound } from '@/player/sound';
+import { changes, knobValue, slides, tune, type Knob, type Tune } from './tune';
+import { onWires, wire, wires, wireWords } from './wire';
 import { changesPlayback, type ToolCall, type ToolName } from './schema';
 
 /**
@@ -23,7 +24,8 @@ export type Plan =
   | { kind: 'change'; tool: ToolName; summary: string; songs?: SongLite[]; apply: () => Promise<string>; undo?: () => void | Promise<void>; undone?: string }
   | { kind: 'error'; text: string };
 
-export type ToolCtx = { temp: TempList | null };
+/** `shown`: asked on the Advanced Effects page, where the effects are on screen also while they are off. */
+export type ToolCtx = { temp: TempList | null; shown?: boolean };
 
 export const lite = (deps: ChatDeps, t: Track): SongLite => ({ key: t.trackKey, id: deps.trackId(t), title: t.title, artist: t.artist, ms: t.durationMs });
 const clock = (sec: number) => formatDuration(Math.max(0, sec) * 1000);
@@ -305,14 +307,22 @@ export async function plan(call: ToolCall, deps: ChatDeps, ctx: ToolCtx): Promis
       const cur = deps.effect();
       const before = deps.soundSnapshot();
       const from = deps.soundNow();
-      const to = tune(from, call.args);
-      const what = changes(from.on ? from : FLAT, to);
+      const heard = from.on || ctx.shown ? from : FLAT;
+      const args = toWires(call.args as Tune, heard);
+      // (only wires: the sliders and the preset's name stay)
+      const base = slides(args) ? tune(ctx.shown ? { ...from, on: true } : from, args) : { ...heard, on: true };
+      const w = wires(args) ? wire(heard.graph, args) : null;
+      const to = w ? { ...base, graph: w.graph } : base;
+      const wired = w ? wireWords(heard.graph, w.graph, args) : [];
+      if (w && (w.full || (!wired.length && !slides(args)))) return { kind: 'reply', text: w.full ? 'No more effects fit. Remove one first, on the Advanced Effects page.' : [...(args.add ?? []), ...(args.ease ?? [])].some((t) => heard.graph?.nodes.some((n) => n.t === t)) ? 'That effect is already as far as it goes.' : 'That effect isn’t wired, so there is nothing to change.' };
+      const what = [...wired, ...changes(heard, to)];
       if (!what.length && (from.on || !call.args.feel?.length)) return { kind: 'reply', text: from.on ? 'The sound is already like that.' : 'Effects are off: this is the original sound.' };
-      const feel = call.args.feel?.join(' + ');
-      const text = `Sound: ${feel ? `${feel} (${what.join(', ')})` : what.join(', ')}.`;
+      const feel = args.feel?.join(' + '), slid = what.slice(wired.length).join(', ');
+      const text = `Sound: ${[...wired, ...(feel && slid ? [`${feel} (${slid})`] : slid ? [slid] : [])].join(', ')}.${wired.length && w?.graph ? ' Open Advanced Effects on the Sound card to change it.' : ''}`;
+      const short = text.replace(/\.( Open .*)?$/, '');
       return {
-        kind: 'change', tool: 'tuneSound', summary: text.slice(0, -1), undo: () => deps.restoreSound(before), undone: `Undone: back to ${cur.on ? soundName(deps) : 'effects off'}.`,
-        apply: async () => (deps.tuneSound(to), deps.log('tuneSound', text.slice(7, -1)), text),
+        kind: 'change', tool: 'tuneSound', summary: short, undo: () => deps.restoreSound(before), undone: `Undone: back to ${cur.on ? soundName(deps) : 'effects off'}.`,
+        apply: async () => (deps.tuneSound(to), deps.log('tuneSound', short.slice(7)), text),
       };
     }
     case 'setEffect': {
@@ -353,6 +363,19 @@ export function findPresetByName<T extends { name: string }>(list: readonly T[],
 const CLOSABLE: ScreenPanel[] = ['lyrics', 'queue', 'sound', 'nowPlaying'];
 const PANEL_TEXT: Record<ScreenPanel, string> = { lyrics: 'the lyrics', queue: 'the queue', sound: 'Sound', nowPlaying: 'Now Playing', playlists: 'Playlists', sections: 'song sections' };
 const andList = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+
+/** "Remove the echo" with the echo slider at 0: it is the wired echo that is meant. */
+function toWires(a: Tune, heard: Sound): Tune {
+  const out: Tune = { ...a };
+  const wired = (k: Knob) => (knobValue(heard, k) === 0 ? onWires(heard.graph, k) : []);
+  for (const k of ['reverb', 'echo', 'grit'] as const) {
+    const at = wired(k);
+    if (!at.length) continue;
+    if (a[k] === 0) (delete out[k], (out.remove = [...(out.remove ?? []), ...at]));
+    if (a.less?.includes(k)) ((out.less = out.less?.filter((x) => x !== k)), (out.ease = [...(out.ease ?? []), ...at]));
+  }
+  return out;
+}
 
 /** What is on: the preset, the wired effects, or both. */
 function soundName(deps: ChatDeps): string {

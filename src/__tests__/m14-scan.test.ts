@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
-import type { Track } from '@/library/model';
+import { METADATA_VERSION, type Track } from '@/library/model';
 import type { ScanProgress } from '@/library/scan';
 
 /**
@@ -189,6 +189,24 @@ describe('library.rescan: songs join while the scan runs', () => {
     expect(scanProgressStore.get()).toBeNull();
     expect(ids(st.tracks.filter((t) => t.folderId === id)).sort()).toEqual([`${id}/a.mp3`, `${id}/b.mp3`, `${id}/c.mp3`, `${id}/d.mp3`]);
     expect(st.tracks.find((t) => t.folderId === id && t.fileKey === 'a.mp3')?.title).toBe('Velorquen Tide (final)');
+  });
+
+  it('songs scanned by an older version of the player are read again by themselves, once', async () => {
+    const id = 'old-names';
+    const db = await libraryDb();
+    const handle = { kind: 'directory', name: 'Older' } as unknown as FileSystemDirectoryHandle;
+    await db.put('folders', { id, name: 'Older', linkedAt: 1, lastScanAt: 1, trackCount: 1, handle });
+    await putBatch(db, [track(id, 'a.mp3', 'Read long ago')], []);
+    const mine = () => h.scans.filter((s) => s.folderId === id);
+    await library.load();
+    await until(() => mine().length === 1);
+    await db.put('folders', { id, name: 'Older', linkedAt: 1, lastScanAt: Date.now(), trackCount: 1, handle }); // (as the worker does; this song could not be read)
+    mine()[0].finish();
+    for (let i = 0; i < 200 && !(await db.get('meta', 'reread')); i++) await tick();
+    expect(await db.get('meta', 'reread')).toMatchObject({ [id]: METADATA_VERSION });
+    await library.load();
+    for (let i = 0; i < 20; i++) await tick();
+    expect(mine()).toHaveLength(1);
   });
 
   it('replaces a song by key mid-scan and patches the search index (no duplicate hits)', async () => {

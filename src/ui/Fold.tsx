@@ -29,7 +29,9 @@ export function useLeaving(open: boolean, ms: number = FOLD_MS): { shown: boolea
  * While it closes it shows what it held last, so `<Fold open={!!x}>{x && <Row x={x} />}</Fold>` works.
  */
 export function Fold({ open, keep = false, className = '', children }: { open: boolean; keep?: boolean; className?: string; children: ReactNode }) {
-  const { shown } = useLeaving(open);
+  // (taken away well after it has closed: on a busy computer, or inside a page transition, its way out starts late, and a
+  // part that goes before it was seen closing is a jump)
+  const { shown } = useLeaving(open, FOLD_MS + 600);
   const held = useRef(children);
   if (open || keep) held.current = children;
   // `still`: at rest (nothing is cut off at the edges, and a part that is open from the start does not unfold).

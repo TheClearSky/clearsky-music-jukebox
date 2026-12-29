@@ -249,7 +249,8 @@ export function parseVideoTitle(raw: string): ParsedTitle {
   // Decide on the "Title／Artist" form BEFORE normalising: NFKC turns the full-width ／ into a plain
   // "/", and a plain "/" also appears inside names (AC/DC), so only ／ or a spaced " / " counts.
   const slashForm = raw.includes('／') || /\s\/\s/.test(raw);
-  let s = raw.normalize('NFKC').replace(/\s+/g, ' ').trim();
+  // (hashtags after the title, a row of dots)
+  let s = raw.normalize('NFKC').replace(/\s+/g, ' ').trim().replace(/(?:\s+#(?=[\p{N}_]*\p{L})[\p{L}\p{M}\p{N}_]+)+$/u, '').replace(/(?<=\S)\.{4,}$/, '');
   // Trailing " MV", "| Official Video" style tails without brackets ("KUMO - Kai MV" -> "KUMO - Kai").
   s = s.replace(/\s+(?:(?:\||-)\s*)?(?:official\s+)?(?:music\s+)?(?:video|audio|mv|m\/v)\s*$/i, (m) => {
     removed.push(m.trim());

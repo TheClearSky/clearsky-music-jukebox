@@ -1,6 +1,7 @@
 import { graphActs } from '@/player/graph/effects';
 import { useSavedEffects } from '@/player/graph/saved';
 import { lockAria, useSoundTarget, useTargetSound } from '@/proto/sound/shared';
+import { sound } from '@/player/sound';
 import { POPOVER_EVENT } from '@/proto/menuSkin';
 import { useGoneEffects } from './last';
 import { isKept, takeEffects } from './pick';
@@ -13,7 +14,9 @@ export function EffectsRow() {
   const s = useTargetSound();
   const saved = useSavedEffects();
   const on = graphActs(s.graph);
-  const gone = useGoneEffects();
+  const mine = target === sound;
+  const lost = useGoneEffects(); // (this device's own)
+  const gone = mine ? lost : null;
   if (target.locked && !on) return null;
   return (
     <div className="er">
@@ -32,7 +35,7 @@ export function EffectsRow() {
         {!target.locked && (
           <button type="button" className="er-open" onClick={(e) => {
             const near = e.currentTarget;
-            void openEffects(near).then(() => window.dispatchEvent(new CustomEvent(POPOVER_EVENT, { detail: { id: 'effects' } })));
+            void openEffects(near, !mine).then(() => window.dispatchEvent(new CustomEvent(POPOVER_EVENT, { detail: { id: 'effects' } })));
           }}>
             {on ? 'Edit effects' : 'Open the editor'}
           </button>

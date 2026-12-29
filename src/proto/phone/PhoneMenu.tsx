@@ -8,7 +8,7 @@ import { isNeutral, useSound } from '@/player/sound';
 import { useLyricsOpen, lyricsUi } from '@/lyrics/ui';
 import { AlikeIcon, openMoreLike, useSeed } from '@/understand/ui/entries';
 import { soundView } from '@/understand/ui/view';
-import { Cover, I, NpCoverSrc, PlayButton, useData, type Track } from '../kit';
+import { Cover, I, NpCoverSrc, PlayButton, useData, useSongMenu, type Track } from '../kit';
 import { useDecks } from '../deck';
 import { useSessionLib } from '@/together/sessionLib';
 import type { PhoneBarCtx, PhoneCardCtx, PhoneSlots } from './slots';
@@ -157,8 +157,13 @@ export function BarMenu({ transport = false, ...c }: PhoneBarCtx & { transport?:
   const no = useRefusal()('next-song');
   const dim = no ? ' is-dim' : '';
   const all = useBarItems(c);
-  const items = transport ? all.filter((x) => x.id !== 'next' && x.id !== 'prev') : all;
   const p = usePopup();
+  // (2026-12-28: "have the 3 dots thing on current song too in the player": its own menu hangs from the same key)
+  const song = useSongMenu({ t, onArtist: c.onArtist, current: true, btn: p.btn });
+  const items: Item[] = [
+    { id: 'song', label: 'This song', hint: 'Add to a playlist, like, download…', icon: <I.songs size={20} />, run: song.toggle },
+    ...(transport ? all.filter((x) => x.id !== 'next' && x.id !== 'prev') : all),
+  ];
   if (!t) return null;
   return (
     <div className={`ph-row ph-a ${transport ? 'ph-a-tp' : ''}`}>
@@ -174,7 +179,7 @@ export function BarMenu({ transport = false, ...c }: PhoneBarCtx & { transport?:
           <I.next size={20} />
         </button>
       )}
-      <button ref={p.btn} type="button" className="ph-key ph-dots" aria-haspopup="menu" aria-expanded={p.open} aria-label={transport ? 'More: queue, sound, lyrics…' : 'More: next, queue, sound, lyrics…'} onClick={() => p.setOpen((v) => !v)}>
+      <button ref={p.btn} type="button" className="ph-key ph-dots" aria-haspopup="menu" aria-expanded={p.open || song.open} aria-label={transport ? 'More: this song, queue, sound, lyrics…' : 'More: this song, next, queue, sound, lyrics…'} onClick={() => (song.open ? song.toggle() : p.setOpen((v) => !v))}>
         <I.more size={22} />
       </button>
       {p.open && (
@@ -183,6 +188,7 @@ export function BarMenu({ transport = false, ...c }: PhoneBarCtx & { transport?:
           <MenuList items={items} close={p.close} />
         </PopMenu>
       )}
+      {song.node}
     </div>
   );
 }

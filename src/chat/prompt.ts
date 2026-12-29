@@ -1,4 +1,5 @@
 import { FEEL_NAMES, KNOB_NAMES, type Feel } from './tune';
+import { ADD_IDS, SCENE_NAMES, SCENES } from './wire';
 import { MODEL_TOOLS, validateCall, type ToolCall } from './schema';
 
 /**
@@ -97,11 +98,14 @@ const FEEL_HELP: Record<Feel, string> = {
   bright: 'clear, sparkling', soft: 'gentle, for sleep', punchy: 'powerful, hard beat, gym', epic: 'film score, giant, cinematic', spacious: 'open, wide, big room', spinning: '8D, moves around the head', dirty: 'distorted, rough',
   telephone: 'phone line, megaphone', vintage: 'old times, old record', slow: 'slowed', fast: 'sped up',
 };
+// (pan, room and width are not offered: the small model reached for them when it was unsure)
 export function soundPrompt(): string {
   return [
     'You set the sound of a music player. Read how the user wants the music to SOUND and answer with ONE line: tuneSound {"feel":"…","more":"…","less":"…"}. Leave out what is not needed.',
     `feel = one or two of: ${FEEL_NAMES.map((f) => `${f} (${FEEL_HELP[f]})`).join('; ')}.`,
-    `more / less = parts to turn up or down: ${KNOB_NAMES.filter((k) => k !== 'pan').join(', ')}. "Hard to hear" = more of it; "too much", "too loud", "hurts" = less of it.`,
+    `feel can also be a place or a creature: ${SCENE_NAMES.map((s) => `${s} (${SCENES[s].help})`).join('; ')}. Take one of these when the user names something like it.`,
+    `add / remove = one effect the user asks for by name: ${ADD_IDS.join(', ')}.`,
+    `more / less = parts to turn up or down: ${KNOB_NAMES.filter((k) => !['pan', 'room', 'width'].includes(k)).join(', ')}. "Hard to hear" = more of it; "too much", "too loud", "hurts" = less of it.`,
     'Users write English or Hinglish: thoda = a little, zyada = more, kam = less, purana = old, door = far, awaaz = voice.',
     'If the request is not about how the music sounds, answer only: none',
     'Examples:',
@@ -109,6 +113,9 @@ export function soundPrompt(): string {
     'the drums hurt my ears -> tuneSound {"less":"treble"}',
     'I cannot make out the words -> tuneSound {"more":"vocals"}',
     'something for falling asleep, not so boomy -> tuneSound {"feel":"soft","less":"bass"}',
+    'as if a whale sings it -> tuneSound {"feel":"underwater"}',
+    'give it a slow swirling phaser -> tuneSound {"add":"phaser"}',
+    'gaane ke bol samajh nahi aa rahe -> tuneSound {"more":"vocals"}',
     'lage ki koi purane radio pe baj raha hai -> tuneSound {"feel":"vintage"}',
     'who made this song -> none',
   ].join('\n');

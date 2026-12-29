@@ -149,6 +149,10 @@ describe('resolveLyrics (fake folder, fake LRCLIB, real IndexedDB shape)', () =>
     expect((await resolveLyrics(other, deps)).lyrics.kind).toBe('none');
     await resolveLyrics(other, deps);
     expect(counts.lookup).toBe(2);
+    await resolveLyrics({ ...other, title: 'A better reading' }, deps); // the names were read better since: asked again, once
+    await resolveLyrics({ ...other, title: 'A better reading' }, deps);
+    expect(counts.lookup).toBe(3);
+    counts.lookup = 2;
     t += NOT_FOUND_RETRY_MS + 1;
     await resolveLyrics(other, deps);
     expect(counts.lookup).toBe(3);

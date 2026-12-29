@@ -1,0 +1,85 @@
+/* The look of the effects editor's graph: nodes, wires, ground, minimap, zoom keys and its right-click menu.
+ * looks.ts names the parts. */
+.ae .ae-canvas {
+  --ng-night-950: #00001c; --ng-indigo-800: #1a1450; --ng-lilac3: #d8cdea; --ng-gold-100: #f4e2a6; --ng-gold-200: #e9d3a8;
+  --ng-paper: #f4f1e8; --ng-ink: #0b0a08; --ng-ink2: #3d362d; --ng-red: #c8102e;
+  --ng-paper-grad: linear-gradient(180deg, #f4f1e8 0%, #f2ede1 55%, #ece3cf 100%);
+  --ng-font-ui: var(--font-ui, system-ui, sans-serif); --ng-font-title: 'Shippori Mincho B1', Georgia, serif;
+  --ng-font-kicker: 'Barlow Condensed', 'Arial Narrow', sans-serif; --ng-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.ae .ae-canvas .ng-graph .react-flow { background: transparent; --xy-background-color: transparent; }
+.ae .ae-canvas .ng-graph .react-flow__node { font-family: var(--ng-font-ui); }
+.ae .ae-canvas .ng-graph .react-flow__node.selected .ng-node { position: relative; }
+.ae .ae-canvas .ng-graph .react-flow__node.selected .ng-node::after {
+  content: ''; position: absolute; inset: -14px; border: 6px solid var(--ng-red); border-radius: 6px; pointer-events: none; z-index: 20;
+}
+.ae .ae-canvas .ng-node-header {
+  &[style*='rgb(63, 98, 18)'], &[style*='rgb(47, 95, 60)'] { background-color: #8a6a22 !important; }
+  &[style*='rgb(14, 116, 144)'], &[style*='rgb(21, 94, 117)'] { background-color: #3a4fa0 !important; }
+}
+.ae .ae-canvas .ng-node { border-color: transparent; transition: box-shadow 0.18s var(--ng-ease); }
+.ae .ae-canvas .ng-node-title > span { transform-origin: left center; line-height: inherit; }
+/* Cream cards with square corners and an ink line inside the cream border, like the title card of the page; an ink title
+ * band with off-white poster letters, night-blue sliders, the player's own font. No bevels, no outlined boxes, no yellow text. */
+.ae .ae-canvas {
+  --cream: #f7f4ec; --slide: #14103a; --slid: #43388a;
+  .ng-graph { background: radial-gradient(90% 70% at 50% 0%, #17123f 0%, transparent 70%), #07061a; }
+  .react-flow__background { opacity: 0.55; }
+  .react-flow__edge-path { stroke-width: 5px; }
+  .react-flow__handle [class*='rounded-full'] { border: 4px solid #07061a; width: 26px; height: 26px; }
+  .ng-node {
+    position: relative; border: 0; border-radius: 0; color: var(--ng-ink);
+    background: linear-gradient(var(--ng-ink) 60px, var(--cream) 60px);
+    box-shadow: 0 0 0 7px var(--cream), 0 24px 56px rgb(0 0 0 / 0.5);
+    &::before { content: ''; position: absolute; inset: 0; border: 3px solid var(--ng-ink); pointer-events: none; }
+  }
+  .ng-node :is(div, span, button, input) { font-family: var(--ng-font-ui); }
+  .ng-node-header {
+    margin: 0; padding: 9px 20px; gap: 12px; justify-content: flex-start; color: var(--ng-paper);
+    border: 0; border-radius: 0; background-image: linear-gradient(var(--ng-ink), var(--ng-ink));
+    svg { color: var(--ng-paper); }
+    /* (the effect's own colour, which the package gives the whole header) */
+    &::before { content: ''; flex: none; width: 34px; height: 12px; background-color: inherit; filter: brightness(1.7); }
+  }
+  .ng-node-title { padding-block: 0; }
+  .ng-node-title, .ng-node-title > span { font-family: var(--ng-font-kicker); font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; }
+  .ng-node-title > span { font-size: 31px; line-height: 46px; }
+  .ng-node-body { background: var(--cream); color: var(--ng-ink); border-radius: 0; padding-block: 8px 10px; }
+  .ng-node-body > div { padding-block: 4px; }
+  .ng-node-row { color: var(--ng-ink); font-size: 25px; font-weight: 500; }
+  .ng-node :is([class~='rbn:bg-primary-gray'], [style*='var(--color-primary-blue)'], [class~='rbn:bg-primary-black'], input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'])) {
+    --color-primary-gray: var(--slide); --color-primary-blue: var(--slid);
+    border-color: transparent; border-radius: 0; color: var(--ng-paper); font-size: 25px; font-weight: 500;
+    :is(button, span) { color: var(--ng-paper); font-size: 25px; font-weight: 500; }
+    [class*='tabular-nums'] { color: var(--ng-paper); font-weight: 650; }
+    svg { color: var(--ng-paper); opacity: 0.7; }
+    button:hover svg { opacity: 1; }
+  }
+  .ng-node :is([class~='rbn:bg-primary-gray'], [style*='var(--color-primary-blue)']) { overflow: hidden; }
+  .ng-node :is([class~='rbn:bg-primary-black'], input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'])) { background: var(--slide); }
+  /* (the package lays white over a slider under the pointer: too light for the pale text) */
+  .ng-node [class*='overlay-over-primary-gray']:hover { background-color: rgb(0 0 0 / 0.28); }
+  .ng-node [role='listbox'] > div { background: var(--slide); border-color: rgb(216 205 234 / 0.3); border-radius: 0; }
+  .ng-node [role='option'] { color: var(--ng-paper); font-size: 25px; border-radius: 0; }
+  .ng-node [role='option']:is(:hover, :focus, [aria-selected='true'], [data-highlighted]) { background: var(--slid); }
+  .ng-node-row :has(> [data-slot='input-order-badge']) { background: var(--ng-ink) !important; }
+  .ng-node-row [data-slot='input-order-badge'] { color: var(--ng-paper); font-size: 17px; }
+  .ng-graph .react-flow__node.selected .ng-node::after { inset: -17px; border: 6px solid var(--ng-gold-100); border-radius: 0; }
+  .react-flow__minimap { border-radius: 0; overflow: hidden; box-shadow: 0 0 0 1px var(--ng-ink), 0 0 0 4px var(--cream), 0 12px 30px rgb(0 0 0 / 0.4); }
+  .react-flow__controls {
+    padding: 3px; border-radius: 0; background: rgb(18 14 48 / 0.94); box-shadow: 0 0 0 1px var(--ng-ink), 0 0 0 4px var(--cream), 0 12px 30px rgb(0 0 0 / 0.4);
+    button { width: 32px; height: 32px; border: 0; border-radius: 0; background: transparent; color: var(--ng-paper); fill: currentColor; }
+    button:hover { background: rgb(255 255 255 / 0.12); }
+    button svg { fill: currentColor; }
+  }
+}
+/* The right-click menu: the paper menu of the player. (Its lists open outside the graph, so these stand on names of their
+ * own, with plain colours; and the package sizes them, so the frame lies outside.) */
+.ng-menu.ng-menu { background: #f7f4ec; color: #0b0a08; border: 0; border-radius: 0; box-shadow: 0 0 0 1px rgb(11 10 8 / 0.5), 0 0 0 5px #f7f4ec, 0 18px 44px 6px rgb(0 0 0 / 0.5); padding: 0; }
+.ng-menu.ng-menu .ng-menu-item { border-radius: 0; }
+.ng-menu.ng-menu, .ng-menu * { font-family: var(--font-ui, system-ui, sans-serif); }
+.ng-menu.ng-menu { width: max-content; min-width: 190px; max-width: none; }
+.ng-menu.ng-menu .ng-menu-item { color: inherit; white-space: nowrap; }
+.ng-menu.ng-menu .ng-menu-item :is(span, svg) { color: inherit; }
+.ng-menu.ng-menu .ng-menu-item:is(:hover, :focus-visible) { background: #0b0a08; color: #f4f1e8; }
+.ng-sep { background: currentColor; opacity: 0.25; }

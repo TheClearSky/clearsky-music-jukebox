@@ -23,6 +23,7 @@ import { applyPreset, filterPresets, smartPlaylists, useFilterPresets } from './
 import { usePresetRunner, removeFromPreset, usePresetTools } from './FilterSave';
 import { MissingFilter } from '@/proto/filters/MissingFilter';
 import { RemoteSection } from '@/together/ui/RemoteCard';
+import { YearCard } from '@/recap/YearCard';
 import '@/understand/ui/sound.css';
 import './playlists.css';
 
@@ -632,6 +633,7 @@ export function PlaylistsTab({ look = 'deck', folderPlace = 'after' }: { look?: 
       {m.ready && place === 'strip' && <FolderStrip m={m} />}
       {body}
       {m.ready && <QueueSec m={m} look={look} />}
+      <YearCard />
     </div>
   );
 }

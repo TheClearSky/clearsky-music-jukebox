@@ -91,3 +91,57 @@ test('each effect: neutral settings change nothing, and the others do what they 
   expect([by('freqShift').at[540] > 0.2, by('freqShift').at[340] < 0.01, by('freqShift', 1).at[340] > 0.2]).toEqual([true, true, true]);
   expect(by('pitchShift').at[880]).toBeGreaterThan(by('pitchShift').at[440] * 4);
 });
+
+test('every scene the chat can build: heard, about as loud as the song, and never broken', async ({ browser }) => {
+  one = await device(browser);
+  const got = await one.page.evaluate(async (src) => {
+    const { buildGraph } = await import(/* @vite-ignore */ `${src}player/graph/build.ts`);
+    const { SCENE_NAMES, wire } = await import(/* @vite-ignore */ `${src}chat/wire.ts`);
+    const { EMPTY, READY } = await import(/* @vite-ignore */ `${src}player/graph/ready.ts`);
+    const RATE = 48000, S = 4;
+    // A song in short, always the same: chords and a bass that move every quarter second, a beat, and soft pink noise.
+    // (steady tones would not do: an echo or a phaser cancels them in a way it never does with music)
+    const song = new AudioBuffer({ numberOfChannels: 2, length: RATE * S, sampleRate: RATE });
+    const roots = [220, 262, 196, 294, 247, 330, 175, 208, 233, 277, 311, 185, 220, 349, 165, 262];
+    for (let c = 0; c < 2; c++) {
+      const d = song.getChannelData(c);
+      let seed = 7 + c, pink = 0;
+      for (let n = 0; n < d.length; n++) {
+        const t = n / RATE, step = Math.floor(t * 4), at = t * 4 - step, f = roots[step], beat = Math.exp(-((t * 2) % 1) * 9);
+        seed = (seed * 16807) % 2147483647;
+        const white = seed / 1073741823 - 1;
+        pink = pink * 0.97 + white * 0.12;
+        const note = Math.min(1, at * 30) * Math.exp(-at * 1.5);
+        d[n] = 0.12 * Math.sin(Math.PI * 0.5 * f * t) + note * 0.05 * [1, 1.26, 1.5, 3, 5, 8].reduce((a, k, i) => a + Math.sin(2 * Math.PI * f * k * t + c * i) / (1 + i * 0.4), 0) + 0.12 * beat * white + 0.1 * pink;
+      }
+    }
+    const render = async (g: unknown) => {
+      const off = new OfflineAudioContext(2, RATE * S, RATE), s = off.createBufferSource(), b = buildGraph(off, g);
+      s.buffer = song;
+      await b.ready;
+      s.connect(b.input);
+      b.output.connect(off.destination);
+      s.start();
+      const o = await off.startRendering();
+      return [o.getChannelData(0), o.getChannelData(1)];
+    };
+    const loud = (d: Float32Array[]) => 10 * Math.log10(d.reduce((a, x) => a + x.subarray(RATE).reduce((p, y) => p + y * y, 0) / (x.length - RATE), 0) / 2);
+    const plain = await render(EMPTY), base = loud(plain);
+    const all: [string, unknown][] = [...SCENE_NAMES.map((s: string) => [s, wire(undefined, { scene: [s] }).graph]), ...READY.map((r: { graph: { name: string } }) => [`ready ${r.graph.name}`, r.graph])];
+    const out: { name: string; db: number; peak: number; diff: number; again: number }[] = [];
+    for (const [name, g] of all) {
+      const d = await render(g);
+      const again = await render(g); // (the same effects sound the same every time they are built)
+      out.push({ name, db: loud(d) - base, peak: Math.max(...d.map((x) => x.reduce((m, y) => Math.max(m, Math.abs(y)), 0))), diff: loud(d.map((x, c) => x.map((y, i) => y - plain[c][i]))) - base, again: loud(again) - base });
+    }
+    return out;
+  }, SRC);
+  console.log(got.map((x) => `${x.name.padEnd(18)} ${x.db.toFixed(1).padStart(6)} dB  peak ${x.peak.toFixed(2)}  change ${x.diff.toFixed(1)} dB`).join('\n'));
+  for (const x of got) {
+    expect([x.name, Number.isFinite(x.db), x.peak < 1.6]).toEqual([x.name, true, true]);
+    // (the ready-made ones are as they were picked: only not silent and not a shock)
+    expect(Math.abs(x.db), `${x.name}: ${x.db.toFixed(1)} dB against the song`).toBeLessThan(x.name.startsWith('ready') ? 11 : 4);
+    expect(Math.abs(x.again - x.db), `${x.name}: the same again`).toBeLessThan(1);
+    expect(x.diff, `${x.name} is heard`).toBeGreaterThan(-14);
+  }
+});

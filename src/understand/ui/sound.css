@@ -195,3 +195,7 @@
   .snd-deck-rank { position: absolute !important; right: 14px !important; top: 14px !important; translate: none !important; font-size: 40px !important; }
 }
 [data-motion='reduced'] .snd-deck-card, [data-motion='reduced'] .snd-deck-rank { animation: none; }
+/* the playing song's own menu key, right after the chip (phones have it in the bar's ⋯ menu) */
+.pb-nowwrap > .pb-dots { flex-shrink: 0; margin-left: -6px; }
+@container (max-width: 767px) { .pb-nowwrap > .pb-dots { display: none; } }
+@container (min-width: 768px) { .pb-nowwrap { flex-basis: 440px; } }

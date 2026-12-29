@@ -13,7 +13,7 @@ export type ReadResult = {
 export const MAX_TAG_READ_BYTES = 300 * 1024 * 1024;
 
 /** The longest string value among native tags with this id (yt-dlp writes DESCRIPTION twice: text, and text;url). */
-function nativeValue(meta: IAudioMetadata, id: string): string | null {
+function nativeValue(meta: Pick<IAudioMetadata, 'native'>, id: string): string | null {
   let best: string | null = null;
   for (const tags of Object.values(meta.native)) {
     for (const t of tags) {
@@ -21,6 +21,15 @@ function nativeValue(meta: IAudioMetadata, id: string): string | null {
     }
   }
   return best;
+}
+
+/** What the file says about the song. Files from yt-dlp keep the video's description under DESCRIPTION or SYNOPSIS
+ *  (Opus/Vorbis), or under ldes/desc (M4A, where the comment is only the page's address). */
+export function commentOf(meta: Pick<IAudioMetadata, 'common' | 'native'>): string | null {
+  const said = meta.common.comments?.map((x) => x.text).filter((t): t is string => Boolean(t)).join('\n') || nativeValue(meta, 'COMMENT');
+  if (said && !/^\s*https?:\/\/\S+\s*$/.test(said)) return said;
+  const told = ['LDES', 'DESC', 'DESCRIPTION', 'SYNOPSIS'].map((id) => nativeValue(meta, id)).find(Boolean);
+  return [said, told].filter(Boolean).join('\n') || null;
 }
 
 /**
@@ -55,12 +64,7 @@ export async function readTags(file: Blob): Promise<ReadResult> {
       date: c.date ?? nativeValue(meta, 'DATE'),
       genres: c.genres ?? [],
       lyrics: unsynced,
-      // Opus/Vorbis files from yt-dlp keep the video description under DESCRIPTION (and SYNOPSIS), not COMMENT.
-      comment:
-        c.comments?.map((x) => x.text).filter((t): t is string => Boolean(t)).join('\n') ||
-        nativeValue(meta, 'COMMENT') ||
-        nativeValue(meta, 'DESCRIPTION') ||
-        nativeValue(meta, 'SYNOPSIS'),
+      comment: commentOf(meta),
       purl: nativeValue(meta, 'PURL'),
       durationMs: Math.round((meta.format.duration ?? 0) * 1000),
     },
