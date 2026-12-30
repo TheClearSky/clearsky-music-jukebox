@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { analysePcm } from '@/analysis/analyse';
 import { isIndian } from '@/analysis/catchy/indian';
-import { pickMissing, withCatchy } from '@/analysis/catchy/pick';
+import { leadUp, pickMissing, withCatchy } from '@/analysis/catchy/pick';
 import { bestTwo } from '@/analysis/catchy/score';
 import type { SongAnalysis } from '@/analysis/model';
 import { prefs } from '@/prefs/prefs';
@@ -30,6 +30,16 @@ describe('the catchy part', () => {
     expect(withCatchy(a, song)).toBe(a);
     expect(JSON.stringify(a)).toBe(stored);
   });
+  it('the part has an end, each way its own; made before ends were known: used, and made again', () => {
+    const old = { ...base, catchy: { all: [60, 100], indian: [90, 30] } }, a = { ...old, catchy: { ...old.catchy, ends: { all: 84, indian: null } } };
+    const sections = [0, 36, 50].map((start) => ({ start, end: start + 10, label: 'verse' as const, group: 'A', loud: 0 }));
+    expect(withCatchy({ ...a, sections }, { title: 'x' }).entry).toEqual({ time: 60, kind: 'hook', conf: 1, end: 84, from: 36 });
+    // (no line near enough: 30 s before)
+    expect([leadUp([], 60), leadUp([], 40)]).toEqual([30, 0]);
+    expect(withCatchy(a, { title: 'x' }).hook!.end).toBe(84);
+    expect(withCatchy(a, { title: 'सुबह की रोशनी' }).entry.end).toBeUndefined();
+    expect([pickMissing(old), pickMissing(a)]).toEqual([true, false]);
+  });
   it('an analysis from before is used as it is, and marked to be made again', () => {
     expect(withCatchy(base, { title: 'x' })).toBe(base);
     expect(pickMissing(base)).toBe(true);
@@ -55,6 +65,8 @@ describe('the catchy part', () => {
     expect(a.catchy!.all).toHaveLength(2);
     for (const t of [...a.catchy!.all, ...a.catchy!.indian]) expect(t >= 0 && t < 100).toBe(true);
     expect(Math.abs(a.catchy!.all[0] - a.catchy!.all[1])).toBeGreaterThanOrEqual(20);
+    const end = a.catchy!.ends!.all;
+    if (end !== null) (expect(end - a.catchy!.all[0]).toBeGreaterThanOrEqual(8), expect(end - a.catchy!.all[0]).toBeLessThanOrEqual(48), expect(a.downbeats.some((d) => Math.abs(d - end) < 0.002)).toBe(true));
     expect(analysePcm(make(40), sr).catchy).toBeNull();
-  });
+  }, 30_000); // (two whole analyses: slow on a busy computer)
 });

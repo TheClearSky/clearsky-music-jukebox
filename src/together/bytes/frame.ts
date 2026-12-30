@@ -9,6 +9,8 @@
  * channel on a 1 MiB send and caps a message at 256 KiB (watch-together R2).
  */
 export const CHUNK_BYTES = 64 * 1024;
+/** What is sent at once: a request that is needed now waits for one of these. (CHUNK_BYTES is the most that is taken.) */
+export const SEND_BYTES = 16 * 1024;
 export const FRAME_HEADER = 16;
 export const FRAME_MAGIC = 0x4a420001; // 'JB' + format 1
 

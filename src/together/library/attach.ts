@@ -27,7 +27,7 @@ import { allows, canSearch, DEFAULT_SHARE_RULE, effectivePowers, hasP10, hasP11,
 import { coverThumb } from '../coverThumb';
 import { COVER_MAX, COVER_PX, createCovers } from './covers';
 import { createSongInfo } from './songInfo';
-import { headBytes, planAhead, SEEN_BUDGET, soundStart, type AheadHave } from './ahead';
+import { HEAD_S, headBytes, planAhead, SEEN_BUDGET, soundStart, type AheadHave } from './ahead';
 import { attachRemotePlay, type RemotePlay } from './remotePlay';
 import { attachSessionSync, rowWithSource, type SessionSync, type SourceState, type SyncLife } from './sync';
 import type { QueueEdit, QueueMsg } from './timeline';
@@ -1712,12 +1712,13 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       const st = bytes.hub.fetcher.stats(sid);
       if (st?.failed && Date.now() - (tried.get(sid) ?? 0) < 15_000) return none;
       const here = bytes.hub.fetcher.headHere(sid);
-      if (here > 0 && !heads.has(sid)) {
+      const known = bytes.headFor?.(sid, HEAD_S * 1.25 * Math.max(1, speedOf(rowWithSource(api.list().rows, sid)!) ?? 1)) ?? null;
+      if (here > 0 && known === null && !heads.has(sid)) {
         heads.set(sid, null);
         void bytes.hub.cache.get(sid, 0).then((b) => b && heads.set(sid, soundStart(b)), () => {});
       }
       const row = rowWithSource(api.list().rows, sid)!;
-      return { size: src.size, here, head: headBytes(src.size, row.ms, heads.get(sid) ?? null, speedOf(row) ?? 1), over: !!st && (st.complete || st.lost || st.full) };
+      return { size: src.size, here, head: known ?? headBytes(src.size, row.ms, heads.get(sid) ?? null, speedOf(row) ?? 1), over: !!st && (st.complete || st.lost || st.full) };
     };
     const look = () => {
       if (ended) return;
@@ -1751,7 +1752,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       const dur = line.row.ms / 1000;
       const speed = Math.max(1, speedOf(line.row) ?? 1);
       const h = bytes.held(sid, line.position, dur);
-      return !m || h.toEnd || h.ahead >= URGENT_S * speed ? null : Math.max(256 * 1024, Math.ceil(((URGENT_S * 1.25 * speed) / Math.max(1, dur)) * m.size));
+      return !m || h.toEnd || h.ahead >= URGENT_S * speed ? null : Math.max(bytes.hub.fetcher.index?.(sid) ? 64 * 1024 : 256 * 1024, Math.ceil(((URGENT_S * 1.25 * speed) / Math.max(1, dur)) * m.size));
     };
     // (help only: whatever goes wrong in it never reaches the queue or the player)
     let failed = false;

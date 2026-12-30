@@ -12,19 +12,20 @@ const PICKS = [
   ['indian', 'New + Indian', 'The same, and Indian songs by what was learned from Indian songs'],
 ] as const;
 
-/** The Queue card's Catchy mode (`dropMode` in the settings, as it was first called): the switch, how many bars, and what comes when. */
+/** The Queue card's Catchy mode (`dropMode` in the settings, as it was first called): the switch, when a song leaves, and what comes when. */
 export function DropRow() {
-  const { dropMode, dropBars, catchyPick } = usePrefs();
+  const { dropMode, dropBars, dropUntil, catchyPick } = usePrefs();
   return (
     <div className="dm">
-      <label className="dm-on" title="Songs start just before their catchiest part, play on for some bars, and blend into the next one">
+      <label className="dm-on" title="Songs start just before their catchiest part, play until it ends, and blend into the next one">
         <input type="checkbox" role="switch" className="px-switch" checked={dropMode} onChange={(e) => prefs.set({ dropMode: e.target.checked })} />
         <b>Catchy mode</b>
       </label>
       {dropMode ? (
         <>
-          <span className="dm-bars" role="group" aria-label="Bars after the catchy part starts">
-            {BARS.map((n) => <button key={n} type="button" aria-pressed={dropBars === n} onClick={() => prefs.set({ dropBars: n })}>{n}</button>)}
+          <span className="dm-bars" role="group" aria-label="When the next song comes in">
+            <button type="button" className="dm-end" title="The lines that lead up to the catchy part, and all of it" aria-pressed={dropUntil === 'end'} onClick={() => prefs.set({ dropUntil: 'end' })}>Whole part</button>
+            {BARS.map((n) => <button key={n} type="button" title={`${n} bars after the catchy part starts`} aria-pressed={dropUntil === 'bars' && dropBars === n} onClick={() => prefs.set({ dropUntil: 'bars', dropBars: n })}>{n}</button>)}
             <span>bars</span>
           </span>
           <span className="dm-bars dm-how" role="group" aria-label="How the catchy part is found">

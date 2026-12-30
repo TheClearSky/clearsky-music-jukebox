@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createOnce, kindOf } from '@/together/once';
-import { answerKey, createAnswers, createResend, RESEND_MS, RESEND_TRIES } from '@/together/resend';
+import { answerKey, createAnswers, createResend, keepFor, RESEND_MS, RESEND_TRIES } from '@/together/resend';
 
 /**
  * ANALYSIS.md X1 "drop" (2026-12-22): a guest's press lost on the way did nothing. A model of both request paths: a guest
@@ -56,6 +56,35 @@ function run(presses: { at: number; op: string }[], drop: (n: number) => boolean
   }
   return { applied, answered, sent: n, open: resend.waiting(), endedAt: now };
 }
+
+describe('a press made while the host is away (2026-12-30: phones that drop for some seconds)', () => {
+  const world = () => {
+    let now = 0, awayUntil = 0;
+    const timers: { at: number; run: () => void; off: boolean }[] = [];
+    const got: string[] = [], lost: string[] = [];
+    const r = createResend((ms, run) => { const t = { at: now + ms, run, off: false }; timers.push(t); return () => void (t.off = true); }, () => now < awayUntil);
+    let id = 0;
+    const press = (op: string) => { const me = ++id; const out = () => { if (now >= awayUntil) (got.push(op), r.answered(me)); }; out(); if (!got.length || now < awayUntil) r.sent(me, out, { keepMs: keepFor(op), kind: kindOf(op), lost: () => lost.push(op) }); };
+    const go = (to: number) => { for (;;) { timers.sort((a, b) => a.at - b.at); if (!timers.length || timers[0]!.at > to) break; const t = timers.shift()!; now = t.at; if (!t.off) t.run(); } now = to; };
+    return { r, got, lost, press, go, away: (ms: number) => (awayUntil = ms) };
+  };
+  it('a jump or a skip waits up to 20 s, Play and Pause a minute; then the person is told', () => {
+    for (const [op, away, arrives] of [['next', 5000, true], ['seek', 15_000, true], ['seek', 19_000, true], ['next', 30_000, false], ['pause', 50_000, true], ['play', 70_000, false]] as const) {
+      const w = world();
+      w.away(away);
+      w.press(op);
+      w.go(120_000);
+      expect({ op, away, got: w.got, lost: w.lost, open: w.r.waiting() }).toEqual({ op, away, got: arrives ? [op] : [], lost: arrives ? [] : [op], open: 0 });
+    }
+  });
+  it('only the newest of a kind is kept', () => {
+    const w = world();
+    w.away(9000);
+    for (const op of ['play', 'seek', 'pause', 'seek', 'play', 'pause']) w.press(op);
+    w.go(60_000);
+    expect(w.got.sort()).toEqual(['pause', 'seek']);
+  });
+});
 
 describe('a lost request is sent again (resend.ts, ANALYSIS.md X1 drop)', () => {
   it('one press: whichever single message is lost (the press, an answer, a resend), it is applied once and answered', () => {

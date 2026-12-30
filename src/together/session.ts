@@ -11,6 +11,7 @@ import { getSessionGovernor, getSessionPlayer } from '@/player/sessionTrack';
 import type { LibPower, Power } from './powers';
 import { sessionNotes } from './sessionNotes';
 import type { Handoff, HandOffFn, TabClaim } from './tabs';
+import { heard } from './heard';
 import { watchLifecycle } from './lifecycle';
 import { createKeepAwake, othersHere } from './keepAwake';
 import { BUILD, PROTO, VER_CHANNEL, VerSchema, verAnswer, verDue, type VerHeard, versionNotes } from './wire';
@@ -132,6 +133,11 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
     // their old connection to it: our own jb.rst ("restart too") from 0.0.2 days is gone.
     restart: () => room.restartTransport(),
     log: slog,
+    silentMs: () => heard.silent(l.role === 'guest' ? (l.hostId ? [l.hostId] : []) : [...l.guestsSeen]),
+    awayMs: role === 'guest' ? 3500 : 5000,
+    // The guest first; when its restart did not do it, this side's own try may be the stuck one (measured 2026-12-31: 10 s
+    // of nothing, then a path 1 s after the host's restart). The library repairs a path by itself within 4 s, mostly.
+    holdAwayMs: role === 'guest' ? 5000 : 8500,
     // A phone suspends a page in the background, so its link is usually dead when it comes back: try soon. A computer does
     // not; there "not direct" is nearly always a page that lags and heals by itself.
     holdMs: typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches ? 3000 : 10_000,
@@ -156,6 +162,7 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
   });
   const base = { room, ch, offs: [], timers: [], hostId: null, seenHost: false, hostLeft: false, guestsSeen: new Set<string>(), reconnector, verHeard: new Map<string, VerHeard>(), verSent: new Map<string, number>() };
   const l: Live = role === 'host' ? { ...base, ...hostParts() } : { ...base, ...guestParts() };
+  heard.clear();
   slog('session made', { role, build: buildName() });
   l.offs.push(room.subscribe(() => refresh()));
   // wire.ts: a member's version; one that has not been told yet gets this page's in return.

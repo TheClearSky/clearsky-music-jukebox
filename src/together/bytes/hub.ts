@@ -144,7 +144,7 @@ export class ByteHub {
       },
     });
     // (the server reads whole blocks, one at a time)
-    this.server.offerWith({ size: m.size, type: m.mime, slice } as unknown as Blob, { ...m, sid: wire }, !whole);
+    this.server.offerWith({ size: m.size, type: m.mime, slice } as unknown as Blob, { ...m, sid: wire }, !whole, this.fetcher.index(sid));
     return true;
   }
 

@@ -1,6 +1,6 @@
 import type { Track } from '@/library/model';
 import type { RateOwner } from '../rate';
-import { crossingInto, fadeIn, fadeOut, laterBar, leaveAt, match, ROLL, startOf, type SongMap } from './plan';
+import { crossingInto, fadeIn, fadeOut, laterBar, leaveAt, match, ROLL, startOf, trimFor, type Leave, type SongMap } from './plan';
 
 /**
  * Drop mode, the crossing itself. The player's own element stays the truth until the middle of a crossing; a second
@@ -8,13 +8,16 @@ import { crossingInto, fadeIn, fadeOut, laterBar, leaveAt, match, ROLL, startOf,
  *
  *   ~12 s before   open   the next song's file goes into the second element
  *   ~4 s before    roll   it plays unheard; its place is measured against ours and its speed nudged until the bars agree
- *   the bar line   cross  equal-power fade over 4 bars; the bass changes hands in the middle, and so does the player
+ *   the bar line   cross  4 bars (8 s at most): the old song loses its bass, then all but its top, and fades; the new one is
+ *                         whole from its first sound and as loud as the old one. The player changes hands in the middle
  *   after          glide  the new song eases back to its own tempo over 4 bars; the old element is emptied and waits
  *
  * A pause, a seek, another song, a changed queue or the switch: before the middle everything goes back to how it was,
  * after it the old song is simply cut. Nothing here ever leaves two songs playing.
  */
-export type Deck = { vol: GainNode; bass: BiquadFilterNode };
+/** `dry`, `mid`, `thin`: the song as it is, without its bass, only its top (they add up; else only `dry` is open). `power`: how
+ *  loud the song is now, before all of these. */
+export type Deck = { vol: GainNode; trim: GainNode; dry: GainNode; mid: GainNode; thin: GainNode; power(): number };
 export type Source = { url: string; revoke: () => void };
 export type BlendHost = {
   audio(): HTMLAudioElement | null;
@@ -26,7 +29,7 @@ export type BlendHost = {
   /** A second element with the player's own listeners (they only listen while it is the player's). */
   element(): HTMLAudioElement;
   on(): boolean;
-  bars(): number;
+  bars(): Leave;
   current(): Track | null;
   duration(): number;
   /** The song that comes by itself after this one, or null (the end, Repeat one). */
@@ -50,10 +53,15 @@ type Job = {
   out: number; start: number; ratio: number | null; len: number;
   /** AudioContext times: the crossing's start, middle and end (0 = not scheduled). */
   t0: number; mid: number; end: number; seeks: number;
+  /** Power measured while the next song runs unheard: [sum, count] of ours and of the next. */
+  a: [number, number]; b: [number, number];
 };
 
 const OPEN_AHEAD = 12;
-const BASS_CUT = -26;
+/** The top alone is quiet: a little more of it. */
+const THIN = 1.3;
+/** After the crossing the new song goes to its own loudness, seconds. */
+const TRIM_BACK = 8;
 
 export function createBlend(h: BlendHost) {
   const maps = new Map<string, SongMap | null | false>();
@@ -87,17 +95,18 @@ export function createBlend(h: BlendHost) {
     return m || null;
   }
 
-  const gains = (el: HTMLAudioElement | null, vol: number, bass: number, tau = 0.015) => {
+  /** Whole and at its own loudness; `vol` = heard or not. */
+  const gains = (el: HTMLAudioElement | null, vol: number, tau = 0.015) => {
     const d = el && h.deck(el), c = h.anyCtx();
     if (!d || !c) return;
-    for (const [p, v] of [[d.vol.gain, vol], [d.bass.gain, bass]] as const) {
+    for (const [p, v, t] of [[d.vol.gain, vol, tau], [d.trim.gain, 1, vol ? 0.5 : tau], [d.dry.gain, 1, tau], [d.mid.gain, 0, tau], [d.thin.gain, 0, tau]] as const) {
       p.cancelScheduledValues(0);
-      p.setTargetAtTime(v, c.currentTime, tau);
+      p.setTargetAtTime(v, c.currentTime, t);
     }
   };
   /** An element that plays no more: silent, empty, ready for the next time. */
   function empty(el: HTMLAudioElement, src: Source | null) {
-    gains(el, 0, 0, 0.005);
+    gains(el, 0, 0.005);
     el.pause();
     el.removeAttribute('src');
     el.load();
@@ -117,19 +126,19 @@ export function createBlend(h: BlendHost) {
     if (!j) return;
     h.log('drop: crossing called off', { why, swapped: j.swapped });
     empty(j.el, j.src); // (after the swap `el` is the old song's)
-    gains(h.audio(), 1, 0);
+    gains(h.audio(), 1);
   }
 
   /** The next song's tempo: its match, on top of what is left of ours easing back. */
   const follow = (j: Job) => h.spare.setMatch(j.ratio ? j.ratio * h.main.match : 1, 'drop: next deck', true);
 
   function begin(from: Track, to: Track, a: SongMap | null, b: SongMap | null, out: number) {
-    const start = startOf(b), ratio = start > 0.5 ? match(a, out, b, start) : null, el = idle ?? h.element();
+    const start = startOf(b, h.bars()), ratio = start > 0.5 ? match(a, out, b, start) : null, el = idle ?? h.element();
     idle = null;
     h.using(el);
     h.spare.setNudge(1, 'drop: next deck');
-    const j: Job = (job = { el, from, to, src: null, ready: false, rolling: false, swapped: false, out, start, ratio, len: crossingInto(a, out, b, start, ratio), t0: 0, mid: 0, end: 0, seeks: 0 });
-    gains(el, 0, BASS_CUT, 0.001);
+    const j: Job = (job = { el, from, to, src: null, ready: false, rolling: false, swapped: false, out, start, ratio, len: crossingInto(a, out, b, start, ratio), t0: 0, mid: 0, end: 0, seeks: 0, a: [0, 0], b: [0, 0] });
+    gains(el, 0, 0.001);
     h.log('drop: next song opens', { out, start, ratio });
     h.open(to).then(
       (src) => {
@@ -158,9 +167,9 @@ export function createBlend(h: BlendHost) {
 
   /** Where the next song should be now, in its own seconds. */
   const target = (j: Job, a: HTMLAudioElement) => j.start + (a.currentTime - j.out) * (j.ratio ?? speed(j.el) / speed(a));
-  /** Keep its bars on ours. Unheard it may jump; heard it is only ever eased. */
+  /** Keep its bars on ours. Unheard it may jump; heard it is only ever eased. Two songs that keep their own tempo have one bar line in common, the first: only the unheard run is steered. */
   function hold(j: Job, a: HTMLAudioElement, heard: boolean) {
-    if (!j.ratio || j.el.seeking || a.seeking || j.el.readyState < 3) return;
+    if ((!j.ratio && heard) || j.el.seeking || a.seeking || j.el.readyState < 3) return;
     const off = j.el.currentTime - target(j, a);
     if (!heard && Math.abs(off) > 0.18 && j.seeks < 4) {
       j.seeks++;
@@ -172,19 +181,33 @@ export function createBlend(h: BlendHost) {
     h.spare.setNudge(Math.abs(off) < 0.006 ? 1 : 1 - Math.max(-most, Math.min(most, off * 0.8)), 'drop: beat');
   }
 
-  /** The two fades and the bass, on the audio clock. */
+  function listen(j: Job, a: HTMLAudioElement) {
+    const A = h.deck(a), B = h.deck(j.el);
+    if (!A || !B || a.seeking || j.el.seeking || j.el.readyState < 3) return;
+    for (const [sum, d] of [[j.a, A], [j.b, B]] as const) (sum[0] += d.power()), sum[1]++;
+  }
+
+  /** The whole crossing, on the audio clock. */
   function schedule(j: Job, a: HTMLAudioElement, c: AudioContext) {
     const A = h.deck(a), B = h.deck(j.el);
     if (!A || !B) return cancel('no sound graph');
     const t0 = Math.max(c.currentTime + 0.01, c.currentTime + (j.out - a.currentTime) / speed(a)), len = j.len / speed(a);
     Object.assign(j, { t0, mid: t0 + len / 2, end: t0 + len });
-    for (const p of [A.vol.gain, B.vol.gain, A.bass.gain, B.bass.gain]) p.cancelScheduledValues(0);
+    const trim = trimFor(j.a[1] ? j.a[0] / j.a[1] : null, j.b[1] ? j.b[0] / j.b[1] : null, known(j.to), j.start);
+    if (!j.ratio) h.spare.setNudge(1, 'drop: next deck');
+    const line = (p: AudioParam, ...points: [number, number][]) => {
+      p.cancelScheduledValues(0);
+      p.setValueAtTime(points[0][1], points[0][0]);
+      for (const [t, v] of points.slice(1)) p.linearRampToValueAtTime(v, t);
+    };
+    for (const p of [A.vol.gain, B.vol.gain]) p.cancelScheduledValues(0);
     A.vol.gain.setValueCurveAtTime(fadeOut(), t0, len);
     B.vol.gain.setValueCurveAtTime(fadeIn(), t0, len);
-    const beat = Math.min(0.12, len / 32);
-    A.bass.gain.setTargetAtTime(BASS_CUT, j.mid - beat, beat);
-    B.bass.gain.setTargetAtTime(0, j.mid - beat, beat);
-    h.log('drop: crossing', { len, ratio: j.ratio, offMs: Math.round((j.el.currentTime - target(j, a)) * 1000) });
+    line(A.dry.gain, [t0, 1], [t0 + len / 4, 0]);
+    line(A.mid.gain, [t0, 0], [t0 + len / 4, 1], [j.mid, 0]);
+    line(A.thin.gain, [t0 + len / 4, 0], [j.mid, THIN]);
+    line(B.trim.gain, [t0, trim], [j.end, trim], [j.end + TRIM_BACK, 1]);
+    h.log('drop: crossing', { len, ratio: j.ratio, trim, offMs: Math.round((j.el.currentTime - target(j, a)) * 1000) });
   }
 
   function tick() {
@@ -213,7 +236,7 @@ export function createBlend(h: BlendHost) {
     const n = mapNow(to) || null, at = a.currentTime;
     if (!job) {
       const out = leaveAt(m || null, h.bars(), at + 1, h.duration());
-      tell(out === null ? null : { phase: m === null ? 'finding' : 'waiting', out, next: to.title, beat: !!match(m || null, out, n, startOf(n)) });
+      tell(out === null ? null : { phase: m === null ? 'finding' : 'waiting', out, next: to.title, beat: !!match(m || null, out, n, startOf(n, h.bars())) });
       if (out !== null && (out - at) / speed(a) < OPEN_AHEAD) begin(cur, to, m || null, n, out);
       return;
     }
@@ -226,7 +249,7 @@ export function createBlend(h: BlendHost) {
         k.el.currentTime = Math.max(0, target(k, a));
         k.el.play().catch(() => job === k && ((refused = to.trackKey), cancel('the next song did not start')));
       }
-      if (k.rolling) hold(k, a, false);
+      if (k.rolling) (hold(k, a, false), listen(k, a));
       if (left > 0.25) return;
       if (k.rolling && k.el.readyState >= 3 && !k.el.seeking) return schedule(k, a, c);
       if (left > 0.02) return;
@@ -254,8 +277,8 @@ export function createBlend(h: BlendHost) {
     /** Our element was moved by hand: a crossing that was near is off. */
     moved: () => void ((job || glide) && cancel('moved')),
     /** The start of a song in drop mode, from what is stored about it. */
-    start: async (t: Track) => startOf((known(t)?.rough ? null : known(t)) ?? (await ask(t))),
-    startNow: (t: Track) => startOf(known(t)),
+    start: async (t: Track) => startOf((known(t)?.rough ? null : known(t)) ?? (await ask(t)), h.bars()),
+    startNow: (t: Track) => startOf(known(t), h.bars()),
     busy: () => job !== null,
     /** The catchy part is found another way now: ask again. */
     forget: () => (maps.clear(), asked.clear()),

@@ -57,7 +57,8 @@ describe('M13 WP-E: scheduling maths', () => {
   it('lead = max(300 ms, 2 x the worst round trip), capped at 3 s; unknown round trips ignored', () => {
     expect(leadMs([])).toBe(LEAD_MIN_MS);
     expect(leadMs([10, 50, null])).toBe(300);
-    expect(leadMs([20, 210.4])).toBe(421);
+    expect(leadMs([20, 210.4])).toBe(310); // (the message needs half a round trip)
+    expect(leadMs([1572])).toBe(1672);
     expect(leadMs([5000])).toBe(3000);
     expect(leadMs([NaN, -3, undefined])).toBe(300);
     expect(leadMs([100], 0)).toBe(200);
@@ -231,7 +232,7 @@ function fakePlayer(clock: { now: number }, timers: Timer[]) {
 }
 type Timer = { at: number; fn: () => void };
 
-function world(guests: string[], opts: { gateMs?: number } = {}) {
+function world(guests: string[], opts: { gateMs?: number; held?: (id: string, pos: number) => { ahead: number; toEnd: boolean } } = {}) {
   const clock = { now: 1_000_000 };
   const timers: Timer[] = [];
   const sent: Timeline[] = [];
@@ -256,6 +257,7 @@ function world(guests: string[], opts: { gateMs?: number } = {}) {
       knobs: {},
       log: () => {},
       canFollow: () => true,
+      ...(opts.held ? { held: (_sid: string, pos: number) => opts.held!(id, pos) } : {}),
     };
     devices.set(id, { ...fp, fol: createFollower(deps) });
   };
@@ -303,6 +305,65 @@ describe('M13 WP-E: governor + followers (fake clock, fake players)', () => {
     await w.run(600);
     expect([...w.devices.values()].map((d) => d.f.inSession)).toEqual([true, true]);
     expect(w.gov.timeline().phase).toBe('idle');
+  });
+
+  it('a phone that froze holds nobody for the whole wait; one that still reports does', async () => {
+    for (const frozen of [true, false]) {
+      const w = world(['guest-a']);
+      await w.run(500);
+      const g = w.devices.get('guest-a')!;
+      g.f.loadMs = 60_000;
+      w.gov.setQueue(w.rows, 0);
+      if (frozen) g.fol.tick = () => {};
+      const t0 = w.clock.now;
+      while (w.gov.timeline().phase !== 'play' && w.clock.now - t0 < 12_000) await w.run(250);
+      const waited = w.clock.now - t0;
+      if (frozen) (expect(waited).toBeGreaterThan(4000), expect(waited).toBeLessThan(5500));
+      else expect(waited).toBeGreaterThan(7500);
+    }
+  });
+
+  it('a seek while a seek is under way: the newest place wins at once, and is asked for once', async () => {
+    const w = world(['guest-a']);
+    w.gov.setQueue(w.rows, 0);
+    await w.run(3000);
+    const g = w.devices.get('guest-a')!;
+    const seeks: number[] = [];
+    const was = g.p.syncSeek;
+    g.p.syncSeek = (s: number) => (seeks.push(s), was(s));
+    g.f.seeking = true;
+    for (const s of [40, 90, 120]) (w.gov.request('seek', s), await w.run(500));
+    expect(seeks).toEqual([40, 90, 120]);
+    g.f.seeking = false;
+    await w.run(2000);
+    expect(Math.abs(g.f.t - w.devices.get('host')!.f.t)).toBeLessThan(0.1);
+  });
+
+  it('a late phone jumps once, when the place is here; it plays on until then', async () => {
+    let end = 1e9;
+    const w = world(['guest-a'], { held: (id, pos) => (id === 'host' ? { ahead: 180 - pos, toEnd: true } : { ahead: Math.max(0, end - pos), toEnd: false }) });
+    w.gov.setQueue(w.rows, 0);
+    await w.run(5000);
+    const g = w.devices.get('guest-a')!, h = w.devices.get('host')!;
+    g.f.ready = false; // out of bytes for 5 s
+    await w.run(5000);
+    g.f.ready = true;
+    const at = g.f.t;
+    end = at + 1;
+    const before = g.fol.stats();
+    for (let i = 0; i < 40; i++) ((end += 0.5), await w.run(250)); // twice as fast as it plays
+    const s = g.fol.stats();
+    expect(s.seeks + s.catchUps - before.seeks - before.catchUps).toBeLessThanOrEqual(1);
+    expect(Math.abs(g.f.t - h.f.t)).toBeLessThan(0.1);
+    // The bytes never catch up: after 15 s it jumps all the same.
+    g.f.ready = false;
+    await w.run(6000);
+    g.f.ready = true;
+    end = g.f.t + 1;
+    for (let i = 0; i < 48; i++) ((end = g.f.t + 1), await w.run(250));
+    expect(h.f.t - g.f.t).toBeGreaterThan(4);
+    for (let i = 0; i < 24; i++) ((end = g.f.t + 1), await w.run(250));
+    expect(Math.abs(h.f.t - g.f.t)).toBeLessThan(0.3);
   });
 
   it('the host on Local: the mix goes on for the others, song after song, and back on Remote it joins where they are', async () => {

@@ -67,7 +67,7 @@ export async function analysisOf(t: Track): Promise<(SongAnalysis & { rough?: tr
   }
   q.enqueue([t.trackKey], { front: true });
   // (an older analysis serves until the new one is there)
-  return a && { ...a, rough: true };
+  return a && { ...withCatchy(a, t), rough: true };
 }
 
 /**

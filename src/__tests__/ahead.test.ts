@@ -299,13 +299,41 @@ describe('a jump to a part that is not here (the quick load)', () => {
     await owner.server.offer('song-few1', new Blob([bytesOf(4 * MB, 5)]), 'audio/mpeg');
     await recv.fetcher.open('song-few1', 'owner');
     await recv.fetcher.read('song-few1', 2 * MB, 10);
-    expect(gets.find((g) => g.prio === 0)).toMatchObject({ start: 2 * MB, end: 2 * MB + 384 * KB });
+    expect(gets.find((g) => g.prio === 0)).toMatchObject({ start: 2 * MB, end: 2 * MB + 320 * KB }); // (whole 64 KB blocks)
     need = null;
     await recv.fetcher.read('song-few1', 3 * MB, 10);
     expect(gets.at(-1)!.prio).toBeGreaterThan(0); // (enough is here: the rest waits its turn)
     recv.fetcher.end();
     owner.fetcher.end();
   });
+  it('back on a new channel, the first request lost: asked again within a second or so, and nothing is sent twice', async () => {
+    for (const lost of [true, false]) {
+      const owner = hub(), recv = hub({ fill: false });
+      const [a, b] = pair();
+      owner.addPeer('p', 'recv', a);
+      recv.addPeer('p', 'owner', b);
+      await owner.server.offer('song-back1', new Blob([bytesOf(2 * MB, 11)]), 'audio/mpeg');
+      await recv.fetcher.open('song-back1', 'owner');
+      await recv.fetcher.read('song-back1', 0, 10);
+      const had = recv.fetcher.stats('song-back1')!.bytes;
+      recv.removePeer('p');
+      owner.removePeer('p');
+      const reading = recv.fetcher.read('song-back1', MB, 10); // (it waits: there is no way to the owner)
+      const [c, d] = pair();
+      let gets = 0;
+      d.tamper = (x) => (typeof x === 'string' && JSON.parse(x).t === 'get' && ++gets === 1 && lost ? '{}' : x);
+      owner.addPeer('q', 'recv', c);
+      const t = performance.now();
+      recv.addPeer('q', 'owner', d);
+      await reading;
+      expect(performance.now() - t).toBeLessThan(2400);
+      expect(gets).toBe(lost ? 2 : 1);
+      await sleep(300);
+      expect(recv.fetcher.stats('song-back1')!.bytes - had).toBeLessThanOrEqual(MB);
+      recv.fetcher.end();
+      owner.fetcher.end();
+    }
+  }, 20_000);
   it('two slow lines that wait again and again do not stop a healthy one', async () => {
     // (each new short request used to begin a new turn before all others)
     const owner = hub();
@@ -341,7 +369,7 @@ describe('a jump to a part that is not here (the quick load)', () => {
     await recv.fetcher.open('song-once', 'owner'); // (it fills from the start at once)
     for (let at = 0; at < 3 * MB; at += 128 * KB) await recv.fetcher.read('song-once', at, 10);
     expect(gets.filter((g) => g.t === 'get' || g.t === 'cancel').length).toBe(1);
-    expect(gets.find((g) => g.t === 'prio')).toMatchObject({ prio: 0, until: 384 * KB });
+    expect(gets.find((g) => g.t === 'prio')).toMatchObject({ prio: 0, until: 320 * KB });
     expect(recv.fetcher.stats('song-once')!.bytes).toBe(3 * MB);
     recv.fetcher.end();
     owner.fetcher.end();

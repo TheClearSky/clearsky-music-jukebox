@@ -7,7 +7,7 @@
   --ck-line: rgb(217 169 60 / .38); --ck-soft: rgb(130 106 183 / .2); --ck-user: rgb(217 169 60 / .14);
   --ck-btn: #15112f; --ck-btn-line: rgb(217 169 60 / .5); --ck-gold: #d9a93c; --ck-gold-ink: #0b0a08;
 }
-:is(.ck-btn, .ck-chip, .ck-mini, .ck-undo, .ck-send, .ck-orb, .ck-tab, .ck-link, .ck-x):focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
+:is(.ck-btn, .ck-row, .ck-chip, .ck-mini, .ck-undo, .ck-send, .ck-orb, .ck-tab, .ck-link, .ck-x):focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
 
 /* ---------- the conversation ---------- */
 .ck-thread { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; color: var(--ck-ink); font-size: 14px; line-height: 1.45; }
@@ -35,10 +35,30 @@
 .ck-mini { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; color: var(--ck-head); border: 1px solid var(--ck-btn-line); background: var(--ck-btn); flex-shrink: 0; }
 .ck-mini:disabled { opacity: .5; }
 .ck-more { font-size: 12px; color: var(--ck-dim); padding: 2px 6px; }
-.ck-help { margin-top: 6px; display: grid; gap: 4px; font-size: 12.5px; }
-.ck-help div { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 10px; }
-.ck-help dt { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--ck-head); }
-.ck-help dd { color: var(--ck-dim); }
+/* what the chat can do: rows that can be tried */
+.ck-guide { display: grid; gap: 14px; margin-top: 10px; }
+.ck-guide-h { font: 600 18px/1.2 'Cormorant Garamond Variable', 'Cormorant Garamond', Georgia, serif; color: var(--ck-head); }
+.ck-guide-n { margin-top: 2px; font-size: 12.5px; color: var(--ck-dim); }
+.ck-guide ul { margin-top: 5px; border-top: 1px solid var(--ck-soft); }
+.ck-guide li { border-bottom: 1px solid var(--ck-soft); }
+.ck-row { display: grid; grid-template-columns: minmax(0, 11em) minmax(0, 1fr); gap: 2px 12px; width: 100%; padding: 6px 4px; text-align: left; font-size: 13px; line-height: 1.35; }
+.ck-row b { font-weight: 600; color: var(--ck-ink); overflow-wrap: anywhere; }
+.ck-row span { color: var(--ck-dim); }
+button.ck-row b { text-decoration: underline; text-decoration-color: var(--ck-btn-line); text-underline-offset: 3px; }
+button.ck-row:disabled { opacity: .5; }
+@media (hover: hover) { button.ck-row:not(:disabled):hover { background: var(--ck-soft); } }
+
+/* the list under a "/" */
+.ck-menu { position: fixed; inset: auto; margin: 0; padding: 0; flex-direction: column; overflow: hidden; border: 1.5px solid var(--ck-btn-line); border-radius: 6px; background: var(--ck-panel); color: var(--ck-ink); box-shadow: 0 20px 50px rgb(0 0 0 / .5); font-size: 13.5px; }
+.ck-menu:popover-open { display: flex; }
+.ck-menu-h { padding: 7px 12px 5px; font-size: 12px; color: var(--ck-dim); border-bottom: 1px solid var(--ck-soft); }
+.ck-opts { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.ck-opt { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; padding: 7px 12px; cursor: pointer; }
+.ck-opt b { font-weight: 600; }
+.ck-opt span { margin-left: auto; font-size: 12.5px; color: var(--ck-dim); text-align: right; }
+@media (hover: hover) { .ck-opt:hover { background: var(--ck-soft); } }
+.ck-opt[aria-selected='true'] { background: var(--ck-user); box-shadow: inset 3px 0 0 var(--ck-cap); }
+@media (pointer: coarse) { .ck-opt { padding-block: 11px; } .ck-row { padding-block: 10px; } }
 
 .ck-follow { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .ck-btn { padding: 5px 12px; border-radius: 6px; font-size: 13px; color: var(--ck-ink); background: var(--ck-btn); border: 1px solid var(--ck-btn-line); }
@@ -93,7 +113,7 @@
 
 /* ---------- b: a line in the title card + a paper strip ---------- */
 .ck-line { display: flex; align-items: center; gap: 8px; margin-top: 8px; width: min(440px, 100%); color: #0b0a08; }
-.ck-line-icon { display: grid; place-items: center; color: #8e1b1b; }
+.ck-line-icon { flex-shrink: 0; display: grid; place-items: center; color: #8e1b1b; }
 .ck-line-compose { flex: 1; padding: 0; border: 0; }
 .ck-line-compose input { padding: 6px 2px; border-radius: 0; background: transparent; border: 0; border-bottom: 2px solid #0b0a08; color: #0b0a08; font: 500 15px/1.2 var(--font-ui); }
 .ck-line-compose input::placeholder { color: #4b3d7a; }
@@ -114,6 +134,8 @@
 .ck-strip .ck-mode { padding: 0 14px 10px; margin: 0; }
 .ck-strip .ck-action { background: rgb(142 27 27 / .05); }
 @keyframes ck-drop { from { opacity: 0; transform: translateY(-8px); } }
+
+.ck-menu.is-paper { --ck-ink: #0b0a08; --ck-dim: #4b3d7a; --ck-cap: #8e1b1b; --ck-panel: #f4f1e8; --ck-soft: rgb(11 10 8 / .12); --ck-user: rgb(75 61 122 / .13); --ck-btn-line: #0b0a08; }
 
 /* ---------- c: bar button + side sheet ---------- */
 .pb-snd.ck-barbtn { display: none; }

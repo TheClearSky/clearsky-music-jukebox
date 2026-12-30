@@ -1,17 +1,18 @@
 import { blockCount, blockOf, blockSizeFor, blockSpan, manifestFor, MAX_BLOCK, MAX_BLOCKS, MIN_BLOCK, verifyBlock, type Manifest } from './blocks';
 import { HIGH_WATER, LOW_WATER, type ChannelLike } from './channel';
-import { CHUNK_BYTES, encodeFrame } from './frame';
-import { encodeByteMessage, type ByteMessage, type GetMessage } from './protocol';
+import { CHUNK_BYTES, encodeFrame, SEND_BYTES } from './frame';
+import { indexOfFile, type OggIndex } from './oggIndex';
+import { encodeByteMessage, packIndex, type ByteMessage, type GetMessage } from './protocol';
 
 /**
  * M13 WP-A, the OWNER side: serves byte ranges of the files this device offers to every receiver that asks.
  *
- *  - One scheduler for all receivers: round robin, one 64 KiB frame per receiver per turn (fair sharing of the
+ *  - One scheduler for all receivers: round robin, one frame per receiver per turn (fair sharing of the
  *    owner's uplink when several members fetch at once, EDGE-CASES M7); inside one receiver the lowest `prio` wins,
  *    then the newest request (a seek, prio 0, overtakes a prefetch or an older run at the next frame).
  *  - Backpressure per channel on `bufferedAmount` (high 4 MiB / low 1 MiB). With `adaptiveWater` the high mark
- *    follows ~1 s of the measured drain rate (min 256 KiB), so a seek on a slow link waits behind at most ~1 s of
- *    queued bytes instead of 4 MiB (MEASUREMENTS §1.3).
+ *    follows a quarter second of the measured drain rate (min 32 KiB; `shortQueue: false`: 1 s, min 256 KiB), so a seek on a
+ *    slow link does not wait behind what was queued before it (2026-12-30: 3.8 s of every seek at 80 KB/s).
  *  - Optional rate limits: per receiver and in total (token buckets).
  *  - Reads the file one block at a time (Blob.slice: a File from a folder is never copied whole).
  *  - M13 WP-G: `verifyOwn` checks each block it reads against the manifest, so a file that changed on this device is never
@@ -22,6 +23,10 @@ export type ServerOptions = {
   perPeerBps?: number | null;
   totalBps?: number | null;
   adaptiveWater?: boolean;
+  /** Queue little (default on). */
+  shortQueue?: boolean;
+  /** Send where each second is with the song (default on). */
+  sendIndex?: boolean;
   verifyOwn?: boolean;
   /** A receiver asks for this song (the owner may check that the file is still the same). */
   onServe?: (sid: string) => void;
@@ -31,7 +36,7 @@ export type ServerOptions = {
 };
 
 /** `part`: only some of its blocks are here (a song its owner left behind): the others are "not here", not a read error. */
-type Offer = { blob: Blob; manifest: Manifest; part?: boolean };
+type Offer = { blob: Blob; manifest: Manifest; part?: boolean; /** Made when somebody first asks for the song. */ index?: Promise<OggIndex | null> };
 type Job = { req: number; sid: string; next: number; end: number; prio: number; seq: number; buf: { start: number; bytes: Uint8Array } | null; at: number; sentFirst: boolean; /** Its priority holds up to this byte, then `low` again. */ until?: number; low?: number };
 type Bucket = { rate: number; tokens: number; last: number; cap: number };
 type PeerOut = {
@@ -44,13 +49,18 @@ type PeerOut = {
   low: number;
   drain: { t: number; acked: number; buffered: number; bps: number | null };
   onLow: () => void;
+  /** Songs whose index it has. */
+  told: Set<string>;
+  /** The requests it made on this channel: a repeat (its first copy was only slow) starts nothing twice. */
+  asked: Set<number>;
   /** When its turn before the others began, and when it last asked for one. */
   firstSince: number;
   firstSeen: number;
 };
 
 const now = () => performance.now();
-const START_HIGH = 256 * 1024;
+const START_HIGH = 32 * 1024;
+const LONG_HIGH = 256 * 1024;
 function bucket(rate: number | null | undefined): Bucket | null {
   if (!rate || rate <= 0) return null;
   const cap = Math.max(CHUNK_BYTES, rate / 4);
@@ -78,6 +88,8 @@ export class ByteServer {
   private total: Bucket | null;
   private perPeerBps: number | null;
   private readonly adaptive: boolean;
+  private readonly least: number;
+  private readonly frame: number;
   private running = false;
   private wakeUp: (() => void) | null = null;
   /** A wake that came while the loop was busy (reading a block): the loop looks again instead of sleeping. */
@@ -95,6 +107,9 @@ export class ByteServer {
     this.total = bucket(opts.totalBps);
     this.perPeerBps = opts.perPeerBps ?? null;
     this.adaptive = opts.adaptiveWater ?? true;
+    const short = opts.shortQueue ?? true;
+    this.least = short ? START_HIGH : LONG_HIGH;
+    this.frame = short ? SEND_BYTES : CHUNK_BYTES;
   }
 
   /** Offer a file under `sid`; hashes every block (the manifest). */
@@ -106,8 +121,8 @@ export class ByteServer {
     return manifest;
   }
   /** Offer with a manifest made elsewhere (tests: a lying manifest; later WP-C may hash once at share time). */
-  offerWith(blob: Blob, manifest: Manifest, part = false) {
-    this.offers.set(manifest.sid, { blob, manifest, part });
+  offerWith(blob: Blob, manifest: Manifest, part = false, index?: OggIndex | null) {
+    this.offers.set(manifest.sid, { blob, manifest, part, index: index === undefined ? undefined : Promise.resolve(index) });
   }
   manifest(sid: string): Manifest | null {
     return this.offers.get(sid)?.manifest ?? null;
@@ -155,14 +170,16 @@ export class ByteServer {
       key,
       chan,
       jobs: [],
+      told: new Set(),
+      asked: new Set(),
       firstSince: 0,
       firstSeen: -1e9,
       sent: 0,
       bucket: bucket(this.keyBps.has(key) ? this.keyBps.get(key) : this.perPeerBps),
       // Adaptive: start small (a cold channel drains slowly; a seek must not wait behind a queued megabyte), then
       // grow to ~1 s of the measured drain rate.
-      high: this.adaptive ? START_HIGH : HIGH_WATER,
-      low: this.adaptive ? START_HIGH / 4 : LOW_WATER,
+      high: this.adaptive ? this.least : HIGH_WATER,
+      low: this.adaptive ? this.least / 4 : LOW_WATER,
       drain: { t: now(), acked: 0, buffered: 0, bps: null },
       onLow: () => this.wake(),
     };
@@ -192,7 +209,7 @@ export class ByteServer {
     if (m.t === 'meta') {
       const o = this.offers.get(m.sid);
       if (!o) return void this.send(p, { t: 'err', v: 1, sid: m.sid, why: 'unknown' });
-      return void this.send(p, { t: 'manifest', v: 1, ...o.manifest });
+      return void this.describe(p, o);
     }
     if (m.t === 'cancel') {
       p.jobs = p.jobs.filter((j) => j.req !== m.req);
@@ -211,6 +228,18 @@ export class ByteServer {
     if (m.t === 'get') return this.onGet(p, m);
   }
 
+  /** The manifest, and once for each device the index with it (it asks again every 2 s until an answer comes). */
+  private async describe(p: PeerOut, o: Offer) {
+    const { sid } = o.manifest;
+    let ix: OggIndex | null = null;
+    if (this.opts.sendIndex !== false && !p.told.has(sid)) {
+      p.told.add(sid);
+      ix = await (o.index ??= indexOfFile(o.blob));
+      if (this.peers.get(p.key) !== p || this.offers.get(sid) !== o) return;
+    }
+    this.send(p, { t: 'manifest', v: 1, ...o.manifest, ...(ix ? { ix: packIndex(ix) } : {}) });
+  }
+
   /** Somebody waits: its turn before the others starts, unless it had one just now (a slow line asks again and again). */
   private wantsFirst(p: PeerOut) {
     const t = now();
@@ -226,7 +255,9 @@ export class ByteServer {
     if (m.start % block !== 0 || m.end > size || (m.end % block !== 0 && m.end !== size)) {
       return void this.send(p, { t: 'err', v: 1, req: m.req, sid: m.sid, why: 'bad-request' });
     }
-    p.jobs = p.jobs.filter((j) => j.req !== m.req);
+    if (p.asked.has(m.req)) return;
+    if (p.asked.size > 5000) p.asked.clear();
+    p.asked.add(m.req);
     p.jobs.push({ req: m.req, sid: m.sid, next: m.start, end: m.end, prio: m.prio, seq: ++this.seq, buf: null, at: now(), sentFirst: false });
     if (m.prio === 0) this.wantsFirst(p);
     this.log?.('bytes: serve get', { req: m.req, prio: m.prio, buffered: p.chan.bufferedAmount, high: Math.round(p.high), running: this.running });
@@ -252,7 +283,7 @@ export class ByteServer {
     else this.kicked = true;
   }
 
-  /** ~1 s of the measured drain rate (only while the queue is non-empty, so it measures the link, not us). */
+  /** So much of the measured drain rate (only while the queue is non-empty, so it measures the link, not us). */
   private adapt(p: PeerOut) {
     if (!this.adaptive) return;
     const t = now();
@@ -262,10 +293,10 @@ export class ByteServer {
     if (d.buffered > 0 && p.chan.bufferedAmount > 0) {
       const bps = ((acked - d.acked) * 1000) / (t - d.t);
       d.bps = d.bps === null ? bps : d.bps * 0.7 + bps * 0.3;
-      const high = Math.max(START_HIGH, Math.min(HIGH_WATER, d.bps));
-      if (Math.abs(high - p.high) > 64 * 1024) {
+      const high = Math.max(this.least, Math.min(HIGH_WATER, this.least === START_HIGH ? d.bps / 4 : d.bps));
+      if (Math.abs(high - p.high) > this.least / 4) {
         p.high = high;
-        p.low = Math.max(64 * 1024, high / 4);
+        p.low = high / 4;
         p.chan.bufferedAmountLowThreshold = p.low;
       }
     }
@@ -339,7 +370,7 @@ export class ByteServer {
             if (!p.jobs.includes(job)) continue; // cancelled while reading
           }
           const buf = job.buf!;
-          const n = Math.min(CHUNK_BYTES, job.end - job.next, buf.start + buf.bytes.byteLength - job.next);
+          const n = Math.min(this.frame, job.end - job.next, buf.start + buf.bytes.byteLength - job.next);
           const wait = Math.max(waitFor(p.bucket, n), waitFor(this.total, n));
           if (wait > 0) {
             minWait = Math.min(minWait, wait);

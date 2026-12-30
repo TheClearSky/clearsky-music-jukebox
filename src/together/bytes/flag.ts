@@ -23,6 +23,11 @@ export type Knobs = {
   /** Owner side: lower the send queue's high-water mark to ~1 s of the measured drain rate (default on; MEASUREMENTS
    *  §1.3 "keep the 4 MiB high-water mark LOWER on slow links"). Off = a fixed 4 MiB / 1 MiB. */
   adaptiveWater?: boolean;
+  /** Queue little on the owner's side, so that what is needed now goes out now (default on; both sides). */
+  shortQueue?: boolean;
+  /** Ogg Opus songs of others play through a view with a table of places in front (virtualWebm.ts): one read per seek
+   *  (default on; off also stops sending the table). */
+  virtualView?: boolean;
   /** Owner side: the verified block size of files this device offers (default 1 MiB, GAPS WP-A). Smaller = a seek on a
    *  slow uplink waits for less (a block is only handed to the player once its hash matches); bigger = fewer hashes. */
   blockBytes?: number;
@@ -60,6 +65,12 @@ export type Knobs = {
   /** A seek that had to wait for bytes lands far behind: once it plays steadily, re-aim with one more seek when it is
    *  this far off (s, default 0.2; 0 = off: the nudge closes it, ~10 s per 0.5 s). */
   syncReaimAbove?: number;
+  /** false: a late device jumps also to a place whose bytes are not here (until 2026-12-30). */
+  syncJoinHeld?: boolean;
+  /** ms without a report after which nobody waits for a device (0 = the whole wait). */
+  syncStaleMs?: number;
+  /** false: a seek waits for the one before it. */
+  syncNewestSeek?: boolean;
   /* M13 WP-G, the lifecycle rules (library/lifecycle.ts has the reasons) */
   /** Host: how long a dropped member's songs stay listed as away before they go (ms, default 30 000). */
   dropGraceMs?: number;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { barAt, crossing, crossingInto, fadeIn, fadeOut, laterBar, leaveAt, match, startOf, type SongMap } from '@/player/drop/plan';
+import { barAt, crossing, crossingInto, fadeIn, fadeOut, laterBar, leaveAt, match, startOf, trimFor, type SongMap } from '@/player/drop/plan';
 import { createBlend, type BlendHost } from '@/player/drop/blend';
 import { createRateOwner } from '@/player/rate';
 import { finish } from '@/player/playLog';
@@ -18,6 +18,26 @@ describe('drop mode: where a song starts and ends', () => {
     for (const n of [8, 16, 32]) expect(leaveAt(m, n, 50, 200)).toBe(60 + n * 2);
     expect(crossing(m, 92)).toBe(8);
   });
+  it('leaves where the catchy part ends, on the nearest bar line; 16 bars when no end is known', () => {
+    const m = song(120, 60), e = { ...m, entry: { ...m.entry, end: 83.2 } };
+    expect([leaveAt(e, 'end', 0, 200), leaveAt(m, 'end', 0, 200), leaveAt(e, 8, 0, 200)]).toEqual([84, 92, 76]);
+    // Past it: as late as a crossing fits.
+    expect(leaveAt(e, 'end', 100, 200)).toBe(leaveAt(e, 8, 100, 200));
+  });
+  it('the whole part starts with the lines that lead up to it; so many bars do not', () => {
+    const m = song(120, 60), e = { ...m, entry: { ...m.entry, end: 84, from: 33 } };
+    expect([startOf(e, 'end'), startOf(e, 8), startOf(m, 'end')]).toEqual([32, 50, 50]);
+    // Never so close that the crossing runs into the catchy part.
+    expect(startOf({ ...e, entry: { ...e.entry, from: 58 } }, 'end')).toBe(50);
+  });
+  it('the crossing brings the next song in there', async () => {
+    const b = song(120, 60), x = world(song(120, 60), { ...b, entry: { ...b.entry, end: 84, from: 32 } });
+    (x.w as { bars: number | 'end' }).bars = 'end';
+    await x.run(50);
+    expect([x.w.swaps, x.w.cur.trackKey]).toEqual([1, 'b']);
+    expect(x.w.main.currentTime - (32 + x.w.t - 42)).toBeLessThan(0.3);
+    expect(x.blend.info() === null || x.blend.info()!.out === null).toBe(true);
+  });
   it('an early drop: from the first bar line with room for the unheard run, else the first one', () => {
     expect(startOf(song(120, 12))).toBe(4);
     expect(startOf(song(120, 6))).toBe(0);
@@ -26,8 +46,8 @@ describe('drop mode: where a song starts and ends', () => {
   });
   it('slow bars: early enough that the crossing is over a whole bar before the drop', () => {
     const m = song(108, 60), bar = 240 / 108;
-    expect(60 - startOf(m)).toBeGreaterThanOrEqual(5 * bar - 0.06);
-    expect(crossing(m, 60)).toBeCloseTo(4 * bar, 5);
+    expect(60 - startOf(m)).toBeGreaterThanOrEqual(8 + bar - 0.06);
+    expect(crossing(m, 60)).toBe(8);
   });
   it('a drop that comes too early for a whole crossing gets a shorter one, never under two bars', () => {
     const a = song(120, 60), early = song(120, 12), first = song(120, 6);
@@ -60,9 +80,27 @@ describe('drop mode: where a song starts and ends', () => {
     expect(match(a, 92, null, 0)).toBeNull();
     expect(barAt(a, 0)).toBe(2);
   });
-  it('the two fades together keep the power', () => {
+  it('the fades: the new song is there early, never a hole and never more than 2.5 dB on top', () => {
     const i = fadeIn(), o = fadeOut();
-    for (let k = 0; k < i.length; k++) expect(i[k] ** 2 + o[k] ** 2).toBeCloseTo(1, 5);
+    expect([i[0], i[63], o[0]]).toEqual([0, 1, 1]);
+    expect(o[63]).toBeCloseTo(0, 6);
+    for (let k = 0; k < i.length; k++) (expect(i[k] ** 2 + o[k] ** 2).toBeGreaterThan(0.999), expect(i[k] ** 2 + o[k] ** 2).toBeLessThan(1.78));
+  });
+  it('four bars, 8 s at most, also when the beat is a guess', () => {
+    expect([crossing(song(120, 60), 76), crossing(song(80, 60), 76), crossing(song(120, 60, 200, { bpmConf: 0.1 }), 76), crossing(null, 0)]).toEqual([8, 8, 8, 5]);
+    expect(crossing(song(160, 60), 76)).toBeCloseTo(6, 5);
+  });
+  it('as loud as the song before it, by 4 dB at most, and only when both were really heard', () => {
+    const db = (x: number) => 20 * Math.log10(x);
+    expect(db(trimFor(0.01, 0.005, null, 30))).toBeCloseTo(3.01, 1);
+    expect(db(trimFor(0.1, 0.001, null, 30))).toBeCloseTo(4, 5);
+    expect(db(trimFor(0.001, 0.1, null, 30))).toBeCloseTo(-4, 5);
+    expect([trimFor(null, 0.1, null, 30), trimFor(0.1, 1e-9, null, 30)]).toEqual([1, 1]);
+    // Quiet before its start, 10 dB louder from there on: that is known from its own curve.
+    const m = song(120, 40, 200, { curveHz: 1, energy: Array.from({ length: 200 }, (_, i) => (i < 30 ? 0.5 : 0.75)) });
+    expect(db(trimFor(0.01, 0.001, m, 30))).toBeCloseTo(0, 5);
+    const quiet = song(120, 40, 200, { curveHz: 1, energy: Array.from({ length: 200 }, (_, i) => (i < 30 ? 0 : 0.75)) });
+    expect(trimFor(0.01, 0.001, quiet, 30)).toBe(1);
   });
 });
 
@@ -82,9 +120,9 @@ function world(a: SongMap | false, b: SongMap | false, opt: { slowOpen?: number;
   const maps: Record<string, SongMap | false> = { a, b }, asks: string[] = [], revoked: string[] = [], els: El[] = [new El()];
   const w = { t: 0, main: els[0], cur: A as Track, next: B as Track | null, on: true, swaps: 0, bars: 8, asleep: false, speed: 1 };
   let spare: El | null = null;
-  const param = () => ({ value: 1, events: [] as string[], cancelScheduledValues() {}, setTargetAtTime(v: number) { this.value = v; }, setValueCurveAtTime(c: Float32Array) { this.value = c[c.length - 1]; } });
-  const decks = new Map<El, { vol: { gain: ReturnType<typeof param> }; bass: { gain: ReturnType<typeof param> } }>();
-  const deck = (e: El) => decks.get(e) ?? (decks.set(e, { vol: { gain: param() }, bass: { gain: param() } }), decks.get(e)!);
+  const param = () => ({ value: 1, events: [] as string[], cancelScheduledValues() {}, setTargetAtTime(v: number) { this.value = v; }, setValueAtTime(v: number, t: number) { this.value = v; this.line = [[t, v]]; }, linearRampToValueAtTime(v: number, t: number) { this.value = v; this.line.push([t, v]); }, line: [] as [number, number][], setValueCurveAtTime(c: Float32Array) { this.value = c[c.length - 1]; } });
+  const decks = new Map<El, Record<'vol' | 'trim' | 'dry' | 'mid' | 'thin', { gain: ReturnType<typeof param> }> & { power(): number }>();
+  const deck = (e: El) => decks.get(e) ?? (decks.set(e, { vol: { gain: param() }, trim: { gain: param() }, dry: { gain: param() }, mid: { gain: param() }, thin: { gain: param() }, power: () => (e === els[0] ? 0.02 : 0.01) }), decks.get(e)!);
   const sound = () => ({ on: true, speed: w.speed, keepPitch: w.speed === 1 });
   const main = createRateOwner({ el: () => w.main, sound, log: () => {} }), sp = createRateOwner({ el: () => spare, sound, log: () => {} });
   const host = {
@@ -112,7 +150,29 @@ function world(a: SongMap | false, b: SongMap | false, opt: { slowOpen?: number;
   return { w, els, blend, run, asks, maps, T, revoked, deck, main, playing: () => els.filter((e) => !e.paused).length };
 }
 
+const whole = (d: Record<'trim' | 'dry' | 'mid' | 'thin', { gain: { value: number } }>) => [d.trim, d.dry, d.mid, d.thin].map((g) => g.gain.value);
 describe('drop mode: the crossing', () => {
+  it('the old song loses its bass in the first quarter and all but its top by the middle; the new one is whole and as loud', async () => {
+    const x = world(song(120, 60), song(90, 40));
+    await x.run(27.5);
+    const [a, b] = x.els.map((e) => x.deck(e)), t0 = a.dry.gain.line[0][0], at = (l: [number, number][]) => l.map(([t, v]) => [+(t - t0).toFixed(3), +v.toFixed(3)]);
+    expect(at(a.dry.gain.line)).toEqual([[0, 1], [2, 0]]);
+    expect(at(a.mid.gain.line)).toEqual([[0, 0], [2, 1], [4, 0]]);
+    expect(at(a.thin.gain.line)).toEqual([[2, 0], [4, 1.3]]);
+    expect(whole(b).slice(1)).toEqual([1, 0, 0]);
+    // Half as strong: 3 dB up for the crossing, then back to its own loudness over 8 s.
+    expect(at(b.trim.gain.line)).toEqual([[0, 1.414], [8, 1.414], [16, 1]]);
+  });
+  it('tempos that do not match: the new song still comes in on its own bar line, on ours', async () => {
+    const x = world(song(120, 60), song(90, 40)), start = startOf(song(90, 40));
+    let off: number | null = null;
+    await x.run(30, () => {
+      const [a, b] = x.els;
+      if (off === null && a.currentTime >= 76 && !b.paused) off = b.currentTime - start - (a.currentTime - 76);
+    });
+    expect(Math.abs(off!)).toBeLessThan(0.02);
+    expect(x.els[1].playbackRate).toBe(1);
+  });
   it('the bars agree while both are heard, the player changes in the middle, one song is left, its tempo comes back', async () => {
     const x = world(song(120, 60), song(126, 40)), off: number[] = [];
     await x.run(25.9);
@@ -135,7 +195,7 @@ describe('drop mode: the crossing', () => {
     await x.run(9);
     expect(x.w.main.playbackRate).toBe(1);
     expect(x.deck(x.w.main).vol.gain.value).toBeCloseTo(1, 5);
-    expect(x.deck(x.w.main).bass.gain.value).toBe(0);
+    expect(whole(x.deck(x.w.main))).toEqual([1, 1, 0, 0]);
   });
   for (const [what, act] of [
     ['a pause', (x: ReturnType<typeof world>) => x.w.main.pause()],
@@ -155,7 +215,7 @@ describe('drop mode: the crossing', () => {
         expect(x.playing()).toBe(what === 'a pause' ? 0 : goesOn ? 2 : 1);
         if (goesOn) return;
         const m = x.deck(x.w.main);
-        expect([x.w.main.paused, m.vol.gain.value, m.bass.gain.value]).toEqual([what === 'a pause', 1, 0]);
+        expect([x.w.main.paused, m.vol.gain.value, whole(m)]).toEqual([what === 'a pause', 1, [1, 1, 0, 0]]);
         expect(x.main.match).toBe(1);
       });
     }
@@ -182,7 +242,7 @@ describe('drop mode: the crossing', () => {
     x.w.asleep = true;
     x.blend.tick();
     const m = x.deck(x.w.main);
-    expect([x.playing(), m.vol.gain.value, m.bass.gain.value]).toEqual([1, 1, 0]);
+    expect([x.playing(), m.vol.gain.value, whole(m)]).toEqual([1, 1, [1, 1, 0, 0]]);
   });
   it('two crossings close together: nobody stays at a borrowed tempo', async () => {
     const x = world(song(130, 60), song(120, 40));

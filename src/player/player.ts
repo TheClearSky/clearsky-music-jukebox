@@ -377,6 +377,7 @@ function newElement(make?: HTMLVideoElement): HTMLAudioElement {
   });
   on('error', () => {
     audioLog.add('element error', { code: audio!.error?.code ?? null });
+    if (playPlain()) return;
     if (governed() && state.queue.current) {
       // M13 WP-E: this device can't play it; the session goes on without it (the sync engine stops asking for it).
       unplayableHere.add(state.queue.current);
@@ -385,6 +386,23 @@ function newElement(make?: HTMLVideoElement): HTMLAudioElement {
     songFailed(!audio!.paused);
   });
   return el;
+}
+
+/** A session song's view with the table of places did not play here: the file as it is, from the same place. */
+function playPlain(): boolean {
+  const t = state.session, el = audio;
+  if (!t || !el || !getSessionProvider()?.plain?.(t.sid)) return false;
+  const at = el.currentTime, on = !el.paused || state.playing, seq = loadSeq;
+  void sourceFor(t).then(
+    (src) => {
+      if (seq !== loadSeq) return src.revoke();
+      takeSource(el, src);
+      el.currentTime = at;
+      if (on) void el.play().catch(() => {});
+    },
+    () => seq === loadSeq && songFailed(on),
+  );
+  return true;
 }
 
 /** Songs in a row whose file could not be played (any sound clears it): a list of only such songs must come to a stop. */
@@ -455,16 +473,36 @@ function wakeContext(why: string, tries = 4) {
   ask(1);
 }
 
-/** Each element's way into the sound chain: its bass and its level (drop mode moves them; else they do nothing). */
+/** Each element's way into the sound chain: three ways side by side (whole, without the bass, only the top) and its level. Drop mode moves them; else only the first is open. */
 const decks = new WeakMap<HTMLAudioElement, Deck>();
 function deckOf(el: HTMLAudioElement): Deck | null {
   if (!ctx || !fx) return null;
   let d = decks.get(el);
   if (!d) {
-    d = { vol: ctx.createGain(), bass: ctx.createBiquadFilter() };
-    d.bass.type = 'lowshelf';
-    d.bass.frequency.value = 180;
-    ctx.createMediaElementSource(el).connect(d.bass).connect(d.vol).connect(fx.input);
+    const c = ctx, src = c.createMediaElementSource(el), meter = c.createAnalyser(), buf = new Float32Array(2048);
+    const gain = (v: number) => {
+      const g = c.createGain();
+      g.gain.value = v;
+      return g;
+    };
+    const cut = (hz: number) => {
+      const f = c.createBiquadFilter();
+      f.type = 'highpass';
+      f.frequency.value = hz;
+      f.Q.value = -3.01; // (dB: no bump at the edge)
+      return f;
+    };
+    meter.fftSize = 2048;
+    const power = () => {
+      meter.getFloatTimeDomainData(buf);
+      return buf.reduce((s, x) => s + x * x, 0) / buf.length;
+    };
+    d = { vol: gain(1), trim: gain(1), dry: gain(1), mid: gain(0), thin: gain(0), power };
+    src.connect(d.dry).connect(d.trim);
+    src.connect(cut(300)).connect(d.mid).connect(d.trim);
+    src.connect(cut(900)).connect(cut(900)).connect(d.thin).connect(d.trim);
+    d.trim.connect(d.vol).connect(fx.input);
+    src.connect(meter);
     decks.set(el, d);
   }
   return d;
@@ -885,7 +923,7 @@ export const blend = createBlend({
   deck: deckOf,
   element: newElement,
   on: () => dropOn() && !switching() && !state.session && fileSeq === loadSeq && !!tracker, // (no log row = the song is being changed)
-  bars: () => prefs.get().dropBars,
+  bars: () => (prefs.get().dropUntil === 'end' ? 'end' : prefs.get().dropBars),
   current: () => state.track,
   duration: () => state.duration,
   upcoming() {

@@ -171,7 +171,7 @@ export const LEAD_MIN_MS = 300;
 export const LEAD_MAX_MS = 3000;
 export function leadMs(rtts: readonly (number | null | undefined)[], min = LEAD_MIN_MS): number {
   const worst = Math.max(0, ...rtts.filter((r): r is number => typeof r === 'number' && Number.isFinite(r) && r >= 0));
-  return Math.round(Math.min(LEAD_MAX_MS, Math.max(min, 2 * worst)));
+  return Math.round(Math.min(LEAD_MAX_MS, Math.max(min, worst + 100)));
 }
 
 /** Where the timeline is at host time `hostNow` (ms), in song seconds. */
