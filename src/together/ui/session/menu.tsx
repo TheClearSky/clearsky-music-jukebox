@@ -2,6 +2,7 @@ import { collections } from '@/collections/collections';
 import { openDownload } from '@/download/open';
 import { openAbout } from '@/understand/ui/openAbout';
 import type { Track } from '@/library/model';
+import { localKey } from '@/library/localKey';
 import { libraryStore } from '@/library/store';
 import { openAddToPlaylist, toast } from '@/proto/kit';
 import { SESSION_FOLDER } from '@/player/sessionTrack';
@@ -26,7 +27,7 @@ export function offerAsk(lib: SessionLibrary, what: string) {
 }
 
 /** Same song in this device's own library, if it has one. */
-export const ownTrack = (trackKey: string): Track | null => libraryStore.get().tracks.find((t) => t.trackKey === trackKey && !t.unplayable) ?? null;
+export const ownTrack = (trackKey: string): Track | null => libraryStore.get().tracks.find((t) => t.trackKey === localKey(trackKey) && !t.unplayable) ?? null;
 
 /** A guest that just joined does not know its powers until the host's first word: wait for it instead of saying "no". */
 function whenKnown(lib: SessionLibrary, run: () => void) {

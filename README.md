@@ -41,7 +41,7 @@
 | 🌌 **A stage for the song** | A 3D Now Playing stage (turntable, orrery, constellation) that moves with the music: kicks, snares, hi-hats and swells each drive their own motion, coloured from the cover art. |
 | 🎚️ **Sound** | A ten-band equalizer, presets (Slow+reverb, Big hall, Lo-fi radio…), echo, reverb, speed and pitch with a keep-pitch lock. |
 | 🧩 **Advanced Effects** | Wire your own effects: 22 of them (delays, reverbs, crushers, wobbles, pitch), 8 ready-made ones to start from, saved by name. Or describe a sound (“underwater”, “robot in a church”) and it is wired for you, on your device. Heard at once, by everyone in a session, and in downloads. The editor is [react-blender-nodes](https://github.com/TheClearSky/react-blender-nodes). |
-| ⚡ **Drop mode** | Just the drops: every song starts 10 seconds before its drop, plays on for 8, 16 or 32 bars, and blends into the next one on the beat. |
+| ⚡ **Catchy mode** | Just the best parts: every song starts at least 10 seconds before its catchy part, plays on for 8, 16 or 32 bars, and blends into the next one on the beat. |
 | 🎆 **Your year** | Your year in music as a set of cards: minutes, top songs and artists, streaks, the hours you listen. Counted on your device. |
 | 👥 **Several artists** | Songs with more than one artist list each one, and each name opens its own page. |
 | 📻 **Songs like this** | "More like this" and an endless Song radio from any song, from the audio itself: tempo, loudness, brightness and timbre measured on your device. Optionally an AI model that hears mood and instruments, and search by description ("rainy night piano"). |

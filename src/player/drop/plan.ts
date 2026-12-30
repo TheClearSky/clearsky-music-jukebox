@@ -14,7 +14,7 @@ export const STRETCH = 0.12;
 /** Below this the beat found by the analysis is a guess. */
 const TRUST = 0.4;
 
-export type SongMap = Pick<SongAnalysis, 'bpm' | 'bpmConf' | 'downbeats' | 'entry' | 'durationSec'>;
+export type SongMap = Pick<SongAnalysis, 'bpm' | 'bpmConf' | 'downbeats' | 'entry' | 'durationSec'> & { /** A better one is on its way. */ rough?: boolean };
 
 const nearest = (list: readonly number[], t: number) => list.reduce((b, x, i) => (Math.abs(x - t) < Math.abs(list[b] - t) ? i : b), 0);
 const steady = (m: SongMap) => m.bpmConf >= TRUST && m.downbeats.length >= 12;
@@ -24,18 +24,29 @@ export function barAt(m: SongMap, t: number): number {
   return d.length >= 5 ? (d[i + 4] - d[i]) / 4 : 240 / (m.bpm || 120);
 }
 
-/** Where the song starts: the bar line nearest to 10 s before the drop. (Later than the very start, when it can be: the unheard run needs room.) */
+/** Where the song starts: the bar line at or before 10 s ahead of the drop, or earlier when its crossing and one bar more take longer. (Later than the very start, when it can be: the unheard run needs room.) */
 export function startOf(m: SongMap | null): number {
   if (!m || m.entry.kind === 'start') return 0;
-  const want = m.entry.time - LEAD;
+  const want = m.entry.time - Math.max(LEAD, crossing(m, m.entry.time) + barAt(m, m.entry.time));
   if (!m.downbeats.length) return Math.max(0, want);
-  const t = want <= 0 ? m.downbeats[0] : m.downbeats[nearest(m.downbeats, want)];
+  const t = want <= 0 ? m.downbeats[0] : (m.downbeats.filter((x) => x <= want + 0.05).at(-1) ?? m.downbeats[0]);
   if (t >= ROLL) return t;
   return m.downbeats.find((x) => x >= ROLL && x <= m.entry.time - 4) ?? Math.max(0, t);
 }
 
 /** How long the crossing takes, in seconds of the song that leaves: four bars, two when they are slow. */
 export const crossing = (m: SongMap | null, at: number) => (m && steady(m) ? barAt(m, at) * (barAt(m, at) * 4 <= 9 ? 4 : 2) : 5);
+
+/**
+ * The crossing between two songs: as long as the leaving one likes it, shorter (never under two bars) when the coming
+ * song's catchy part would start before it is over. `ratio`: how fast the coming song runs (null: its own speed).
+ */
+export function crossingInto(a: SongMap | null, out: number, b: SongMap | null, start: number, ratio: number | null): number {
+  const len = crossing(a, out);
+  if (!b || b.entry.kind === 'start') return len;
+  const room = (b.entry.time - start - barAt(b, start)) / (ratio ?? 1), least = Math.min(len, a && steady(a) ? 2 * barAt(a, out) : len);
+  return Math.max(least, len > room ? len / 2 : len);
+}
 
 /**
  * When the song gives way, for one that is at `now`: N bars after the drop, or (when that has passed, or there is no

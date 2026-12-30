@@ -5,6 +5,7 @@ import { ByTag } from '../GuestTag';
 import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { memberCover, sessionCover } from '@/library/sessionCovers';
 import { groupArtists } from '@/library/ui/groups';
+import { localKey } from '@/library/localKey';
 import { useLibrary } from '@/library/store';
 import { VirtualList } from '@/library/ui/VirtualList';
 import { useTrack } from '@/player/player';
@@ -310,9 +311,9 @@ function WholeList({ member, name, q, rows, trackOf, onPlay, keys, onArtist, cov
       className="min-h-0 flex-1"
       itemKey={(s) => s.key}
       render={(s, i) => {
-        const v = byKey.get(s.key);
+        const v = byKey.get(localKey(s.key));
         if (v) return <SongRow t={trackOf(v)} index={i} onPlay={() => onPlay(v)} onArtist={onArtist} extra={keys(v)} lead={<ByTag parts={v.parts} />} tail=" · in the remote mix" />;
-        return <SongRow t={{ ...wholeTrack(member, name, s), coverId: covers.get(s.key) ?? memberCover(member, s.key) }} index={i} onPlay={() => add(s)} lead={<span className="px-qtag">{asked.has(s.key) ? 'Asked' : 'Tap to ask'} ·</span>} />;
+        return <SongRow t={{ ...wholeTrack(member, name, s), coverId: covers.get(localKey(s.key)) ?? memberCover(member, s.key) }} index={i} onPlay={() => add(s)} lead={<span className="px-qtag">{asked.has(s.key) ? 'Asked' : 'Tap to ask'} ·</span>} />;
       }}
     />
   );

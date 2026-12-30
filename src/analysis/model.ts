@@ -52,6 +52,9 @@ export type SongAnalysis = {
   drops: Drop[];
   /** Start of the first full chorus, seconds (null when no chorus was found). */
   chorusEntry: number | null;
-  /** Where drop mode lands: the main drop, else the chorus entry, else the song start. */
-  entry: { time: number; kind: 'drop' | 'chorus' | 'start'; conf: number };
+  /** Where drop mode lands: the main drop, else the chorus entry, else the song start. (`hook`: only from catchy/pick.ts, never stored.) */
+  entry: { time: number; kind: 'drop' | 'chorus' | 'start' | 'hook'; conf: number };
+  /** The catchy part by the two scorers (catchy/), seconds, the best place first. null: too short to have one; missing: an
+   * analysis from before there was a scorer (it is made again when the song's turn comes). */
+  catchy?: { all: number[]; indian: number[] } | null;
 };

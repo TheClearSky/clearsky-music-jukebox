@@ -51,7 +51,7 @@ export async function device(browser: Browser, opts?: BrowserContextOptions): Pr
 }
 
 /** These files become this device's library (a folder in the page's private storage, linked like a picked folder). */
-export async function songs(p: Page, files: string[]): Promise<void> {
+export async function songs(p: Page, files: string[], count = files.length): Promise<void> {
   await p.evaluate(() => {
     const i = document.createElement('input');
     i.type = 'file';
@@ -72,7 +72,7 @@ export async function songs(p: Page, files: string[]): Promise<void> {
     i.remove();
     await (await import(/* @vite-ignore */ src + 'library/store.ts')).library.linkFolder(d);
   }, SRC);
-  await expect.poll(() => p.evaluate(async (src) => (await import(/* @vite-ignore */ src + 'library/store.ts')).libraryStore.get().tracks.length, SRC), { timeout: 60_000 }).toBe(files.length);
+  await expect.poll(() => p.evaluate(async (src) => (await import(/* @vite-ignore */ src + 'library/store.ts')).libraryStore.get().tracks.length, SRC), { timeout: 60_000 }).toBe(count);
 }
 
 type Together = { role: string | null; view: string; direct: boolean; requests: number; link: string | null };

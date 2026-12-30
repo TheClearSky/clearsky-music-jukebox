@@ -612,7 +612,8 @@ function whose(n: NonNullable<TogetherState['now']>, guest: boolean): { words: s
   const inMix = !!lib && !!song;
   // (a host whose page waits for a tap says "not playing"; a song of the mix plays here all the same)
   const paused = n.playing || (inMix && playerStore.get().playing) ? '' : 'Paused · ';
-  if (lib && song && song.trackKey.slice(0, 200) === n.track?.id) return { words: `${paused}Remote mix`, parts: byParts(song.owner, song.by ?? song.owner, { me: lib.me(), nameOf: lib.nameOf, host: lib.people().find((p) => p.host)?.id }) };
+  // (each device has its own key for a song it owns: the words count too)
+  if (lib && song && (song.trackKey.slice(0, 200) === n.track?.id || (song.title.slice(0, 300) === n.track?.title && song.artist.slice(0, 300) === n.track.artist))) return { words: `${paused}Remote mix`, parts: byParts(song.owner, song.by ?? song.owner, { me: lib.me(), nameOf: lib.nameOf, host: lib.people().find((p) => p.host)?.id }) };
   return { words: guest ? `${paused}${n.playing ? `${n.host} is playing` : `${n.host}’s playlist`}` : `${paused}${n.playing ? 'You are playing' : 'Your playlist'}` };
 }
 
