@@ -2,6 +2,7 @@ import type { PeerRoom } from '@theclearsky/easy-peer-room';
 import { folderPermission } from '@theclearsky/easy-folder-management-ui';
 import type { Track } from '@/library/model';
 import { searchTracks, trackId } from '@/library/search';
+import { localKey, withLocalKeys } from '@/library/localKey';
 import { coverUrl, library, libraryDb, libraryStore, sessionFiles } from '@/library/store';
 import { rateTarget } from '@/player/rate';
 import { prefs } from '@/prefs/prefs';
@@ -455,7 +456,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       case 'wadd': {
         // Only a song of this library, only from a member this device lets search it; at most 20 cards wait.
         if (!consent.allows(m.from) && !(isHost && hostLetsSearch(m.from))) return;
-        const own = libraryStore.get().tracks.find((t) => t.trackKey === m.key && !t.unplayable);
+        const own = libraryStore.get().tracks.find((t) => t.trackKey === localKey(m.key) && !t.unplayable);
         if (!own) return;
         const a: AddAsk = { from: m.from, name: m.name, key: m.key, title: own.title.slice(0, 300) }; // (this library's own words: the asker could write anything)
         adds = [...adds.filter((x) => x.from !== a.from || x.key !== a.key), a].slice(-20);
@@ -470,7 +471,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       case 'wfind': {
         // The host forwards a Whole search; this device answers only for an asker it allowed (checked here too).
         if (!consent.allows(m.from)) return void toHost({ t: 'wfound', v: 1, id: m.id, songs: [], more: false, err: 'denied' });
-        const { songs, more } = searchOwnLibrary(m.q, new Set([...mine.values()].map((x) => x.key)));
+        const { songs, more } = searchOwnLibrary(m.q, new Set([...mine.values()].map((x) => localKey(x.key))));
         log('library: whole search answered', { results: songs.length, more });
         toHost({ t: 'wfound', v: 1, id: m.id, songs, more });
         return;
@@ -517,7 +518,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       byKey = { tracks, map: new Map() };
       for (const t of tracks) if (t.coverId && !byKey.map.has(t.trackKey.slice(0, 200))) byKey.map.set(t.trackKey.slice(0, 200), t);
     }
-    return byKey.map.get(key.slice(0, 200));
+    return byKey.map.get(localKey(key).slice(0, 200));
   };
   const smallCovers = new Map<string, Promise<string | null>>();
   const thumbOf = (coverId: string) => {
@@ -547,9 +548,9 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       const byKeyOnly = of.startsWith('|');
       const key = byKeyOnly ? of.slice(1) : rowsNow().find((r) => r.src.some((s) => s.sid === of))?.key;
       if (!key) return undefined;
-      const same = key.slice(0, 200);
+      const same = localKey(key).slice(0, 200);
       // Only what the asker can see anyway: a song this device shares, one in the host's playlist, or a library it may search.
-      const ok = [...mine.values()].some((m) => m.key.slice(0, 200) === same) || (byKeyOnly && (consent.allows(asker) || (isHost && (hostLetsSearch(asker) || inOwnQueue(same)))));
+      const ok = [...mine.values()].some((m) => localKey(m.key).slice(0, 200) === same) || (byKeyOnly && (consent.allows(asker) || (isHost && (hostLetsSearch(asker) || inOwnQueue(same)))));
       if (!ok) return undefined;
       const t = pictured(key);
       return t?.coverId ? thumbOf(t.coverId) : Promise.resolve(null);
@@ -557,7 +558,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     direct: (m) => room.isDirect(m),
   });
   // ── sections and lyrics of the song that plays, from a device that has it (songInfo.ts) ──
-  const ownSong = (key: string) => libraryStore.get().tracks.find((t) => t.trackKey === key && !t.unplayable);
+  const ownSong = (key: string) => libraryStore.get().tracks.find((t) => t.trackKey === localKey(key) && !t.unplayable);
   const info = createSongInfo({
     ownersOf: (sid) => {
       const online = room.getSnapshot().online;
@@ -1063,7 +1064,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         const st = target === me() && hostLetsSearch(who) ? 'on' : grants.state(who, target);
         if (st !== 'on' && !(target === me() && self)) return answer([], false, st === 'denied' ? 'denied' : st === 'asking' ? 'asking' : 'off');
         if (target === me()) {
-          const keys = new Set([...mine.values()].map((x) => x.key));
+          const keys = new Set([...mine.values()].map((x) => localKey(x.key)));
           const r = searchOwnLibrary(q, keys);
           return answer(r.songs, r.more);
         }
@@ -1352,7 +1353,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       dropMine(list);
       return gone;
     },
-    list: () => (index ? { rev: index.rev, total: index.total, rows: index.rows() } : cache),
+    list: () => (index ? { rev: index.rev, total: index.total, rows: withLocalKeys(index.rows()) } : { ...cache, rows: withLocalKeys(cache.rows) }),
     loadMore,
     async loadAll() {
       for (let i = 0; i < 10_000 && (await loadMore()); i++);
@@ -1386,7 +1387,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     async answerAdd(a, ok) {
       adds = adds.filter((x) => x !== a);
       notify();
-      const t = ok ? libraryStore.get().tracks.find((x) => x.trackKey === a.key && !x.unplayable) : null;
+      const t = ok ? libraryStore.get().tracks.find((x) => x.trackKey === localKey(a.key) && !x.unplayable) : null;
       return t ? api.shareTracks([t], undefined, a.from) : null; // (the one who asked is the one who added it)
     },
     head: () => head,
@@ -1398,7 +1399,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       const h = hostId();
       return Object.values(s.room?.members ?? {}).map((m) => ({ id: m.id, name: m.name, me: m.id === me(), host: m.id === h, online: m.id === me() || s.online.has(m.id) }));
     },
-    shared: () => new Map([...mine.values()].filter((m) => m.ok).map((m) => [m.key, m.row.sid])),
+    shared: () => new Map([...mine.values()].filter((m) => m.ok).map((m) => [localKey(m.key), m.row.sid])),
     may: (p) => isHost || !!(p === 'P10' ? head?.p10 : head?.p11),
     arrived(sid) {
       const st = mine.has(sid) ? null : bytes?.hub.fetcher.stats(sid);
@@ -1430,7 +1431,10 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     },
     mode: () => sync?.mode() ?? 'remote',
     setMode: async (m, resume) => sync?.setMode(m, resume),
-    line: () => sync?.line() ?? null,
+    line() {
+      const x = sync?.line();
+      return x ? { ...x, row: withLocalKeys([x.row])[0] } : null;
+    },
     request: (op, sec) => sync?.request(op, sec),
     synced: () => sync?.synced() ?? new Set(),
     forget(member) {
@@ -1674,7 +1678,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     if (by !== me() && (!s || sndStale.has(by))) void api.soundOf(by, SND_NOW);
     return s ? rateTarget({ on: s.on !== false, speed: Number(s.speed) || 1, keepPitch: s.keepPitch }).rate : null;
   };
-  const sync: SessionSync = attachSessionSync({ room, isHost, rows: () => api.list().rows, me, nameOf, knobs, log, life, local: opts.local, speedOf });
+  const sync: SessionSync = attachSessionSync({ room, isHost, rows: () => (index ? index.rows() : cache.rows), me, nameOf, knobs, log, life, local: opts.local, speedOf });
   if (sync) {
     const look = () => {
       const row = sync.mode() === 'remote' ? sync.line()?.row : undefined;

@@ -37,7 +37,7 @@ export const slimAnalysis = (a: SongAnalysis): NonNullable<InfoAnswer['a']> => (
   hook: a.hook && { start: r2(a.hook.start), end: r2(a.hook.end), conf: r2(a.hook.conf) },
   drops: a.drops.slice(0, 16).map((d) => ({ time: r2(d.time), conf: r2(d.conf), buildStart: d.buildStart === null ? null : r2(d.buildStart) })),
   chorus: a.chorusEntry === null ? null : r2(a.chorusEntry),
-  entry: { time: r2(a.entry.time), kind: a.entry.kind, conf: r2(a.entry.conf) },
+  entry: { time: r2(a.entry.time), kind: a.entry.kind === 'hook' ? 'chorus' : a.entry.kind, conf: r2(a.entry.conf) },
 });
 const fullAnalysis = (key: string, a: NonNullable<InfoAnswer['a']>): SongAnalysis => ({
   version: ANALYSIS_VERSION, trackKey: key, durationSec: a.dur, analysedAt: 0, ms: 0, bpm: a.bpm, bpmConf: 0, beats: [], downbeats: [], downbeatConf: 0, curveHz: 1, energy: [], bass: [],

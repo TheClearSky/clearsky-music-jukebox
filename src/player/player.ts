@@ -22,6 +22,7 @@ import {
 import {
   addOutcome, addUpNext, clearQueue, clearUpNext, comingUp, emptyQueue, extendList, isQueueTap, mapIds, migrateQueue, moveSongs, next, playAgain, playAll, playFrom, playNow, previous, promote, removeSongs,
   replaceUpcoming, setRepeat, setShuffle, skipMissing, undoEdit, updateMix, type ListOrigin, type QueueState, type RepeatMode, type Spot,
+  upcoming,
 } from './queue';
 
 /**
@@ -930,12 +931,26 @@ let dropTimer: ReturnType<typeof setInterval> | undefined;
 function dropClock() {
   const on = prefs.get().dropMode;
   if (on === !!dropTimer) return;
-  if (on) return void (dropTimer = setInterval(blend.tick, 100));
+  if (on) return void (dropTimer = setInterval(() => (blend.tick(), readyNext()), 100));
   clearInterval(dropTimer);
   dropTimer = undefined;
   blend.tick(); // (it sees that it is off, and puts everything back)
 }
 prefs.subscribe(dropClock);
+/** The next songs' catchy parts are found before they are needed; the rest of the library after them, once per visit. */
+let readied = '', restAsked = false;
+function readyNext() {
+  if (!dropOn() || !state.track) return;
+  const key = `${state.track.trackKey} ${prefs.get().catchyPick}`;
+  if (key === readied) return;
+  readied = key;
+  const all = tracksById(), rest = restAsked || prefs.get().catchyPick === 'old' ? [] : [...all.values()];
+  if (rest.length) restAsked = true;
+  const soon = [state.track, ...upcoming(state.queue, 20).map((id) => all.get(id))].filter((t): t is Track => !!t);
+  void import('@/analysis/analysisService').then((m) => m.prepareCatchy(soon, rest)).catch(() => {});
+}
+let pickedBy = prefs.get().catchyPick;
+prefs.subscribe(() => prefs.get().catchyPick !== pickedBy && ((pickedBy = prefs.get().catchyPick), blend.forget()));
 dropClock();
 
 /* RL-3 / I4: a missing song is skipped (it goes to Skipped, never Removed) and playback continues. The note is shown

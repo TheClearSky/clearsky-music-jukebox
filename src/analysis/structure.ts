@@ -299,6 +299,8 @@ const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 export const DROP_LABEL_CONF = 0.5;
 
 export type StructureResult = {
+  /** What was measured per bar (not saved; the catchy-part scorer reads it). */
+  bars: BarFeatures;
   sections: Section[];
   drops: Drop[];
   hook: { start: number; end: number; conf: number } | null;
@@ -390,6 +392,7 @@ export function analyseStructure(f: FrameFeatures, bars: Bars): StructureResult 
   const drops: Drop[] = dropC.map((d) => ({ time: tOf(d.bar), conf: Math.round(d.conf * 100) / 100, buildStart: d.buildBar !== null ? tOf(d.buildBar) : null }));
   const firstChorus = sections.find((s) => s.label === 'chorus' && s.loud >= chorusLoud - 1.5) ?? sections.find((s) => s.label === 'chorus');
   return {
+    bars: bf,
     sections,
     drops,
     hook: hookBars ? { start: tOf(hookBars.bar), end: tOf(hookBars.bar + hookBars.len), conf: hookBars.conf } : null,

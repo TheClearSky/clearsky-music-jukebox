@@ -1,3 +1,5 @@
+import { barInputs } from './catchy/inputs';
+import { bestTwo, scoreBars } from './catchy/score';
 import { bpmOf, downbeatEvidence, downbeats, estimateTempo, onsetEnvelope, refineBeatTimes, trackBeats } from './beats';
 import { frameFeatures, toWorkingRate, WORK_SR, type FrameFeatures } from './features';
 import { ANALYSIS_VERSION, type SongAnalysis } from './model';
@@ -67,8 +69,17 @@ export function analysePcm(pcm: Float32Array, sampleRate: number, trackKey = '',
     chorusEntry: st.chorusEntry === null ? null : r3(st.chorusEntry),
     entry: { ...entry, time: r3(entry.time) },
   };
+  out.catchy = catchyOf(out, st.bars, Array.from(bars.start, r3), bars.barSec);
   if (opts.debug) out.debug = { ...st.debug, tempoSalience: r2(salience), beatStability: r2(stability), pulse: r2(pulse), halved: half, downbeatSwitches: db.switches };
   return out;
+}
+
+/** Up to this long a song plays whole. */
+const SHORT = 75;
+function catchyOf(a: SongAnalysis, bf: StructureResult['bars'], start: number[], barSec: number): SongAnalysis['catchy'] {
+  if (a.durationSec <= SHORT || start.length < 16) return null;
+  const x = barInputs(bf, { ...a, start, barSec });
+  return { all: bestTwo(start, scoreBars(x, 'all')), indian: bestTwo(start, scoreBars(x, 'indian')) };
 }
 
 /** True when the tracked beats are faster than 135 BPM and alternate strong / weak (ratio over 1.5). */

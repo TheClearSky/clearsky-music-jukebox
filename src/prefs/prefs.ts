@@ -31,6 +31,8 @@ export const PrefsSchema = z.object({
   /** Drop mode (player/drop): songs start before their drop and cross over to the next one this many bars after it. */
   dropMode: z.boolean().default(false),
   dropBars: z.union([z.literal(8), z.literal(16), z.literal(32)]).default(16),
+  /** How the catchy part is found: `old` = the drop, else the first chorus; `all` = the scorer; `indian` = the scorer, and its Indian twin for Indian songs. */
+  catchyPick: z.enum(['old', 'all', 'indian']).default('indian'),
   /** Playlists leave out the songs that are not on this device. */
   hideMissing: z.boolean().default(false),
 });

@@ -31,7 +31,7 @@ test('drop mode: starts before the drop, crosses on the beat (measured in the re
     for (const t of libraryStore.get().tracks) {
       const bpm = t.title.startsWith('Brass') ? +B : 120, bar = 240 / bpm;
       const beats = Array.from({ length: Math.floor((70 / bar) * 4) }, (_, i) => (i * bar) / 4);
-      await d.put('analysis', { version: ANALYSIS_VERSION, trackKey: t.trackKey, durationSec: 70, analysedAt: 1, ms: 1, bpm, bpmConf: 0.95, beats, downbeats: beats.filter((_: number, i: number) => i % 4 === 0), downbeatConf: 0.9, curveHz: 1, energy: [], bass: [], sections: [{ start: 0, end: 70, label: 'verse', group: 'A', loud: 0 }], hook: null, drops: [{ time: 7 * bar, conf: 1, buildStart: null }], chorusEntry: null, entry: { time: 7 * bar, kind: 'drop', conf: 1 } });
+      await d.put('analysis', { version: ANALYSIS_VERSION, trackKey: t.trackKey, durationSec: 70, analysedAt: 1, ms: 1, bpm, bpmConf: 0.95, beats, downbeats: beats.filter((_: number, i: number) => i % 4 === 0), downbeatConf: 0.9, curveHz: 1, energy: [], bass: [], sections: [{ start: 0, end: 70, label: 'verse', group: 'A', loud: 0 }], hook: null, drops: [{ time: 7 * bar, conf: 1, buildStart: null }], chorusEntry: null, entry: { time: 7 * bar, kind: 'drop', conf: 1 }, catchy: { all: [(t.title.startsWith('Brass') ? 13 : 7) * bar, 60], indian: [(t.title.startsWith('Brass') ? 13 : 7) * bar, 60] } });
     }
     prefs.set({ dropMode: true, dropBars: 8 });
   }, [SRC, B] as const);
@@ -110,4 +110,29 @@ test('drop mode: starts before the drop, crosses on the beat (measured in the re
   expect((await now()).at).toBeLessThan(2.5);
   expect(errors).toEqual([]);
   await p.context().close();
+});
+
+test('Catchy mode: a song analysed before there was a scorer starts from its old mark, and the new one is made quietly', async ({ browser }) => {
+  const D = join(import.meta.dirname, '.out', 'drop');
+  const { page: p, errors } = await device(browser);
+  await songs(p, [clicks(D, 'Dusty Clicks', 120, 900, 100), clicks(D, 'Early Clicks', 120, 900, 100), clicks(D, 'Faint Clicks', 120, 900, 100), clicks(D, 'Grand Clicks', 120, 900, 100)]);
+  await p.evaluate(async (src) => {
+    const { libraryStore, libraryDb } = await import(/* @vite-ignore */ `${src}library/store.ts`), { prefs } = await import(/* @vite-ignore */ `${src}prefs/prefs.ts`), { ANALYSIS_VERSION } = await import(/* @vite-ignore */ `${src}analysis/model.ts`);
+    const d = await libraryDb(), downbeats = Array.from({ length: 50 }, (_, i) => i * 2);
+    for (const t of libraryStore.get().tracks) await d.put('analysis', { version: ANALYSIS_VERSION, trackKey: t.trackKey, durationSec: 100, analysedAt: 1, ms: 1, bpm: 120, bpmConf: 0.95, beats: downbeats, downbeats, downbeatConf: 0.9, curveHz: 1, energy: [], bass: [], sections: [{ start: 0, end: 100, label: 'verse', group: 'A', loud: 0 }], hook: null, drops: [], chorusEntry: 40, entry: { time: 40, kind: 'chorus', conf: 1 } });
+    prefs.set({ dropMode: true, dropBars: 32 });
+  }, SRC);
+  await row(p, 'Dusty Clicks').click();
+  const at = () => p.evaluate(async (src) => (await import(/* @vite-ignore */ `${src}player/player.ts`)).playerStore.get().position as number, SRC);
+  await expect.poll(at, { timeout: 15_000 }).toBeGreaterThan(29);
+  // Every song, the playing one and those that come later, gets its new mark while the music goes on.
+  const made = () => p.evaluate(async (src) => ((await (await (await import(/* @vite-ignore */ `${src}library/store.ts`)).libraryDb()).getAll('analysis')) as { catchy?: { all: number[] } }[]).filter((a) => a.catchy?.all.length === 2).length, SRC);
+  await expect.poll(made, { timeout: 60_000 }).toBe(4);
+  // The three ways can be told apart and chosen.
+  await p.locator('.pb').getByRole('button', { name: /^Queue/ }).click();
+  const ways = p.getByRole('group', { name: 'How the catchy part is found' });
+  await expect(ways.getByRole('button', { name: 'New + Indian' })).toHaveAttribute('aria-pressed', 'true');
+  await ways.getByRole('button', { name: 'Before' }).click();
+  await expect(ways.getByRole('button', { name: 'Before' })).toHaveAttribute('aria-pressed', 'true');
+  expect(errors).toEqual([]);
 });

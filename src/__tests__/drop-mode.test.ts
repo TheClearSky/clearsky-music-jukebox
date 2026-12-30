@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { barAt, crossing, fadeIn, fadeOut, laterBar, leaveAt, match, startOf, type SongMap } from '@/player/drop/plan';
+import { barAt, crossing, crossingInto, fadeIn, fadeOut, laterBar, leaveAt, match, startOf, type SongMap } from '@/player/drop/plan';
 import { createBlend, type BlendHost } from '@/player/drop/blend';
 import { createRateOwner } from '@/player/rate';
 import { finish } from '@/player/playLog';
@@ -23,6 +23,18 @@ describe('drop mode: where a song starts and ends', () => {
     expect(startOf(song(120, 6))).toBe(0);
     expect(startOf(null)).toBe(0);
     expect(startOf(song(120, 60, 200, { downbeats: [] }))).toBe(50);
+  });
+  it('slow bars: early enough that the crossing is over a whole bar before the drop', () => {
+    const m = song(108, 60), bar = 240 / 108;
+    expect(60 - startOf(m)).toBeGreaterThanOrEqual(5 * bar - 0.06);
+    expect(crossing(m, 60)).toBeCloseTo(4 * bar, 5);
+  });
+  it('a drop that comes too early for a whole crossing gets a shorter one, never under two bars', () => {
+    const a = song(120, 60), early = song(120, 12), first = song(120, 6);
+    expect(crossingInto(a, 92, song(120, 60), 50, 1)).toBe(8);
+    expect(crossingInto(a, 92, early, startOf(early), 1)).toBe(4);
+    expect(crossingInto(a, 92, first, startOf(first), 1)).toBe(4);
+    expect(crossingInto(a, 92, null, 0, null)).toBe(8);
   });
   it('no drop and no chorus: the whole song, crossing at its end', () => {
     const m = song(120, 0, 200, { entry: { time: 0, kind: 'start', conf: 0 } });
@@ -175,7 +187,7 @@ describe('drop mode: the crossing', () => {
   it('two crossings close together: nobody stays at a borrowed tempo', async () => {
     const x = world(song(130, 60), song(120, 40));
     x.maps.c = song(150, 40); // (too far to match)
-    await x.run(29);
+    await x.run(31);
     expect([x.w.cur.trackKey, x.w.main.playbackRate > 1.05]).toEqual(['b', true]);
     x.w.next = x.T('c');
     await x.run(27);
@@ -186,7 +198,7 @@ describe('drop mode: the crossing', () => {
   it('while our song still eases back, the next one follows it', async () => {
     const x = world(song(130, 60), song(120, 40));
     x.maps.c = song(120, 40);
-    await x.run(29);
+    await x.run(31);
     x.w.next = x.T('c');
     const off: number[] = [];
     await x.run(27, () => {
@@ -210,6 +222,15 @@ describe('drop mode: the crossing', () => {
     const y = world(false, false);
     await y.run(2);
     expect(y.blend.info()?.phase).toBe('waiting');
+  });
+  it('a rough answer is used, asked for again, and gives way to the better one', async () => {
+    const x = world(song(120, 60), song(120, 40, 200, { rough: true }));
+    await x.run(1);
+    expect(await x.blend.start(x.T('b'))).toBe(30);
+    x.maps.b = song(120, 80);
+    expect(await x.blend.start(x.T('b'))).toBe(70);
+    await x.run(5);
+    expect(x.blend.startNow(x.T('b'))).toBe(70);
   });
   it('Repeat one: the start before the drop is known although nothing comes next', async () => {
     const x = world(song(120, 60), song(120, 40));

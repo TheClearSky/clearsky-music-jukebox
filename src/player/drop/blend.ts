@@ -1,6 +1,6 @@
 import type { Track } from '@/library/model';
 import type { RateOwner } from '../rate';
-import { crossing, fadeIn, fadeOut, laterBar, leaveAt, match, ROLL, startOf, type SongMap } from './plan';
+import { crossingInto, fadeIn, fadeOut, laterBar, leaveAt, match, ROLL, startOf, type SongMap } from './plan';
 
 /**
  * Drop mode, the crossing itself. The player's own element stays the truth until the middle of a crossing; a second
@@ -75,7 +75,7 @@ export function createBlend(h: BlendHost) {
   /** What is known of the song now; a missing answer is asked for again every 3 s (every 10 s when none is coming: a closed folder may open). */
   function mapNow(t: Track): SongMap | null | false {
     const have = maps.get(t.trackKey) ?? null;
-    if (!have && h.now() - (asked.get(t.trackKey) ?? -Infinity) > (have === false ? 10_000 : 3000)) void ask(t);
+    if ((!have || have.rough) && h.now() - (asked.get(t.trackKey) ?? -Infinity) > (have === false ? 10_000 : 3000)) void ask(t);
     return have;
   }
   const known = (t: Track) => maps.get(t.trackKey) || null;
@@ -128,7 +128,7 @@ export function createBlend(h: BlendHost) {
     idle = null;
     h.using(el);
     h.spare.setNudge(1, 'drop: next deck');
-    const j: Job = (job = { el, from, to, src: null, ready: false, rolling: false, swapped: false, out, start, ratio, len: crossing(a, out), t0: 0, mid: 0, end: 0, seeks: 0 });
+    const j: Job = (job = { el, from, to, src: null, ready: false, rolling: false, swapped: false, out, start, ratio, len: crossingInto(a, out, b, start, ratio), t0: 0, mid: 0, end: 0, seeks: 0 });
     gains(el, 0, BASS_CUT, 0.001);
     h.log('drop: next song opens', { out, start, ratio });
     h.open(to).then(
@@ -254,9 +254,11 @@ export function createBlend(h: BlendHost) {
     /** Our element was moved by hand: a crossing that was near is off. */
     moved: () => void ((job || glide) && cancel('moved')),
     /** The start of a song in drop mode, from what is stored about it. */
-    start: async (t: Track) => startOf(known(t) ?? (await ask(t))),
+    start: async (t: Track) => startOf((known(t)?.rough ? null : known(t)) ?? (await ask(t))),
     startNow: (t: Track) => startOf(known(t)),
     busy: () => job !== null,
+    /** The catchy part is found another way now: ask again. */
+    forget: () => (maps.clear(), asked.clear()),
     info: () => info,
     subscribe: (l: () => void) => (listeners.add(l), () => void listeners.delete(l)),
   };

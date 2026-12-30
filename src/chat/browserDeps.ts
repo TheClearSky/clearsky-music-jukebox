@@ -2,6 +2,7 @@ import { sessionLib } from '@/together/sessionLib';
 import { tempWhenHere } from '@/collections/tempWhenHere';
 import { tempPlaylists } from '@/collections/tempPlaylists';
 import { getAnalysis } from '@/analysis/cache';
+import { withCatchy } from '@/analysis/catchy/pick';
 import { collections } from '@/collections/collections';
 import { applyPreset, filterPresets } from '@/collections/filterPresets';
 import { playlistsView } from '@/collections/playlistsView';
@@ -89,7 +90,8 @@ export const browserDeps: ChatDeps = {
     return (await understanding.autoPlaylists()).map((l) => ({ name: l.name, keys: l.songs.map((s) => s.trackKey) }));
   },
   async hook(trackKey) {
-    const h = (await getAnalysis(await libraryDb(), trackKey))?.hook;
+    const t = libraryStore.get().tracks.find((x) => x.trackKey === trackKey), a = await getAnalysis(await libraryDb(), trackKey);
+    const h = (t ? withCatchy(a, t) : a)?.hook;
     return h && h.conf >= 0.5 ? h.start : null;
   },
   async sections(trackKey) {

@@ -1,6 +1,7 @@
 import { Disclosure } from '@/ui/Disclosure';
 import { fold } from '@/ui/motion';
 import { useEffect, useState } from 'react';
+import { localKey } from '@/library/localKey';
 import { library, libraryStore } from '@/library/store';
 import { toast } from '@/proto/kit';
 import { readLatencyMs, writeLatencyMs } from '../../bytes/flag';
@@ -83,7 +84,7 @@ function AddCard({ a }: { a: AddAsk }) {
   const share = async () => {
     if (!lib) return;
     setBusy(true);
-    const t = libraryStore.get().tracks.find((x) => x.trackKey === a.key && !x.unplayable);
+    const t = libraryStore.get().tracks.find((x) => x.trackKey === localKey(a.key) && !x.unplayable);
     if (t && libraryStore.get().folders.find((f) => f.id === t.folderId)?.access === 'prompt') await library.reconnect(t.folderId).catch(() => false);
     const r = await lib.answerAdd(a, true);
     const why = r?.refused[0];

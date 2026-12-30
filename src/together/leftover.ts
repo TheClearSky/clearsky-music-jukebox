@@ -1,6 +1,7 @@
 import { queueHistory, type OldQueue } from '@/collections/queueHistory';
 import { uniqueName } from '@/collections/filterPresets';
 import { infoFromKey } from '@/library/missing';
+import { localKey } from '@/library/localKey';
 import { library, libraryStore } from '@/library/store';
 import { trackId } from '@/library/search';
 import { player } from '@/player/player';
@@ -126,7 +127,7 @@ function remember(h: Held) {
 function trackOf(key: string, ready = false) {
   const { tracks, folders } = libraryStore.get();
   const access = new Map(folders.map((f) => [f.id, f.access]));
-  const copies = tracks.filter((t) => t.trackKey === key && !t.unplayable);
+  const copies = tracks.filter((t) => t.trackKey === localKey(key) && !t.unplayable);
   const now = copies.find((t) => access.get(t.folderId) === 'granted' || access.get(t.folderId) === 'session');
   return now ?? (ready ? undefined : copies.find((t) => access.get(t.folderId) === 'prompt'));
 }

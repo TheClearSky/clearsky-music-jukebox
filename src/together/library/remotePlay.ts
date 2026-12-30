@@ -1,3 +1,4 @@
+import { localKey } from '@/library/localKey';
 import { FLAT, SoundSchema, type Sound } from '@/player/sound';
 import { getSessionPlayer, SessionUnplayable, setSessionProvider, type OwnerSound, type SessionProvider, type SessionTrack, type UnplayableWhy } from '@/player/sessionTrack';
 import type { SessionBytes } from '../bytes/attach';
@@ -47,7 +48,7 @@ export const adderOf = (t: { owner: string; by?: string }) => t.by ?? t.owner;
 export function sessionTrackOf(row: LibRow, src: LibSource, ownerName: string): SessionTrack {
   return {
     sid: src.sid,
-    trackKey: row.key,
+    trackKey: localKey(row.key), // (likes, plays and measurements hang on this library's own key)
     title: row.title,
     artist: row.artist,
     featuring: row.ft ?? [],
