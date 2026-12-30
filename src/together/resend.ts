@@ -4,7 +4,8 @@
  *
  *   guest: keeps each request until the host answers it, and sends the SAME copy again (same page id and number) every
  *          RESEND_MS, at most RESEND_TRIES times. The host's once.ts drops a copy it already applied, so a resend can
- *          never act twice.
+ *          never act twice. While the host is not heard at all a copy costs no try: a press made while the line is down
+ *          is kept for `keepMs` and arrives when it is back. A newer press of its kind takes its place.
  *   host:  keeps the answers it sent lately; a repeat of a request it applied gets the same answer again (its answer may
  *          be what was lost). A repeat of a press that a newer one overtook gets nothing: the guest gives up after its
  *          tries, which is right (the newer press won).
@@ -14,6 +15,8 @@
 export const RESEND_MS = 2000;
 export const RESEND_TRIES = 3;
 const OPEN_MAX = 100;
+/** How long a press waits for a host that is away: Play and Pause a minute, the rest (a jump, the next song) 20 s. */
+export const keepFor = (op: string): number => (op === 'play' || op === 'pause' ? 60_000 : 20_000);
 
 type Schedule = (ms: number, run: () => void) => () => void;
 const timer: Schedule = (ms, run) => {
@@ -22,25 +25,31 @@ const timer: Schedule = (ms, run) => {
 };
 
 /** Guest: requests not answered yet. `again` sends the same copy once more. */
-export function createResend(schedule: Schedule = timer) {
-  const open = new Map<number, { again: () => void; left: number; cancel: () => void }>();
+export function createResend(schedule: Schedule = timer, away: () => boolean = () => false) {
+  const open = new Map<number, { again: () => void; left: number; waits: number; kind?: string; lost?: () => void; cancel: () => void }>();
   const arm = (id: number) => {
     const o = open.get(id);
     if (!o) return;
     o.cancel = schedule(RESEND_MS, () => {
       const x = open.get(id);
       if (!x) return;
-      if (x.left <= 0) return void open.delete(id);
-      x.left--;
+      const gone = away();
+      if (gone ? x.waits <= 0 : x.left <= 0) {
+        open.delete(id);
+        return gone ? x.lost?.() : undefined;
+      }
+      x.waits--;
+      if (!gone) x.left--;
       x.again();
       arm(id);
     });
   };
   return {
     /** A request went out (its first copy). */
-    sent(id: number, again: () => void) {
+    sent(id: number, again: () => void, how: { keepMs?: number; kind?: string; lost?: () => void } = {}) {
       open.get(id)?.cancel();
-      open.set(id, { again, left: RESEND_TRIES, cancel: () => {} });
+      if (how.kind) for (const [k, o] of open) if (o.kind === how.kind) (o.cancel(), open.delete(k));
+      open.set(id, { again, left: RESEND_TRIES, waits: Math.floor((how.keepMs ?? 0) / RESEND_MS), kind: how.kind, lost: how.lost, cancel: () => {} });
       arm(id);
       if (open.size > OPEN_MAX) {
         const first = open.keys().next().value as number;

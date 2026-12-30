@@ -1,7 +1,8 @@
 import { blockCount, blockOf, blockSpan, runsOf, verifyBlock, type Manifest } from './blocks';
 import type { SessionCache } from './cache';
 import type { Frame } from './frame';
-import type { ByteMessage } from './protocol';
+import { goodIndex, type OggIndex } from './oggIndex';
+import { unpackIndex, type ByteMessage } from './protocol';
 
 /**
  * M13 WP-A, the RECEIVER side: gets the blocks a reader needs from the song's owner, verifies each against the
@@ -28,6 +29,8 @@ export type Link = {
 };
 
 export type FetcherOptions = {
+  /** The owner queues little (server.ts), so a running fetch that is not close is worth stopping (default on). */
+  shortQueue?: boolean;
   fill?: boolean;
   stallMs?: number;
   metaRetryMs?: number;
@@ -60,8 +63,12 @@ type Run = {
   firstAt?: number;
 };
 /** A block this close to where the running fetch is comes by itself. */
-const NEAR_BYTES = 512 * 1024;
+const NEAR_BYTES = 128 * 1024;
+const NEAR_LONG = 512 * 1024;
 const LOST_RETRY_MAX_MS = 15_000;
+/** On a channel that has just opened: no byte came by then, the same request goes out again (ms after the first). */
+const AGAIN_MS = [1000, 2500];
+const NEW_LINK_MS = 3000;
 type Download = {
   sid: string;
   /** Who serves it now, and the song's id THERE (another owner of the same bytes shared it under its own sid). */
@@ -75,6 +82,8 @@ type Download = {
   /** How often in a row it said so (the pause before asking again doubles, up to LOST_RETRY_MAX_MS). */
   lostN: number;
   manifest: Manifest | null;
+  /** Where each second is, when its owner said so and it holds together. */
+  index: OggIndex | null;
   metaWaiters: { res: (m: Manifest) => void; rej: (e: Error) => void }[];
   metaTries: number;
   metaTimer: ReturnType<typeof setTimeout> | null;
@@ -101,6 +110,8 @@ export class ByteFetcher {
   private readonly runs = new Map<number, { dl: Download; run: Run }>();
   private reqSeq = 1;
   private readonly stallMs: number;
+  /** When the channel to each member last opened. */
+  private readonly upAt = new Map<string, number>();
   private readonly metaRetryMs: number;
   private readonly haveEveryMs: number;
   private haveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -171,6 +182,7 @@ export class ByteFetcher {
         lostAt: null,
         lostN: 0,
         manifest: null,
+        index: null,
         metaWaiters: [],
         metaTries: 0,
         metaTimer: null,
@@ -234,12 +246,15 @@ export class ByteFetcher {
     dl.fillPrio = 2;
     this.continueRun(dl);
   }
-  /** Bytes here from the start on, without a gap. */
+  /** Bytes here from the start on (of the sound, when that is known), without a gap. */
   headHere(sid: string): number {
     const m = this.downloads.get(sid)?.manifest;
     if (!m) return 0;
-    const i = this.cache.nextMissing(sid, 0);
+    const i = this.cache.nextMissing(sid, blockOf(this.index(sid)?.at ?? 0, m.block));
     return i < 0 ? m.size : i * m.block;
+  }
+  index(sid: string): OggIndex | null {
+    return this.downloads.get(sid)?.index ?? null;
   }
 
   /** M13 WP-G: from now on fetch `sid` from `source` (which calls it `wire`); every verified block stays. */
@@ -406,7 +421,7 @@ export class ByteFetcher {
       const at = blockOf(r.next, dl.manifest!.block);
       // The running fetch is nearly there: let it come, sooner if somebody waits. (Asking again would send twice what is
       // on its way already.)
-      if (i >= at && i < r.endBlock && (i - at <= 1 || (i - at) * dl.manifest!.block <= NEAR_BYTES)) return this.lift(dl, r, i, prio, few);
+      if (i >= at && i < r.endBlock && (i - at <= 1 || (i - at) * dl.manifest!.block <= (this.opts.shortQueue === false ? NEAR_LONG : NEAR_BYTES))) return this.lift(dl, r, i, prio, few);
       this.cancelRun(dl, 'seek');
     }
     this.startRun(dl, i, prio, few ? i + Math.max(1, Math.ceil(few / dl.manifest!.block)) : Infinity);
@@ -443,6 +458,7 @@ export class ByteFetcher {
     dl.run = run;
     dl.stats.runs++;
     this.runs.set(req, { dl, run });
+    if (performance.now() - (this.upAt.get(dl.source) ?? -Infinity) < NEW_LINK_MS) this.askAgain(dl, run, end);
     this.log('bytes: run', { sid: dl.sid.slice(0, 6), from: first, to: endBlock, prio });
   }
 
@@ -486,6 +502,11 @@ export class ByteFetcher {
         const { size, mime, block, hashes } = m;
         dl.manifest = { sid: dl.sid, size, mime, block, hashes };
         this.cache.open(dl.manifest);
+        const x = m.ix ? unpackIndex(m.ix) : null;
+        if (x && goodIndex(x, size)) {
+          dl.index = x;
+          dl.at = blockOf(x.at, block); // (the player needs nothing before the sound: no tags, no cover)
+        }
         for (const w of dl.metaWaiters.splice(0)) w.res(dl.manifest);
         this.continueRun(dl);
       }
@@ -651,6 +672,7 @@ export class ByteFetcher {
 
   /** A byte channel to `member` opened (first time, or again after a drop / restart): resume. */
   onLinkUp(member: string) {
+    this.upAt.set(member, performance.now());
     for (const dl of this.downloads.values()) {
       if (dl.source !== member || dl.failed) continue;
       dl.lostAt = null;
@@ -666,6 +688,18 @@ export class ByteFetcher {
         this.continueRun(dl);
       }
     }
+  }
+
+  /** A negotiated channel drops what is sent before the other side has made its end, and then nothing came until the run
+   *  counted as stalled, 10 s later (2026-12-31, a phone back on another network). The owner ignores a second copy. */
+  private askAgain(dl: Download, run: Run, end: number) {
+    const { req, next: start } = run;
+    for (const ms of AGAIN_MS)
+      setTimeout(() => {
+        if (dl.run !== run || run.firstAt || run.next !== start || !this.link.isOpen(dl.source)) return;
+        this.log('bytes: no answer yet, asked again', { sid: dl.sid.slice(0, 6), req });
+        this.link.send(dl.source, { t: 'get', v: 1, req, sid: dl.wire, start, end, prio: run.prio });
+      }, ms);
   }
 
   /** The channel `key` closed: its runs are gone (verified blocks stay; the partial block is dropped). */

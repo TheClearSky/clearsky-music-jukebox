@@ -8,7 +8,9 @@
 export const BLOCK_BYTES = 1024 * 1024;
 /** An ordinary song's block. Nothing of a block can play before all of it is here and checked: a seek into a part that is
  *  not here waits for one block, so a small one gets everybody going sooner. */
-export const SMALL_BLOCK = 128 * 1024;
+export const SMALL_BLOCK = 64 * 1024;
+/** Up to this size a file gets them; a bigger one starts at twice that. */
+const SMALL_FILE = 8 * 1024 * 1024;
 /** Small blocks only while the list of hashes stays short (it comes before the first byte). */
 const SOFT_BLOCKS = 512;
 /** The most blocks a manifest may list (its JSON stays under the byte channel's message cap). A file bigger than
@@ -28,7 +30,7 @@ export function blockSpan(i: number, size: number, block: number): [number, numb
 export const blockOf = (offset: number, block: number) => Math.floor(offset / block);
 
 export function blockSizeFor(size: number): number {
-  let b = SMALL_BLOCK;
+  let b = size <= SMALL_FILE ? SMALL_BLOCK : 2 * SMALL_BLOCK;
   while (blockCount(size, b) > SOFT_BLOCKS && b < BLOCK_BYTES) b *= 2;
   while (blockCount(size, b) > MAX_BLOCKS && b < MAX_BLOCK) b *= 2;
   return b;

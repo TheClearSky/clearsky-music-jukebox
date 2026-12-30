@@ -1,3 +1,4 @@
+import { endOf } from './catchy/end';
 import { barInputs } from './catchy/inputs';
 import { bestTwo, scoreBars } from './catchy/score';
 import { bpmOf, downbeatEvidence, downbeats, estimateTempo, onsetEnvelope, refineBeatTimes, trackBeats } from './beats';
@@ -79,7 +80,8 @@ const SHORT = 75;
 function catchyOf(a: SongAnalysis, bf: StructureResult['bars'], start: number[], barSec: number): SongAnalysis['catchy'] {
   if (a.durationSec <= SHORT || start.length < 16) return null;
   const x = barInputs(bf, { ...a, start, barSec });
-  return { all: bestTwo(start, scoreBars(x, 'all')), indian: bestTwo(start, scoreBars(x, 'indian')) };
+  const all = bestTwo(start, scoreBars(x, 'all')), indian = bestTwo(start, scoreBars(x, 'indian')), end = (t: number) => endOf(x, { ...a, start }, t);
+  return { all, indian, ends: { all: end(all[0]), indian: end(indian[0]) } };
 }
 
 /** True when the tracked beats are faster than 135 BPM and alternate strong / weak (ratio over 1.5). */

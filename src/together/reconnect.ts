@@ -7,6 +7,8 @@
  *  - one restart at a time: a second press while one runs gets the same promise;
  *  - the automatic try needs the page to have come back (`arm`), fires at most ONCE per arm, only while the path is not
  *    direct, only inside the arm window, and never sooner than `minGapMs` after the last restart of any kind;
+ *  - while the other side is not heard at all (`silentMs`), nothing is tried: it is away, and a try would be wasted. The moment
+ *    it is heard again allows one try by itself;
  *  - it first gives the old path `holdMs` to heal. A page that froze for some seconds (a busy computer, a covered window)
  *    reads "not direct" until the next heartbeat, 2 s later, and a restart then would throw a good link away
  *    (2026-12-19: "the disconnect was real").
@@ -28,6 +30,12 @@ export function createReconnector(deps: {
   armMs?: number;
   /** Not direct for this long before the automatic try (0 = at once). */
   holdMs?: number;
+  /** ms since the other side was last heard, on any way (null: not known). */
+  silentMs?: () => number | null;
+  /** The wait when the other side was away and is heard again: its path is dead then, more often than not. */
+  holdAwayMs?: number;
+  /** Silent for longer than this = away. */
+  awayMs?: number;
   later?: (cb: () => void, ms: number) => void;
 }) {
   const now = deps.now ?? Date.now;
@@ -41,6 +49,10 @@ export function createReconnector(deps: {
   let lastAt = -Infinity;
   let armedUntil = 0;
   let autoTries = 0;
+  const awayAfter = deps.awayMs ?? 5000;
+  /** Since when the other side is away (null = it is heard). */
+  let awaySince: number | null = null;
+  let hold = holdMs;
 
   function run(why: ReconnectWhy): Promise<ReconnectResult> {
     if (running) return running;
@@ -83,18 +95,33 @@ export function createReconnector(deps: {
     /** Called on every view change: fires the armed try once when the path is not direct. */
     check(notDirect: boolean): Promise<ReconnectResult> | null {
       const t = now();
-      if (!notDirect) badSince = null;
+      const quiet = deps.silentMs?.() ?? null;
+      if (notDirect && quiet !== null && quiet > awayAfter) {
+        if (awaySince === null) deps.log('reconnect: the other side is away, waiting for it');
+        awaySince ??= t - quiet;
+        badSince = null;
+        return null;
+      }
+      if (awaySince !== null) {
+        // Heard again. A restart made while it was away reached nobody: it does not count.
+        if (lastAt >= awaySince) lastAt = -Infinity;
+        awaySince = null;
+        if (notDirect) (armedUntil = Math.max(t, lastAt + minGap) + armMs), (hold = deps.holdAwayMs ?? holdMs);
+      }
+      if (!notDirect) (badSince = null), (hold = holdMs);
       if (!notDirect || armedUntil === 0) return null;
       if (badSince === null) {
         badSince = t;
-        if (holdMs > 0) later(() => void (badSince !== null && this.check(true)), holdMs + 50);
+        if (hold > 0) later(() => void (badSince !== null && this.check(true)), hold + 50);
       }
       // (a path that goes at the very end of the window still gets its wait)
-      if (t > armedUntil + (holdMs && holdMs + 100)) {
+      if (t > armedUntil + (hold && hold + 100)) {
         armedUntil = 0;
         return null;
       }
-      if (running || t - lastAt < minGap || t - badSince < holdMs) return null;
+      if (running || t - lastAt < minGap || t - badSince < hold) return null;
+      // (heard since the path went, or it may be away too and only not noticed yet)
+      if (quiet !== null && t - quiet <= badSince) return null;
       armedUntil = 0;
       autoTries++;
       return run('visible');

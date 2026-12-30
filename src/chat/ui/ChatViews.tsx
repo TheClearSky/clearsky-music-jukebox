@@ -1,6 +1,6 @@
 import { fold, pop, useBoth } from '@/ui/motion';
 import { useBack } from '@/lib/back';
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { prefs, usePrefs } from '@/prefs/prefs';
 import { useModelStatus } from '@/models/manager';
 import { formatDuration } from '@/lib/format';
@@ -11,6 +11,8 @@ import { chatModelSupport } from '../llm';
 import { CHAT_MODEL } from '../model';
 import { appChat, useChatVisible } from '../session';
 import type { SongLite } from '../tools';
+import type { Guide } from '../help';
+import type { Suggestion, Suggestions } from '../commands';
 import './chat.css';
 
 /**
@@ -49,6 +51,9 @@ const useOpen = () => useSyncExternalStore(chatUi.subscribe, chatUi.get);
 /** Focus requests for the composer (the A key while the chat is already open). */
 const focusListeners = new Set<() => void>();
 const requestFocus = () => focusListeners.forEach((l) => l());
+/** Words put into the text box, to be finished there (a row of an answer: "play …"). */
+const fillListeners = new Set<(text: string) => void>();
+const fillBox = (text: string) => fillListeners.forEach((l) => l(text));
 
 /** A (not while typing) opens the chat and puts the cursor in it. Only while the chat is shown. */
 function useAskKey(active: boolean) {
@@ -85,7 +90,7 @@ const SendIcon = ({ size = 18 }: { size?: number }) => (
 
 /* ---------------- the conversation ---------------- */
 
-const SUGGESTIONS = ['kuch chill bajao', 'play my liked songs next', 'skip to the chorus', "what's playing?", '/help'];
+const SUGGESTIONS = ['kuch chill bajao', 'play my liked songs next', 'skip to the chorus', 'what can you do?', 'what effects are there?'];
 
 function SongRows({ songs, chat, busy, more }: { songs: SongLite[]; chat: Chat; busy: boolean; more?: number }) {
   return (
@@ -156,6 +161,46 @@ function ActionCard({ m, chat }: { m: Extract<Msg, { role: 'action' }>; chat: Ch
   );
 }
 
+/** What the chat can do, or one part of it (help.ts): a row that can be tried is a button. */
+function GuideView({ g, chat, busy }: { g: Guide; chat: Chat; busy: boolean }) {
+  return (
+    <div className="ck-guide">
+      {g.sections.map((s) => (
+        <section key={s.title} aria-label={s.title}>
+          <h3 className="ck-guide-h">{s.title}</h3>
+          {s.note && <p className="ck-guide-n">{s.note}</p>}
+          <ul>
+            {s.rows.map((r) => (
+              <li key={r.name}>
+                {r.say || r.fill ? (
+                  <button type="button" className="ck-row" disabled={busy && !!r.say} onClick={() => (r.say ? void chat.send(r.say) : fillBox(r.fill!))}>
+                    <b>{r.name}</b>
+                    <span>{r.what}</span>
+                  </button>
+                ) : (
+                  <div className="ck-row">
+                    <b>{r.name}</b>
+                    <span>{r.what}</span>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+      {g.more && g.more.length > 0 && (
+        <div className="ck-follow">
+          {g.more.map((x) => (
+            <button key={x.say} type="button" className="ck-chip" disabled={busy} onClick={() => void chat.send(x.say)}>
+              {x.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Bubble({ m, chat, busy }: { m: Msg; chat: Chat; busy: boolean }) {
   if (m.role === 'user') return <p className="ck-user">{m.text}</p>;
   if (m.role === 'action') return <ActionCard m={m} chat={chat} />;
@@ -173,16 +218,7 @@ function Bubble({ m, chat, busy }: { m: Msg; chat: Chat; busy: boolean }) {
           {m.streaming && <span className="ck-caret" aria-hidden />}
         </p>
       )}
-      {m.help && (
-        <dl className="ck-help">
-          {m.help.map(([k, v]) => (
-            <div key={k}>
-              <dt>{k}</dt>
-              <dd>{v}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
+      {m.guide && <GuideView g={m.guide} chat={chat} busy={busy} />}
       {m.songs && m.songs.length > 0 && <SongRows songs={m.songs} chat={chat} busy={busy} />}
       {m.follow && m.follow.length > 0 && (
         <div className="ck-follow">
@@ -209,7 +245,12 @@ export function ChatThread({ last = false, className = '' }: { last?: boolean; c
   // Scroll only the thread itself (scrollIntoView would also scroll the page behind it on phones).
   useLayoutEffect(() => {
     const el = box.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    // A long answer is read from its start: the question stays on top.
+    const end = msgs[msgs.length - 1], asked = el.querySelectorAll('.ck-user');
+    const q = asked[asked.length - 1];
+    if (end?.role === 'bot' && end.guide && q) el.scrollTop += Math.min(0, q.getBoundingClientRect().top - el.getBoundingClientRect().top - 8);
   }, [msgs]);
   return (
     <div ref={box} className={`ck-thread ${className}`} role="log" aria-live="polite" aria-label="Conversation with the jukebox">
@@ -238,7 +279,7 @@ function ModeNote() {
   const p = usePrefs();
   const st = useModelStatus(CHAT_MODEL.id);
   const sup = chatModelSupport();
-  const text = p.chat && st.state === 'ready' && sup.ok ? `${CHAT_MODEL.name.replace(/^Chat model \(|\)$/g, '')} on this device` : 'Simple requests and /commands (chat model off)';
+  const text = p.chat && st.state === 'ready' && sup.ok ? `${CHAT_MODEL.name.replace(/^Chat model \(|\)$/g, '')} on this device` : 'Type / for commands (chat model off)';
   return (
     <p className="ck-mode" title={sup.reason ?? undefined}>
       {text} · {p.chatApproval === 'ask' ? 'asks before changing playback' : 'changes playback without asking'}
@@ -246,11 +287,81 @@ function ModeNote() {
   );
 }
 
-/** The input: Enter sends, ↑ recalls the last message, Esc calls onEscape. */
-export function Composer({ onEscape, autoFocus = false, placeholder = 'Ask the jukebox…', className = '', note = true, onSent, onOpen }: { onEscape?: () => void; autoFocus?: boolean; placeholder?: string; className?: string; note?: boolean; onSent?: () => void; onOpen?: () => void }) {
+/** The list under a "/" (commands, then what can follow one). In the top layer: neither the title card nor a sheet cuts it off. */
+function CommandMenu({ id, box, sug, at, paper, onPick }: { id: string; box: React.RefObject<HTMLInputElement | null>; sug: Suggestions; at: number; paper: boolean; onPick: (s: Suggestion) => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const both = useBoth(ref, pop);
+  useLayoutEffect(() => {
+    const el = ref.current, input = box.current;
+    if (!el || !input) return;
+    if (!el.matches(':popover-open')) el.showPopover?.();
+    const fit = () => {
+      const r = input.getBoundingClientRect(), v = window.visualViewport;
+      const top = v?.offsetTop ?? 0, bottom = top + (v?.height ?? window.innerHeight);
+      const under = bottom - r.bottom - 12, over = r.top - top - 12;
+      const down = under >= Math.min(300, over);
+      el.style.left = `${Math.max(8, r.left)}px`;
+      el.style.width = `${Math.min(Math.max(r.width, 300), window.innerWidth - Math.max(8, r.left) - 8)}px`;
+      el.style.maxHeight = `${Math.max(120, Math.min(360, down ? under : over))}px`;
+      el.style.top = down ? `${r.bottom + 6}px` : 'auto';
+      el.style.bottom = down ? 'auto' : `${window.innerHeight - r.top + 6}px`;
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    window.addEventListener('scroll', fit, true);
+    window.visualViewport?.addEventListener('resize', fit);
+    return () => {
+      window.removeEventListener('resize', fit);
+      window.removeEventListener('scroll', fit, true);
+      window.visualViewport?.removeEventListener('resize', fit);
+    };
+  }, [box]);
+  useLayoutEffect(() => {
+    const el = ref.current?.querySelector('.ck-opts');
+    const row = at >= 0 ? el?.children[at] : null;
+    if (!el) return;
+    if (!row) return void (el.scrollTop = 0);
+    const a = el.getBoundingClientRect(), b = row.getBoundingClientRect();
+    if (b.top < a.top) el.scrollTop -= a.top - b.top;
+    else if (b.bottom > a.bottom) el.scrollTop += b.bottom - a.bottom;
+  }, [at, sug]);
+  return (
+    <div ref={both} popover="manual" className={`ck-menu ${paper ? 'is-paper' : ''}`} onMouseDown={(e) => e.preventDefault()}>
+      <p className="ck-menu-h">{sug.head}</p>
+      <div id={id} role="listbox" aria-label="Commands" className="ck-opts">
+        {sug.items.map((x, i) => (
+          <div key={x.id} id={`${id}-${i}`} role="option" aria-selected={i === at} className="ck-opt" onClick={() => onPick(x)}>
+            <b>{x.label}</b>
+            <span>{x.hint}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** The input: "/" opens the commands (arrows, Tab, Enter, Esc), Enter sends, ↑ recalls the last message, Esc calls onEscape. */
+export function Composer({ onEscape, autoFocus = false, placeholder = 'Ask the jukebox…', className = '', note = true, paper = false, onSent, onOpen }: { paper?: boolean; onEscape?: () => void; autoFocus?: boolean; placeholder?: string; className?: string; note?: boolean; onSent?: () => void; onOpen?: () => void }) {
   const [s, chat] = useChatState();
   const [text, setText] = useState('');
   const input = useRef<HTMLInputElement>(null);
+  const menuId = useId();
+  const [focused, setFocused] = useState(false);
+  /** The text the menu was closed at (Esc): it opens again when that changes. */
+  const [shut, setShut] = useState<string | null>(null);
+  const [sel, setSel] = useState<{ text: string; at: number } | null>(null);
+  const sug = useMemo(() => (focused && text.startsWith('/') && shut !== text ? chat.suggest(text) : null), [chat, focused, shut, text]);
+  const at = !sug ? -1 : sel?.text === text ? Math.min(sel.at, sug.items.length - 1) : sug.lead ? 0 : -1;
+  useEffect(() => {
+    const f = (t: string) => {
+      setText(t);
+      const el = input.current;
+      el?.focus({ preventScroll: true });
+      requestAnimationFrame(() => el?.setSelectionRange(t.length, t.length));
+    };
+    fillListeners.add(f);
+    return () => void fillListeners.delete(f);
+  }, []);
   useEffect(() => {
     const f = () => input.current?.focus({ preventScroll: true });
     focusListeners.add(f);
@@ -258,12 +369,13 @@ export function Composer({ onEscape, autoFocus = false, placeholder = 'Ask the j
     return () => void focusListeners.delete(f);
   }, [autoFocus]);
   const streaming = s.msgs.some((m) => m.role === 'bot' && m.streaming);
-  const send = () => {
-    if (!text.trim() || s.busy) return;
-    void chat.send(text);
+  const send = (say = text) => {
+    if (!say.trim() || s.busy) return;
+    void chat.send(say);
     setText('');
     onSent?.();
   };
+  const pick = (x: Suggestion) => (x.run ? send(x.text) : (setText(x.text), input.current?.focus({ preventScroll: true })));
   return (
     <div className={`ck-compose ${className}`}>
       <div className="ck-compose-row">
@@ -271,9 +383,19 @@ export function Composer({ onEscape, autoFocus = false, placeholder = 'Ask the j
           ref={input}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          onFocus={onOpen}
+          onFocus={() => (setFocused(true), onOpen?.())}
+          onBlur={() => setFocused(false)}
           onClick={onOpen}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (sug) {
+              const n = sug.items.length;
+              if (e.key === 'ArrowDown') return void (e.preventDefault(), setSel({ text, at: (at + 1) % n }));
+              if (e.key === 'ArrowUp') return void (e.preventDefault(), setSel({ text, at: at <= 0 ? n - 1 : at - 1 }));
+              if (e.key === 'Tab' && !e.shiftKey && sug.items[Math.max(0, at)].text !== text) return void (e.preventDefault(), setText(sug.items[Math.max(0, at)].text));
+              if (e.key === 'Escape') return void (e.preventDefault(), e.stopPropagation(), setShut(text));
+              if (e.key === 'Enter' && at >= 0) return void (e.preventDefault(), pick(sug.items[at]));
+            }
             if (e.key === 'Enter') (e.preventDefault(), send());
             else if (e.key === 'Escape') (e.preventDefault(), e.stopPropagation(), onEscape?.());
             else if (e.key === 'ArrowUp' && !text) {
@@ -283,6 +405,11 @@ export function Composer({ onEscape, autoFocus = false, placeholder = 'Ask the j
           }}
           placeholder={placeholder}
           aria-label="Ask the jukebox"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={!!sug}
+          aria-controls={sug ? menuId : undefined}
+          aria-activedescendant={sug && at >= 0 ? `${menuId}-${at}` : undefined}
           enterKeyHint="send"
           autoComplete="off"
         />
@@ -291,11 +418,12 @@ export function Composer({ onEscape, autoFocus = false, placeholder = 'Ask the j
             <span className="ck-stop" aria-hidden />
           </button>
         ) : (
-          <button type="button" className="ck-send" onClick={send} disabled={!text.trim() || s.busy} aria-label="Send">
+          <button type="button" className="ck-send" onClick={() => send()} disabled={!text.trim() || s.busy} aria-label="Send">
             <SendIcon />
           </button>
         )}
       </div>
+      {sug && <CommandMenu id={menuId} box={input} sug={sug} at={at} paper={paper} onPick={pick} />}
       {note && <ModeNote />}
     </div>
   );
@@ -357,7 +485,7 @@ export function ChatAskLine() {
       <span className="ck-line-icon" aria-hidden>
         <AskIcon size={18} />
       </span>
-      <Composer placeholder="Ask the jukebox… (A)" className="ck-line-compose" note={false} onEscape={() => chatUi.set(false)} onSent={() => chatUi.set(true)} onOpen={() => chatUi.set(true)} />
+      <Composer paper placeholder="Ask the jukebox, or type / … (A)" className="ck-line-compose" note={false} onEscape={() => chatUi.set(false)} onSent={() => chatUi.set(true)} onOpen={() => chatUi.set(true)} />
     </div>
   );
 }

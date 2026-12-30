@@ -1,3 +1,4 @@
+import { heard } from '../heard';
 import type { PeerRoom } from '@theclearsky/easy-peer-room';
 import { getSessionPlayer, setSessionGovernor, type GovernorOp, type SessionPlayer, type SessionTrack } from '@/player/sessionTrack';
 import { readLatencyMs, writeLatencyMs } from '../bytes/flag';
@@ -6,7 +7,7 @@ import { allows, effectivePowers, leastPower, POWER_INFO, type GuestAction } fro
 import type { Modes } from '../protocol';
 import { heldPress } from '../heldPress';
 import { createOnce, kindOf, pageId } from '../once';
-import { answerKey, createAnswers, createResend } from '../resend';
+import { answerKey, createAnswers, createResend, keepFor } from '../resend';
 import { guestNotices } from '../remote';
 import { LOST_SETTLE_MS, runOutAt, SKIP_LEAD_MS, type Held } from './lifecycle';
 import type { LibRow, LibSource } from './protocol';
@@ -51,8 +52,13 @@ export const HEARTBEAT_MS = 1000;
 export const REPORT_MS = 2000;
 /** A member's report older than this: it is not waited for at the gate. */
 export const ST_FRESH_MS = 6000;
+/** A device that waits reports every 2 s: silent for this long, its page is frozen, and nobody waits for it. */
+const STALE_MS = 4500;
+/** A late device plays on where it is until the place to jump to is here: at most this far behind (s), this long (ms). */
+const CATCH_UP_S = 30, CATCH_UP_MS = 15_000, CATCH_UP_AHEAD_S = 2;
 /** After a start or a seek, the controller waits this long before it judges the drift (the pipeline starting). */
 const SETTLE_MS = 400;
+const sidOf = (tl: Timeline | null) => tl?.row?.src[0]?.sid ?? null;
 /** A seek that lands further off than this (s) is re-aimed once (knob syncReaimAbove). */
 const REAIM_ABOVE_S = 0.2;
 
@@ -103,6 +109,20 @@ export function createFollower(d: FollowerDeps) {
   let afterSeek: number | null = null;
   /** The seek that is landing now is itself a re-aim. */
   let reaiming = false;
+  /** Late, with the bytes to catch up not here yet: since when. */
+  let lateSince: number | null = null;
+  /** The place the last seek was for (it may have landed on the song's end instead). */
+  let aimed: number | null = null;
+  /** Jump forward to `to` now? Not to bytes that still have to come: that is silence, and the next jump is late again. */
+  function canJump(tl: Timeline, from: number, to: number, dur: number): boolean {
+    const sid = sidOf(tl);
+    const now = d.localNow();
+    const h = sid && d.held && d.knobs.syncJoinHeld !== false && to > from && to - from <= CATCH_UP_S ? d.held(sid, to, dur > 0 ? dur : (tl.row?.ms ?? 0) / 1000) : null;
+    if (!h || h.toEnd || h.ahead >= CATCH_UP_AHEAD_S || (lateSince !== null && now - lateSince > CATCH_UP_MS)) return (lateSince = null), true;
+    if (lateSince === null) d.log('sync: late, plays on until the place to jump to is here', { byMs: Math.round((to - from) * 1000) });
+    lateSince ??= now;
+    return false;
+  }
   let playFailAt = -1e9;
   /** The browser refused to start the sound (no tap on this page yet): WP-G says so in the UI. */
   let refused = false;
@@ -118,7 +138,6 @@ export function createFollower(d: FollowerDeps) {
   const stats: FollowerStats = { nudges: 0, seeks: 0, reaims: 0, catchUps: 0, starts: 0, pauses: 0, late: [], lastDriftMs: null, maxAbsDriftMs: 0 };
 
   const offset = (m: { latency: number }) => latencySec(d.knobs.syncAutoLatency === false ? 0 : m.latency, d.latencyMs());
-  const sidOf = (tl: Timeline | null) => tl?.row?.src[0]?.sid ?? null;
   const cancelPending = () => {
     pendingStart?.cancel();
     pendingPause?.cancel();
@@ -248,7 +267,8 @@ export function createFollower(d: FollowerDeps) {
       cancelPending();
       if (!m.paused) p.syncPause();
       const target = cur.pos + off * rate;
-      if (!m.seeking && Math.abs(m.t - target) > 0.05) p.syncSeek(target);
+      // (a newer place wins at once: waiting for the seek before it fetched bytes nobody wants any more)
+      if (Math.abs(m.t - target) > 0.05 && (!m.seeking || (d.knobs.syncNewestSeek !== false && aimed !== target))) p.syncSeek((aimed = target));
       const ready = m.ready && !m.seeking && Math.abs(m.t - target) < 0.25;
       return report(ready ? 'ready' : 'loading');
     }
@@ -285,7 +305,7 @@ export function createFollower(d: FollowerDeps) {
     if (m.paused && hostNow < cur.at - 15) {
       // The scheduled start: sit on the position now, start at `at` on the host's clock.
       const target = cur.pos + off * rate;
-      if (!m.seeking && Math.abs(m.t - target) > 0.03) p.syncSeek(target);
+      if (Math.abs(m.t - target) > 0.03 && (!m.seeking || (d.knobs.syncNewestSeek !== false && aimed !== target))) p.syncSeek((aimed = target));
       startAt(cur, p, target);
       return report('waiting');
     }
@@ -305,6 +325,7 @@ export function createFollower(d: FollowerDeps) {
       if (!reaiming && reaimAbove > 0 && Math.abs(c.drift) >= reaimAbove) {
         const end = m.duration > 0 ? m.duration - END_MARGIN_S : Infinity;
         const to = Math.min(end, Math.max(0, expectedPos(cur, hostNow) + off * rate + lead.value * rate));
+        if (!canJump(cur, m.t, to, m.duration)) return (afterSeek = local - 601), report('playing');
         p.setNudge(1);
         nudging = false;
         p.syncSeek(to);
@@ -337,6 +358,7 @@ export function createFollower(d: FollowerDeps) {
       case 'seek':
         // Stalled (waiting for bytes): a new seek would only move the wait; give the last one time to land.
         if (!m.ready && lastSeekAt !== undefined && local - lastSeekAt < 5000) break;
+        if (!canJump(cur, m.t, c.to, m.duration)) break;
         p.setNudge(1);
         nudging = false;
         p.syncSeek(c.to);
@@ -348,7 +370,7 @@ export function createFollower(d: FollowerDeps) {
         break;
       case 'play':
         if (local - playFailAt < 2000) break;
-        p.syncSeek(c.to);
+        if (canJump(cur, m.t, c.to, m.duration)) p.syncSeek(c.to);
         lastSeekAt = afterSeek = local;
         reaiming = false;
         settleUntil = local + SETTLE_MS;
@@ -384,6 +406,7 @@ export function createFollower(d: FollowerDeps) {
         maybeRetry(sidOf(tl));
       }
       cancelPending();
+      lateSince = null;
       cur = tl;
       applyRoute(tl);
       lastState = null; // tell the host at once what this device does with the new timeline
@@ -560,7 +583,10 @@ export function createGovernor(d: GovernorDeps) {
   }
   /** When the room can no longer play this song from the bytes it holds (ms; Infinity = it can finish; null = nobody). */
   function runsOut(): number | null {
-    const reps = followers().flatMap((id) => {
+    // (a device seconds behind has the place it plays, not the one the room is at: it must not end the song for the others)
+    const all = followers();
+    const inTime = all.filter((id) => Math.abs(sts.get(id)!.st.drift ?? 0) <= 1000);
+    const reps = (inTime.length ? inTime : all).flatMap((id) => {
       const x = sts.get(id)!;
       return x.st.ahead === undefined ? [] : [{ at: x.at, ahead: x.st.ahead, toEnd: !!x.st.toEnd }];
     });
@@ -961,7 +987,14 @@ export function createGovernor(d: GovernorDeps) {
       if (tl.phase !== 'idle' && watchOwner(now)) return;
       if (gate) {
         const inRoom = new Set([d.me(), ...d.members()]);
-        for (const id of gate.waiting()) if (!inRoom.has(id)) gate.drop(id);
+        const stale = Number(d.knobs.syncStaleMs ?? STALE_MS);
+        const owner = tl.row?.src[0];
+        for (const id of gate.waiting()) {
+          const at = sts.get(id)?.at;
+          const frozen = stale > 0 && id !== d.me() && at !== undefined && now - Math.max(at, gate.startedAt) > stale && !(owner?.owner === id && d.life?.state(owner.sid) === 'linking');
+          if (frozen) d.log('sync: no word from a device, nobody waits for it', { member: id.slice(0, 6) });
+          if (frozen || !inRoom.has(id)) gate.drop(id);
+        }
         const s = gate.status(now);
         if (s) finishGate(s);
         return;
@@ -1124,7 +1157,10 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
   const once = createOnce(isHost ? o.life?.saved?.seen : null);
   const pendingCtl = new Map<number, CtlOp>();
   /** Guest: requests sent again until answered; host: the answers it sent (resend.ts, ANALYSIS.md X1 drop). */
-  const resend = createResend();
+  const resend = createResend(undefined, () => {
+    const h = hostId();
+    return !!h && (heard.silent([h]) ?? 0) > 3500;
+  });
   const answers = createAnswers<SyncMsg>();
   const sent = { tl: 0, st: 0, ctl: 0, ql: 0, see: 0, maxChars: 0 };
   const send = (m: SyncMsg, to?: string) => {
@@ -1277,6 +1313,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
       ch.on((m, from) => {
         if (ended || from.memberId === o.me() || !room.getSnapshot().room?.members[from.memberId]) return;
         if (m.t === 'st') {
+          heard.from(from.memberId);
           if (m.soon?.length && allows(effectivePowers(hostRules.get().rule, hostRules.get().exceptions[from.memberId]), 'now') && soon.add(m.soon.filter((sid) => rowWithSource(o.rows(), sid)))) g.heartbeat();
           return g.onSt(from.memberId, m);
         }
@@ -1317,7 +1354,11 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
         } else if (m.op === 'shuffle' || m.op === 'repeat') {
           if (m.op === 'shuffle' ? m.on === undefined : !m.mode) return void ack({ t: 'ack', v: 1, id: m.id, ok: false, why: 'bad-request' });
           api.setModes(m.op === 'shuffle' ? { shuffle: m.on } : { repeat: m.mode });
-        } else g.request(m.op, m.sec);
+        } else {
+          const meant = m.op === 'seek' || m.op === 'next' || m.op === 'prev' ? m.sids?.[0] : undefined;
+          if (meant && sidOf(g.timeline()) !== meant) log('sync: a press for the song before, left out', { op: m.op });
+          else g.request(m.op, m.sec);
+        }
         ack({ t: 'ack', v: 1, id: m.id, ok: true });
       }),
     );
@@ -1331,6 +1372,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
         if (m.t === 'see') return void seen.set(from.memberId, { sids: m.sids, at: Date.now() });
         if (m.t === 'ql') return void (m.epoch === waiting.epoch && m.rev < waiting.rev ? 0 : setWaiting(m)); // (an older one, late)
         if (m.t === 'tl') {
+          heard.from(from.memberId);
           const was = follower.current();
           if (was && oldEpoch(m.epoch, was.epoch, Date.now() - tlAt)) return void log('sync: a timeline from the host’s earlier page, left out');
           // Another queue than the one held (just joined, or a message was lost): ask for it.
@@ -1376,20 +1418,25 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     resend.sent(id, () => {
       const to = hostId();
       if (!ended && to) send(msg, to);
-    });
+    }, { keepMs: keepFor(op), kind: kindOf(op), lost: () => guestNotices.push(`${o.nameOf(h) || 'The host'} could not be reached. Try it again`) });
     return send(msg, h);
   };
   // The player's controls in session mode: the host's go straight to the governor, a guest's are requests.
   const ask = (op: GovernorOp, sec?: number): void => {
       if (governor) return governor.request(op, sec);
-      const a = op === 'toggle' ? (getSessionPlayer()?.media()?.paused === false ? 'pause' : 'play') : op;
+      // (what the session does, not this device's own sound: that may still be loading)
+      const on = follower.current()?.phase;
+      const a = op === 'toggle' ? ((on ? on === 'play' || on === 'gate' : getSessionPlayer()?.media()?.paused === false) ? 'pause' : 'play') : op;
       if (a === 'play' || a === 'pause') {
         // The host is away: kept until it is back. Its library comes up a little later than its page: asked twice.
         // (its library comes up a little after its page: the resend covers that, resend.ts)
         const later = () => void sendCtl(a);
         if (heldPress.hold(a === 'play', later)) return;
       }
-      sendCtl(op, sec === undefined ? {} : { sec: Math.max(0, Math.min(sec, 24 * 3600)) });
+      // (`a`, never "toggle": one that comes late would start what was meant to stop. A jump or a skip names the song it was
+      // meant for: late, it must not hit the next one.)
+      const meant = a === 'play' || a === 'pause' ? null : sidOf(follower.current());
+      sendCtl(a, { ...(sec === undefined ? {} : { sec: Math.max(0, Math.min(sec, 24 * 3600)) }), ...(meant ? { sids: [meant] } : {}) });
   };
   setSessionGovernor({ request: ask });
 

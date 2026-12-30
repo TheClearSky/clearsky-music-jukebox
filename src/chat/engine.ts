@@ -2,13 +2,16 @@ import type { ChatDeps } from './deps';
 import { mustAsk, type PolicyStore } from './gate';
 import { soundTopic, tuneIn } from './tune';
 import { buildMessages, buildSoundMessages, parseAnswer, retryNote, type ChatTurn, type PromptContext } from './prompt';
-import { isQuestion, COMMAND_HELP, parseCommand, quickParse, uiQuick } from './quick';
+import { findCommand, suggest } from './commands';
+import { helpAbout, helpFor, overview, topicHints, type Guide } from './help';
+import { isQuestion, parseCommand, quickParse, uiQuick } from './quick';
 import type { TempList } from './resolve';
 import { changesPlayback, type ToolCall, type ToolName } from './schema';
 import { plan, type FollowUp, type SongLite } from './tools';
 
 /**
- * M8 WP2: one chat session. A message goes: typed command -> the screen / sound / mute / section-step rules (exact
+ * M8 WP2: one chat session. A message goes: typed command -> questions about the chat itself (help.ts, never the model:
+ * it would make options up) -> the screen / sound / mute / section-step rules (exact
  * matches only, quick.ts `uiQuick`; 2026-12-13: the model answered "close now playing" with its nowPlaying question
  * tool) -> the model (when on and ready) -> the plain-words rules (when the model is off). The calls then run through
  * ONE path:
@@ -26,13 +29,13 @@ export type ChatModel = { ready(): boolean; generate(messages: ChatTurn[], onTok
 export type ActionStatus = 'pending' | 'running' | 'done' | 'denied' | 'undone' | 'failed';
 export type Msg =
   | { id: number; role: 'user'; text: string }
-  | { id: number; role: 'bot'; text: string; songs?: SongLite[]; follow?: FollowUp[]; streaming?: boolean; tone?: 'error' | 'help'; help?: [string, string][] }
+  | { id: number; role: 'bot'; text: string; songs?: SongLite[]; follow?: FollowUp[]; streaming?: boolean; tone?: 'error' | 'help'; guide?: Guide }
   | { id: number; role: 'action'; tool: ToolName; summary: string; songs?: SongLite[]; status: ActionStatus; result?: string; undoUntil?: number; auto: boolean; undone?: string };
 export type ChatState = { msgs: Msg[]; busy: boolean; temp: TempList | null };
 
-export const POLITE_FAILURE = 'Sorry, I couldn’t work out what to do with that. Try saying it another way, or type /help for commands.';
+export const POLITE_FAILURE = 'Sorry, I couldn’t work out what to do with that. Try saying it another way, or type / for commands.';
 export const NO_MODEL =
-  'I didn’t catch that. Without the chat model I understand simple requests like “play gym”, “skip”, “kuch chill bajao” or “play Lagoon next”, and commands: type /help. Turn the model on in Settings → Ask the jukebox for anything else.';
+  'I didn’t catch that. I understand requests like “play gym”, “skip”, “kuch chill bajao” or “make it dreamy”, and questions like “what effects are there?”. Type / for every command. The chat model (Settings, Ask the jukebox) understands freer sentences.';
 
 /** The streamed answer as a person should see it: no tool-call JSON, no thinking. */
 export function visibleText(raw: string): string {
@@ -185,12 +188,28 @@ export function createChat({ deps, policy, model = () => null, undoMs = 10_000 }
       try {
         const cmd = parseCommand(text);
         if (cmd?.help) {
-          push({ role: 'bot', text: 'Commands (they work without the chat model):', tone: 'help', help: COMMAND_HELP });
+          const g = cmd.about === undefined ? null : helpAbout(cmd.about);
+          if (g) return void push({ role: 'bot', text: g.text, guide: g });
+          const known = findCommand(text.slice(1).split(/\s/)[0].toLowerCase());
+          const all = cmd.about === undefined ? helpAbout('commands')! : overview();
+          push({ role: 'bot', text: cmd.about === undefined ? (known ? `/${known.cmd} needs ${known.arg ?? 'a word after it'}. Type “/${known.cmd} ” to see what can follow. All commands:` : `There is no command ${text.split(/\s/)[0]}. These are all of them:`) : `I have nothing about “${cmd.about}”. This is what I can do:`, guide: all });
+          return;
+        }
+        if (cmd?.own === 'clear') return this.clear();
+        if (cmd?.own === 'undo') {
+          const id = undoable?.id;
+          if (id === undefined || !(await this.undo(id))) push({ role: 'bot', text: id === undefined ? 'Nothing to undo: a change can be taken back for 10 seconds.' : 'That can’t be undone here.' });
           return;
         }
         if (cmd) {
           if (cmd.calls.length) await runCalls(cmd.calls);
           else push({ role: 'bot', text: 'That command needs something after it, like “/play gym”. Type /help.', tone: 'error' });
+          return;
+        }
+        const told = helpFor(text);
+        if (told) {
+          push({ role: 'bot', text: told.text, guide: told });
+          history.push({ role: 'user', content: text }, { role: 'assistant', content: told.text });
           return;
         }
         const m = model();
@@ -213,8 +232,10 @@ export function createChat({ deps, policy, model = () => null, undoMs = 10_000 }
           }
         }
         const q = quickParse(text);
-        if (q?.calls.length) await runCalls(q.calls);
-        else push({ role: 'bot', text: NO_MODEL, tone: 'help' });
+        if (q?.calls.length) return void (await runCalls(q.calls));
+        const near = helpFor(text, false);
+        if (near) push({ role: 'bot', text: near.text, guide: near });
+        else push({ role: 'bot', text: NO_MODEL, tone: 'help', guide: { text: '', sections: [], more: overview().more } });
       } finally {
         set({ busy: false });
       }
@@ -255,6 +276,14 @@ export function createChat({ deps, policy, model = () => null, undoMs = 10_000 }
         set({ busy: false });
       }
     },
+    /** The menu under a "/": commands, then what can follow one. */
+    suggest: (text: string) =>
+      suggest(text, {
+        playlists: () => [...deps.playlists(), ...(deps.folders?.() ?? [])].map((p) => p.name),
+        filters: () => (deps.filterPresets?.() ?? []).map((f) => f.name),
+        songs: (q) => deps.search(q, 8),
+        topics: topicHints,
+      }),
     /** A button in a reply (Play these, Save, a song's play/queue button): the same gate. */
     async run(call: ToolCall) {
       if (state.busy) return;

@@ -361,6 +361,47 @@ describe('together M12: reconnect guard', () => {
     await r.check(true);
     expect(calls).toBe(2);
   });
+  it('automatic: nothing while the other side is away; one try once it is heard again, whatever was tried meanwhile', async () => {
+    let calls = 0, t = 100_000, last = 100_000;
+    const r = createReconnector({ restart: () => (calls++, Promise.resolve(true)), log: () => {}, now: () => t, later: () => {}, silentMs: () => t - last, awayMs: 3500 });
+    const run = async (to: number, on: boolean, direct = false) => { for (; t < to; t += 1000) { if (on) last = t; await r.check(!direct); } };
+    r.arm(); // the page came back, but there is no network yet
+    await run(150_000, false);
+    expect(calls).toBe(0);
+    await r.now(); // the button, pressed too early
+    expect(calls).toBe(1);
+    await run(155_000, false);
+    await run(160_000, true);
+    expect(calls).toBe(2); // heard again at 155 s: tried 3 s later, not 20 s after the press
+    await run(220_000, true);
+    expect(calls).toBe(2); // once
+    // A network that comes and goes: never more often than the gap allows.
+    for (let i = 0; i < 10; i++) (await run(t + 5000, false), await run(t + 5000, true));
+    expect(calls).toBeLessThanOrEqual(2 + 6);
+    // It heals by itself: nothing.
+    const n = calls;
+    await run(t + 60_000, true, true);
+    await run(t + 6000, false);
+    await run(t + 2000, true);
+    await run(t + 60_000, true, true);
+    expect(calls).toBe(n);
+  });
+  it('automatic: back from being away, the guest tries first and the host soon after; a page that only lags keeps the long wait', async () => {
+    const at = async (o: { holdMs: number; holdAwayMs: number }, away: boolean) => {
+      let t = 100_000, last = 100_000, when = 0;
+      const r = createReconnector({ restart: () => ((when ||= t), Promise.resolve(true)), log: () => {}, now: () => t, later: () => {}, silentMs: () => t - last, awayMs: 3500, ...o });
+      for (; t < 120_000; t += 500) { if (!away) last = t; await r.check(false || away); }
+      r.arm();
+      const from = t;
+      for (; t < 140_000; t += 500) ((last = t), await r.check(true));
+      return when - from;
+    };
+    const guest = await at({ holdMs: 3000, holdAwayMs: 3000 }, true), host = await at({ holdMs: 10_000, holdAwayMs: 6500 }, true);
+    expect(guest).toBeLessThanOrEqual(3500);
+    expect(host).toBeGreaterThan(guest + 2500);
+    expect(host).toBeLessThanOrEqual(7000);
+    expect(await at({ holdMs: 10_000, holdAwayMs: 6500 }, false)).toBeGreaterThanOrEqual(10_000);
+  });
   it('automatic: a path that heals by itself in a few seconds is never torn down (2026-12-19: "the disconnect was real")', async () => {
     let calls = 0, t = 0;
     const waits: { at: number; cb: () => void }[] = [];

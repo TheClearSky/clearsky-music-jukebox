@@ -186,6 +186,7 @@ export function attachRemotePlay(o: {
       void checkWhole(t);
       return src;
     },
+    plain: (sid) => !!bytes?.plain(sid),
     sound: (t) => ownerSoundOf(t),
     started(t) {
       log('play: session song', { own: t.owner === o.me(), kind: kinds.get(t.sid) ?? null });

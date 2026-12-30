@@ -1,7 +1,7 @@
 import { feelsIn, SOUND_ASK, SOUND_WISH, tuneIn } from './tune';
 import { effectsIn, scenesIn } from './wire';
 import type { ScreenPanel } from './deps';
-import { presetIn } from './effects';
+import { EFFECT_PRESETS, presetIn } from './effects';
 import { SECTIONS, validateCall, type ToolCall } from './schema';
 
 /**
@@ -11,23 +11,8 @@ import { SECTIONS, validateCall, type ToolCall } from './schema';
  *              by rules. Used when the model is off or not downloaded; the WP1 benchmark scores it as the baseline.
  * Both give the same validated ToolCalls the model gives, so everything after this (approval, undo, logging) is shared.
  */
-export type QuickResult = { calls: ToolCall[]; help?: boolean };
-
-export const COMMAND_HELP: [string, string][] = [
-  ['/play <song, artist, playlist or mood>', 'play now'],
-  ['/next <…>', 'play after this song'],
-  ['/queue <…>', 'add to the end of the queue'],
-  ['/replace <…>', 'replace what is coming up'],
-  ['/seek 1:30 · +30 · -10 · chorus · next · previous · restart', 'jump in the song (next = the next section)'],
-  ['/radio [song]', 'endless radio like a song'],
-  ['/skip · /prev · /pause · /resume', 'controls'],
-  ['/now · /find <…> · /playlists · /open <playlist> · /like [song]', 'look, changes nothing'],
-  ['/make <…> · /save [name]', 'temporary playlist, then save it'],
-  ['/show · /hide lyrics, queue, sound, now playing, playlists, sections · /close', 'the screen, changes nothing'],
-  ['/effect bass boost · /effect off · /effect on · /effect reset', 'sound effects (Undo for 10 s)'],
-  ['/mute · /unmute', 'the sound (Undo for 10 s)'],
-  ['/filters [name]', 'your saved filters: list them, or apply one on Songs'],
-];
+/** `help`: a question about the chat (`about` = the topic, '' = all of it). `own`: something the chat does to itself. */
+export type QuickResult = { calls: ToolCall[]; help?: boolean; about?: string; own?: 'undo' | 'clear' };
 
 const call = (name: string, args: Record<string, unknown> = {}): ToolCall | null => {
   const v = validateCall({ name, arguments: args });
@@ -63,6 +48,15 @@ function seekArgs(s: string): Record<string, unknown> | null {
   return v === null ? null : { seconds: v };
 }
 
+/** "/effect …": a preset by its name, else whatever the sound rules know ("dreamy", "robot", "add phaser", "less bass"). */
+function effectNamed(rest: string): QuickResult | null {
+  if (/^(reset|none|clear)$/i.test(rest)) return calls(call('setEffect', { preset: 'flat' }));
+  const p = presetIn(rest, true);
+  if (EFFECT_PRESETS.some((x) => x.id === rest.toLowerCase()) || (p && !p.rest.replace(/\b(effects?|presets?|mode|filter|sound|the)\b/g, '').trim())) return calls(call('setEffect', { preset: rest }));
+  const t = tuneIn(rest) ?? tuneIn(`make it sound like ${rest}`) ?? tuneIn(`more ${rest}`) ?? tuneIn(`add ${rest}`);
+  return calls(t ? call('tuneSound', t as Record<string, unknown>) : call('setEffect', { preset: rest }));
+}
+
 /** The exact typed commands. Null when `text` is not a command. */
 export function parseCommand(text: string): QuickResult | null {
   const m = /^\/(\w+)\s*(.*)$/s.exec(text.trim());
@@ -73,7 +67,10 @@ export function parseCommand(text: string): QuickResult | null {
   switch (cmd.toLowerCase()) {
     case 'help':
     case 'h':
-      return { calls: [], help: true };
+      return { calls: [], help: true, about: rest };
+    case 'undo':
+    case 'clear':
+      return { calls: [], own: cmd.toLowerCase() as 'undo' | 'clear' };
     case 'play':
     case 'p':
       return q ? calls(call('playNow', q)) : calls(call('control', { action: 'resume' }));
@@ -141,7 +138,7 @@ export function parseCommand(text: string): QuickResult | null {
     case 'sound':
       if (!rest) return calls(call('panel', { panel: 'sound', action: 'open' }));
       if (/^(off|on)$/i.test(rest)) return calls(call('setEffect', { on: rest.toLowerCase() === 'on' }));
-      return calls(call('setEffect', { preset: /^(reset|none|clear)$/i.test(rest) ? 'flat' : rest }));
+      return effectNamed(rest);
     default:
       return { calls: [], help: true };
   }

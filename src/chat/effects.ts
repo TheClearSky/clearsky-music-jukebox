@@ -50,6 +50,9 @@ const ALIASES: Alias[] = [
   ...A('mono', 'mono'),
 ];
 
+/** Every name of a preset (help.ts). */
+export const ALIAS_WORDS = (id: string): string[] => [EFFECT_PRESETS.find((p) => p.id === id)!.name, ...ALIASES.filter((a) => a.id === id && !a.cue).map((a) => a.words)];
+
 const fold = (s: string) => s.toLowerCase().replace(/[’']/g, "'").replace(/\s*\+\s*/g, ' + ').replace(/\s+/g, ' ').trim();
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** Longest first, so "slowed reverb" beats "slowed" and "late night" beats "night". */

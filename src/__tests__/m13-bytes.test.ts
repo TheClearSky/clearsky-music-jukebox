@@ -134,7 +134,9 @@ describe('M13 WP-A blocks', () => {
     expect(blockSpan(2, 2.5 * BLOCK_BYTES, BLOCK_BYTES)).toEqual([2 * BLOCK_BYTES, 2.5 * BLOCK_BYTES]);
   });
   it('grows the block for huge files so the manifest stays small', () => {
-    expect(blockSizeFor(10e6)).toBe(SMALL_BLOCK); // (a seek waits for one block)
+    expect(blockSizeFor(4e6)).toBe(SMALL_BLOCK); // (a seek waits for one block)
+    expect(SMALL_BLOCK).toBe(65536); // (versions in use refuse a smaller one)
+    expect(blockSizeFor(10e6)).toBe(2 * SMALL_BLOCK);
     expect(blockCount(120e6, blockSizeFor(120e6))).toBeLessThanOrEqual(512); // (its list comes before the first byte)
     expect(blockSizeFor(900e6)).toBe(BLOCK_BYTES);
     const b = blockSizeFor(10e9);

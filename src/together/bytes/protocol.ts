@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_CUTS, type OggIndex } from './oggIndex';
 import { blockCount, MAX_BLOCK, MAX_BLOCKS, MIN_BLOCK } from './blocks';
 
 /**
@@ -7,7 +8,7 @@ import { blockCount, MAX_BLOCK, MAX_BLOCKS, MIN_BLOCK } from './blocks';
  * frames (frame.ts). Content-agnostic: a song is a `sid` and a byte count.
  *
  *   receiver -> owner   bx.meta    { sid }                         "what is this file": answered by a manifest
- *   owner -> receiver   bx.manifest{ sid, size, mime, block, hashes }
+ *   owner -> receiver   bx.manifest{ sid, size, mime, block, hashes, ix? }   ix: where each second is (oggIndex.ts)
  *   receiver -> owner   bx.get     { req, sid, start, end, prio }  bytes [start, end), whole blocks, prio 0 = needed now
  *   receiver -> owner   bx.prio    { req, prio, until }  the running request is wanted sooner, up to there
  *   receiver -> owner   bx.cancel  { req }
@@ -24,6 +25,16 @@ const offset = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const hex64 = z.string().regex(/^[0-9a-f]{64}$/);
 
 export const MetaSchema = z.object({ t: z.literal('meta'), v: z.literal(1), sid });
+/** An index on its way: OpusHead (base64), total samples, where the sound begins, the pieces. */
+const IxSchema = z.object({ h: z.string().max(40), n: offset, a: offset, c: z.array(z.number().int().min(0).max(1e8)).max(4 * MAX_CUTS) });
+export const packIndex = (x: OggIndex): z.infer<typeof IxSchema> => ({ h: btoa(String.fromCharCode(...x.head)), n: x.total, a: x.at, c: x.cuts });
+export function unpackIndex(m: z.infer<typeof IxSchema>): OggIndex | null {
+  try {
+    return { head: Uint8Array.from(atob(m.h), (c) => c.charCodeAt(0)), total: m.n, at: m.a, cuts: m.c };
+  } catch {
+    return null;
+  }
+}
 export const ManifestSchema = z
   .object({
     t: z.literal('manifest'),
@@ -33,6 +44,7 @@ export const ManifestSchema = z
     mime: z.string().max(120),
     block: z.number().int().min(MIN_BLOCK).max(MAX_BLOCK).refine((b) => (b & (b - 1)) === 0, 'block must be a power of two'),
     hashes: z.array(hex64).max(MAX_BLOCKS),
+    ix: IxSchema.optional(),
   })
   .refine((m) => m.hashes.length === blockCount(m.size, m.block), 'one hash per block');
 export const GetSchema = z

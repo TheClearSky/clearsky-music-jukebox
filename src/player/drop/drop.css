@@ -4,7 +4,7 @@
 .dm-bars button { min-width: 34px; min-height: 30px; border: 1px solid currentColor; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; }
 .dm-bars button + button { border-left: 0; }
 .dm-bars button[aria-pressed='true'] { background: #f4e2a6; color: #0b0a08; }
-.dm-bars.dm-how button { padding: 0 10px; }
+.dm-bars .dm-end, .dm-bars.dm-how button { padding: 0 10px; }
 .dm-bars > span { margin-left: 7px; }
 .dm-hint { font-size: 12.5px; }
 .dm-say { flex-basis: 100%; font-size: 12.5px; line-height: 1.4; }

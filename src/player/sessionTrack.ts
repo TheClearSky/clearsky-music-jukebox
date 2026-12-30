@@ -63,6 +63,8 @@ export class SessionUnplayable extends Error {
 export type SessionProvider = {
   /** The URL to play from, after the checks (format, manifest vs the index row). Throws SessionUnplayable. */
   source(t: SessionTrack): Promise<SessionSource>;
+  /** The way `source` gave does not play here; true: ask again, there is another one. */
+  plain?(sid: string): boolean;
   /** The owner's sound for this song, or null when this device IS the owner (its own sound applies). */
   sound(t: SessionTrack): Promise<OwnerSound | null>;
   /** A session song started (log / host bookkeeping). */

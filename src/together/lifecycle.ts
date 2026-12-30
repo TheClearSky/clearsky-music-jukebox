@@ -1,7 +1,7 @@
 /**
  * M12 WP2/WP3: the page lifecycle while a Listen together session runs. Every event goes into the debug log (so a
  * real-phone test shows what the browser did when the screen locked or the app went to the background), and the
- * session hears when the page comes back (`onBack`: visible again, a `pageshow` from the back/forward cache, or
+ * session hears when the page comes back (`onBack`: visible again, online again or on another network, a `pageshow` from the back/forward cache, or
  * Chrome's `resume` after a freeze).
  */
 export function watchLifecycle(log: (event: string, data?: Record<string, unknown>) => void, onBack: (why: string, hiddenMs: number | null) => void): () => void {
@@ -31,7 +31,10 @@ export function watchLifecycle(log: (event: string, data?: Record<string, unknow
     log('page resumed (after a freeze)');
     back('resume');
   };
-  const online = () => log('network online');
+  // (another network, or one again: the old path is most likely dead)
+  const online = () => (log('network online'), onBack('online', null));
+  const net = (navigator as { connection?: EventTarget }).connection;
+  const changed = () => (log('network changed'), onBack('network', null));
   const offline = () => log('network offline');
   const focus = () => log('window focus');
   const blur = () => log('window blur');
@@ -42,6 +45,7 @@ export function watchLifecycle(log: (event: string, data?: Record<string, unknow
   document.addEventListener('resume', resume);
   window.addEventListener('online', online);
   window.addEventListener('offline', offline);
+  net?.addEventListener?.('change', changed);
   window.addEventListener('focus', focus);
   window.addEventListener('blur', blur);
   log('lifecycle watch on', { visibility: document.visibilityState, online: navigator.onLine });
@@ -53,6 +57,7 @@ export function watchLifecycle(log: (event: string, data?: Record<string, unknow
     document.removeEventListener('resume', resume);
     window.removeEventListener('online', online);
     window.removeEventListener('offline', offline);
+    net?.removeEventListener?.('change', changed);
     window.removeEventListener('focus', focus);
     window.removeEventListener('blur', blur);
   };

@@ -6,8 +6,10 @@ import { heldAhead, type Held } from '../library/lifecycle';
 import { readKnobs } from './flag';
 import { ByteHub } from './hub';
 import { opfsSpill, spillBudgetFor, wipeSpillDir } from './opfs';
+import { bytesAt, secondsTo } from './oggIndex';
 import { newSid } from './protocol';
 import { mediaUrlFor, serveToServiceWorker, swControls, type ByteProvider, type MediaSource_ } from './swBridge';
+import { webmView, type WebmView } from './virtualWebm';
 
 /**
  * M13 WP-A + WP-B wired to a Listen-together room (only when the session-library flag is on; session.ts imports this
@@ -27,6 +29,11 @@ export const PingSchema = z.object({ t: z.enum(['ping', 'pong']), n: z.number().
 
 /** M13 WP-G: at most this long do requests wait for a reloaded owner's files. */
 const HOLD_MAX_MS = 15_000;
+
+/** The view's address: a song's id with this in front. */
+const VIEW = 'view-';
+/** Tried with Chromium only (2026-12-30). Everywhere else the file is played as it is. */
+const canView = () => typeof navigator !== 'undefined' && /\bChrom(e|ium)\//.test(navigator.userAgent) && document.createElement('audio').canPlayType('audio/webm; codecs="opus"') !== '';
 
 type Log = (event: string, data?: Record<string, unknown>) => void;
 
@@ -50,6 +57,10 @@ export type SessionBytes = {
   open(sid: string, owner: string): Promise<Manifest>;
   /** The URL to play a session song from (SW URL, or a Blob URL fallback). */
   mediaUrl(sid: string): Promise<MediaSource_>;
+  /** The player gave up on the view of this song: from now on the file as it is. False: it was not a view. */
+  plain(sid: string): boolean;
+  /** The bytes from the start of the file that hold its first `sec` seconds; null: not known. */
+  headFor(sid: string, sec: number): number | null;
   /** The whole verified file (Q8 B "keep a copy" later). */
   whole(sid: string): Promise<Blob>;
   /** Control-message round trips to `member` over the room's own channel (n samples, ms). */
@@ -77,6 +88,8 @@ export async function attachSessionBytes(room: PeerRoom, log: Log, opts: { /** t
     totalBps: knobs.totalBps ?? null,
     adaptiveWater: knobs.adaptiveWater ?? true,
     fill: knobs.fill ?? true,
+    shortQueue: knobs.shortQueue ?? true,
+    sendIndex: knobs.virtualView ?? true,
     keepWaiting: true, // (the synced session decides for a waiting song)
     verifyOwn: knobs.ownVerify ?? true,
     onServe: (sid) => own?.serve(sid),
@@ -150,14 +163,37 @@ export async function attachSessionBytes(room: PeerRoom, log: Log, opts: { /** t
   );
 
   // ── the service-worker bridge's source ──
+  const views = new Map<string, WebmView | null>(); // (null: it did not play)
+  const viewOf = (sid: string): WebmView | null => {
+    if (knobs.virtualView === false || owned.has(sid) || !canView()) return null;
+    const had = views.get(sid), x = hub.fetcher.index(sid), m = hub.fetcher.manifest(sid);
+    if (had !== undefined || !x || !m) return had ?? null;
+    const made = webmView(x, m.size);
+    views.set(sid, made);
+    return made;
+  };
   const provider: ByteProvider = {
     head(sid) {
+      const v = sid.startsWith(VIEW) ? viewOf(sid.slice(VIEW.length)) : null;
+      if (v) return { size: v.size, mime: 'audio/webm' };
       const own = owned.get(sid);
       if (own) return { size: own.size, mime: hub.server.manifest(sid)?.mime ?? own.type };
       const m = hub.fetcher.manifest(sid);
       return m ? { size: m.size, mime: m.mime } : null;
     },
     async read(sid, offset, max, signal) {
+      const song = sid.startsWith(VIEW) ? sid.slice(VIEW.length) : null, v = song ? viewOf(song) : null;
+      if (song && v)
+        return v.read(offset, max, async (a, b) => {
+          const out = new Uint8Array(b - a);
+          for (let at = a; at < b; ) {
+            const got = await hub.fetcher.read(song, at, b - at, 0, signal);
+            if (!got.byteLength) throw new Error('no bytes');
+            out.set(got, at - a);
+            at += got.byteLength;
+          }
+          return out;
+        });
       const own = owned.get(sid);
       if (own) return new Uint8Array(await own.slice(offset, offset + max).arrayBuffer());
       return hub.fetcher.read(sid, offset, max, 0, signal);
@@ -195,11 +231,28 @@ export async function attachSessionBytes(room: PeerRoom, log: Log, opts: { /** t
     held(sid, posSec, durSec) {
       if (owned.has(sid)) return { ahead: Math.max(0, durSec - posSec), toEnd: true };
       const m = hub.fetcher.manifest(sid);
+      const x = hub.fetcher.index(sid);
+      if (m && x) {
+        // (exact: the table says which second a byte is)
+        const i = Math.floor(bytesAt(x, posSec)[0] / m.block), end = cache.nextMissing(sid, i), left = Math.max(0, durSec - posSec);
+        if (end < 0) return { ahead: left, toEnd: true };
+        return { ahead: Math.max(0, Math.min(left, secondsTo(x, end * m.block) - posSec)), toEnd: false };
+      }
       return m ? heldAhead({ posSec, durSec, size: m.size, block: m.block, has: (i) => cache.has(sid, i) }) : { ahead: 0, toEnd: false };
     },
     onOwn: (h) => void (own = h),
     open: (sid, owner) => hub.fetcher.open(sid, owner),
-    mediaUrl: (sid) => mediaUrlFor(sid, provider),
+    mediaUrl: (sid) => mediaUrlFor(swControls() && viewOf(sid) ? VIEW + sid : sid, provider),
+    plain(sid) {
+      if (!views.get(sid)) return false;
+      views.set(sid, null);
+      log('bytes: the view did not play', { sid: sid.slice(0, 6) });
+      return true;
+    },
+    headFor(sid, sec) {
+      const x = hub.fetcher.index(sid);
+      return x && bytesAt(x, sec)[1];
+    },
     whole: (sid) => provider.whole(sid),
     async rtt(member, n = 10, gapMs = 200) {
       const out: number[] = [];
