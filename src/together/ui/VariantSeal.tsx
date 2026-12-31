@@ -10,7 +10,7 @@ import { togetherLog } from '../debugLog';
 import { clockText } from '../model';
 import { guestMay, hostResumeAudio, reconnectNow, sendControl, sharedPosition, useThisTab, useTogether, type TogetherState } from '../session';
 import { HoverTip } from '@/proto/HoverTip';
-import { useSessionNotes } from '../sessionNotes';
+import { aloneWords, useSessionNotes } from '../sessionNotes';
 import { versionLine } from '../wire';
 import { useHostRules } from '../hostRules';
 import { fullCards, POWER_INFO, powerInfo } from '../powers';
@@ -211,7 +211,7 @@ function useStrip(): ReactNode {
   if (v.kind !== 'live' || !n?.track)
     return (
       <div className="tg-strip-ink" role="status">
-        <span className="tg-strip-k">{v.kind === 'host-left' ? `${v.peer?.name ?? 'The host'} ended the session` : v.kind === 'reconnecting' ? `${v.peer?.name ?? 'The host'} is reconnecting · please wait` : v.kind === 'live' ? (mix === 'local' ? `On Local · with ${v.peer?.name}` : `With ${v.peer?.name} · nothing playing`) : 'Joining…'}</span>
+        <span className="tg-strip-k">{v.kind === 'host-left' ? `${v.peer?.name ?? 'The host'} ended the session` : v.kind === 'reconnecting' ? `${v.peer?.name ?? 'The host'} is reconnecting · ${aloneWords(note.alone)}` : v.kind === 'live' ? (mix === 'local' ? `On Local · with ${v.peer?.name}` : `With ${v.peer?.name} · nothing playing`) : 'Joining…'}</span>
         {canReconnect(s) || s.reconnect.busy ? <StripReconnect s={s} /> : (
           <button type="button" className="tg-strip-btn" onClick={() => store.set(true)}>
             Session

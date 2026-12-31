@@ -6,6 +6,7 @@ import { hostRules } from '../hostRules';
 import { allows, effectivePowers, leastPower, POWER_INFO, type GuestAction } from '../powers';
 import type { Modes } from '../protocol';
 import { heldPress } from '../heldPress';
+import type { AloneNote } from '../sessionNotes';
 import { createOnce, kindOf, pageId } from '../once';
 import { answerKey, createAnswers, createResend, keepFor } from '../resend';
 import { guestNotices } from '../remote';
@@ -14,6 +15,7 @@ import type { LibRow, LibSource } from './protocol';
 import { mixOf } from '@/player/queue';
 import { add, goTo, lineOf, mixer, move, nextLen, nowOf, playNow, promote, ranks, remove, round, shuffle, step, waits, type Line, type LineItem, type Spot } from '@/player/line';
 import { createSoon } from './ahead';
+import { ALONE_MAX_MS, comingSids, GAP_MS, LEAD_MS, PRESS_MS, QUIET_MS, type ShadowDeps } from './shadow';
 import { SEEN_MS } from './ahead';
 import { sessionTrackOf } from './remotePlay';
 import {
@@ -89,11 +91,20 @@ export type FollowerDeps = {
   waitFor?: (sid: string, hash?: string) => boolean;
   /** A song that failed because its owner was away may be tried again (true = yes, forget the failure). */
   retry?: (sid: string) => boolean;
+  /** Members: go on alone while the host is not heard (shadow.ts). */
+  shadow?: ShadowDeps;
 };
 export type FollowerStats = { nudges: number; seeks: number; reaims: number; catchUps: number; starts: number; pauses: number; late: number[]; lastDriftMs: number | null; maxAbsDriftMs: number };
 
 export function createFollower(d: FollowerDeps) {
+  /** What this device plays by: the host's word (`said`), or its own guess while the host is not heard. */
   let cur: Timeline | null = null;
+  let said: Timeline | null = null;
+  /** How many songs were started without the host; its next word ends that. */
+  let guessed = 0;
+  /** Paused or played on here while the host was not heard. */
+  let pressed: { play: boolean; /** The host is back since. */ back?: { at: number; seq: number; epoch: string } } | null = null;
+  const alone = () => guessed > 0 || pressed !== null;
   let follow = !d.local;
   let entering = false;
   let loading: string | null = null;
@@ -145,7 +156,7 @@ export function createFollower(d: FollowerDeps) {
   };
   function report(state: FollowState, force = false) {
     const now = d.localNow();
-    if (!cur) return;
+    if (!cur || alone()) return;
     if (!force && state === lastState && now - lastReport < REPORT_MS) return;
     lastState = state;
     lastReport = now;
@@ -226,9 +237,39 @@ export function createFollower(d: FollowerDeps) {
     };
   }
 
+  /** From now on this device plays by `tl`, which the host has not said. */
+  function guess(tl: Timeline) {
+    if (sidOf(cur) !== sidOf(tl)) (settleUntil = 0), maybeRetry(sidOf(tl));
+    cancelPending();
+    lateSince = null;
+    lastDrift = null;
+    cur = tl;
+    d.shadow?.changed();
+  }
+  const quiet = () => (d.knobs.syncShadow === false ? null : (d.shadow?.quietMs() ?? null));
+  /** The song is over and the host is not heard: the next one, when it is here. */
+  function goOn() {
+    const q = quiet(), now = d.hostNow();
+    if (!cur || !said || cur.phase !== 'play' || q === null || q < QUIET_MS || q > ALONE_MAX_MS || now === null) return;
+    const m = d.player()?.media();
+    const sid = sidOf(cur);
+    const dur = m && m.sid === sid && m.duration > 0 ? m.duration : (cur.row?.ms ?? 0) / 1000;
+    if (!(dur > 0) || expectedPos(cur, now) < dur + (GAP_MS / 1000) * cur.rate) return;
+    const list = d.shadow!.coming(said);
+    const again = said.rp === 'one' || (list.length === 1 && list[0] === sidOf(said));
+    const next = again ? sid : list[guessed];
+    const row = next ? d.shadow!.rowOf(next) : null;
+    const speed = row && d.shadow!.speedOf(row);
+    if (!next || !row || !speed || !d.held?.(next, 0, row.ms / 1000).toEnd) return;
+    guessed++;
+    d.log('sync: the host is not heard, on with the next song', { n: guessed, quietS: Math.round(q / 1000) });
+    guess({ ...said, row, via: undefined, wt: undefined, phase: 'play', pos: 0, at: now + LEAD_MS, rate: speed, nx: again ? said.nx : list[guessed] });
+  }
+
   function tick() {
     const p = d.player();
     if (!p || !cur) return;
+    if (following() && p.inSession()) goOn();
     if (!following()) {
       cancelPending();
       return report('off');
@@ -388,8 +429,17 @@ export function createFollower(d: FollowerDeps) {
 
   return {
     apply(tl: Timeline) {
-      if (cur && tl.epoch === cur.epoch && tl.seq < cur.seq) return;
-      const fresh = !cur || tl.epoch !== cur.epoch || tl.seq !== cur.seq;
+      if (said && tl.epoch === said.epoch && tl.seq < said.seq) return;
+      if (pressed && !pressed.play && tl.phase === 'play') {
+        // Paused here meanwhile: that press is on its way to the host now. Silence until it has decided.
+        const b = (pressed.back ??= { at: d.localNow(), seq: tl.seq, epoch: tl.epoch });
+        if (b.seq === tl.seq && b.epoch === tl.epoch && d.localNow() - b.at < PRESS_MS) return;
+      }
+      const fresh = !said || alone() || tl.epoch !== said.epoch || tl.seq !== said.seq;
+      if (alone()) d.log('sync: the host is heard again', { guessed, same: sidOf(cur) === sidOf(tl) });
+      guessed = 0;
+      pressed = null;
+      said = tl;
       if (!fresh) {
         const was = cur!.row?.src[0]?.away;
         cur = { ...cur!, row: tl.row, via: tl.via, i: tl.i, n: tl.n, back: tl.back, nx: tl.nx, sh: tl.sh, rp: tl.rp, wt: tl.wt }; // a heartbeat: the row may carry a newer sound version
@@ -414,6 +464,19 @@ export function createFollower(d: FollowerDeps) {
     },
     tick,
     current: () => cur,
+    /** This device plays without the host's word. */
+    alone,
+    /** Pause or play pressed while the host is not heard: at once, for this device. False: the host is there, or there is
+     *  nothing to stop or to go on with. */
+    press(play: boolean): boolean {
+      const q = quiet(), now = d.hostNow(), m = d.player()?.media();
+      if (!cur || q === null || q < QUIET_MS || now === null || !following() || !m || m.sid !== sidOf(cur)) return false;
+      if (play ? !pressed || pressed.play : cur.phase !== 'play') return false;
+      pressed = { play };
+      guess({ ...cur, phase: play ? 'play' : 'pause', pos: Math.max(0, m.t - offset(m) * cur.rate), at: play ? now + LEAD_MS : now });
+      tick();
+      return true;
+    },
     leave() {
       follow = false;
       lastState = null;
@@ -429,7 +492,7 @@ export function createFollower(d: FollowerDeps) {
     stats: () => ({ ...stats, seekLeadMs: Math.round(lead.value * 1000), nudging, state: lastState, unplayable: [...unplayable], held: cur ? heldNow(cur) : null, blocked: refused && cur?.phase === 'play' && sidOf(cur) !== null && d.player()?.media().paused === true }),
     end() {
       cancelPending();
-      cur = null;
+      cur = said = null;
     },
   };
 }
@@ -1083,6 +1146,8 @@ export type SessionSync = {
   see(sids: readonly string[]): void;
   /** Members (and this device) that still wait for bytes of the playing song. */
   loading(): string[];
+  /** A member that does not hear the host: what it can play by itself. */
+  alone(): AloneNote | null;
   /** Local (this device's own queue) or Remote (the mix), for this device only; the mix goes on either way. */
   mode(): 'local' | 'remote';
   setMode(m: 'local' | 'remote', resume?: boolean): Promise<void>;
@@ -1256,6 +1321,17 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     log,
     canFollow: () => isHost || knobs.syncFollow !== false,
     local: o.local,
+    ...(isHost
+      ? {}
+      : {
+          shadow: {
+            quietMs: () => (tlAt ? Date.now() - tlAt : null),
+            coming: (tl: Timeline) => comingSids(tl, waiting),
+            rowOf: (sid: string) => rowWithSource(o.rows(), sid),
+            speedOf: (row: LibRow) => (o.speedOf ? o.speedOf(row) : 1),
+            changed: () => told(),
+          },
+        }),
     ...(o.life ? { held: o.life.held, route: o.life.route, waitFor: o.life.waitFor, retry: o.life.retry } : {}),
   });
 
@@ -1374,6 +1450,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
         if (m.t === 'tl') {
           heard.from(from.memberId);
           const was = follower.current();
+          const alone = follower.alone();
           if (was && oldEpoch(m.epoch, was.epoch, Date.now() - tlAt)) return void log('sync: a timeline from the host’s earlier page, left out');
           // Another queue than the one held (just joined, or a message was lost): ask for it.
           if (m.qr !== undefined && (m.qr !== waiting.rev || (m.qr > 0 && m.epoch !== waiting.epoch)) && Date.now() - askedQueue > 2000) {
@@ -1384,7 +1461,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
           hostSoon = m.soon ?? [];
           follower.apply(m);
           if (was?.sh !== m.sh || was?.rp !== m.rp) setWaiting({ ...waiting }); // (the screens draw shuffle and repeat)
-          else if (was?.seq !== m.seq || was?.epoch !== m.epoch) told();
+          else if (alone || was?.seq !== m.seq || was?.epoch !== m.epoch) told();
           return;
         }
         if (m.t !== 'ack') return;
@@ -1439,6 +1516,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
       sendCtl(a, { ...(sec === undefined ? {} : { sec: Math.max(0, Math.min(sec, 24 * 3600)) }), ...(meant ? { sids: [meant] } : {}) });
   };
   setSessionGovernor({ request: ask });
+  if (!isHost) heldPress.onHere(follower.press), offs.push(() => heldPress.onHere(null));
 
   const api: SessionSync = {
     modes() {
@@ -1529,6 +1607,16 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
       if (isHost) return saySeen();
       const h = hostId();
       if (h && mine.length) send({ t: 'see', v: 1, sids: mine }, h);
+    },
+    alone() {
+      const tl = follower.current();
+      if (isHost || !tlAt || Date.now() - tlAt < QUIET_MS || !follower.following() || !tl?.row || knobs.syncShadow === false) return null;
+      const m = getSessionPlayer()?.media();
+      if (tl.phase === 'pause') return follower.alone() ? { state: 'paused', rest: true, song: 0 } : null;
+      if (tl.phase !== 'play') return null;
+      const h = follower.stats().held;
+      // (in tens, so the line does not count down)
+      return { state: m && !m.paused && m.ready ? 'plays' : 'waits', rest: !!h?.toEnd, song: h?.toEnd ? 0 : Math.max(5, Math.floor((h?.ahead ?? 0) / 10) * 10) };
     },
     loading: () => (governor?.timeline() ?? follower.current())?.wt ?? [],
     state() {

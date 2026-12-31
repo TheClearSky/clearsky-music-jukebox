@@ -13,8 +13,8 @@
  *   Back to Remote, a late joiner, a reload                                        joins mid-song: nothing to know before
  *
  * The rules, pure: the playing song comes first, always; then the start (10 seconds) of what may come, the surest first.
- * One song at a time, so each comes as fast as the link allows. Only the playing song is fetched whole, and the next one
- * when its turn is near. What is only on somebody's screen has a budget. A device on Local fetches nothing.
+ * One song at a time, so each comes as fast as the link allows. Fetched whole: the playing song, then the very next one, so
+ * that a phone that loses its connection plays on (shadow.ts). What is only on somebody's screen has a budget. A device on Local fetches nothing.
  */
 export const AHEAD_SONGS = 10;
 /** These two come right after the playing song has SAFE_S; the others when it has MORE_S. */
@@ -24,7 +24,10 @@ export const HEAD_S = 10;
 export const HEAD_BYTES = 4 * 1024 * 1024;
 export const HEAD_MAX = 8 * 1024 * 1024;
 const MARGIN = 128 * 1024;
-/** The next song is fetched whole when the playing one has less than this to go. */
+/** The next song is fetched whole as soon as the playing one is here and all the starts are, up to this size (a skip makes
+ *  one of them useless). */
+export const NEXT_MAX_BYTES = 16 * 1024 * 1024;
+/** A bigger one when the playing song has less than this to go. */
 export const NEAR_END_S = 45;
 export const MORE_S = 60;
 /** Songs on a screen: bytes in ten minutes. */
@@ -92,6 +95,8 @@ export function planAhead(x: {
   have: (sid: string) => AheadHave;
   /** The user asked the browser to save data: only the next two, and what somebody is about to play. */
   save?: boolean;
+  /** false: the next song whole only near the end of the playing one. */
+  whole?: boolean;
 }): AheadItem | null {
   if (x.now && !x.now.toEnd && !x.now.lost && x.now.ahead < SAFE_S) return null;
   const nowSid = x.now?.sid;
@@ -117,6 +122,7 @@ export function planAhead(x: {
     const it = start(sid, HEAD_BYTES, 3);
     if (it) return it;
   }
+  if (first && !first.over && x.now?.toEnd && x.whole !== false && first.size > 0 && first.size <= NEXT_MAX_BYTES) return { sid: next[0], bytes: null, prio: 3 };
   for (const sid of new Set(x.seen ?? [])) {
     if (sid === nowSid) continue;
     const it = start(sid, HEAD_BYTES, 3);

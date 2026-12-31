@@ -90,8 +90,8 @@ export const browserDeps: ChatDeps = {
     return (await understanding.autoPlaylists()).map((l) => ({ name: l.name, keys: l.songs.map((s) => s.trackKey) }));
   },
   async hook(trackKey) {
-    const t = libraryStore.get().tracks.find((x) => x.trackKey === trackKey), a = await getAnalysis(await libraryDb(), trackKey);
-    const h = (t ? withCatchy(a, t) : a)?.hook;
+    const a = await getAnalysis(await libraryDb(), trackKey);
+    const h = withCatchy(a)?.hook;
     return h && h.conf >= 0.5 ? h.start : null;
   },
   async sections(trackKey) {

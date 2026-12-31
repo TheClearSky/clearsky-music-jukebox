@@ -71,6 +71,10 @@ export type Knobs = {
   syncStaleMs?: number;
   /** false: a seek waits for the one before it. */
   syncNewestSeek?: boolean;
+  /** false: a device that does not hear the host is silent after the song (library/shadow.ts). */
+  syncShadow?: boolean;
+  /** false: the next song is fetched whole only near the end of the playing one. */
+  nextWhole?: boolean;
   /* M13 WP-G, the lifecycle rules (library/lifecycle.ts has the reasons) */
   /** Host: how long a dropped member's songs stay listed as away before they go (ms, default 30 000). */
   dropGraceMs?: number;

@@ -7,7 +7,7 @@ import type { SectionLabel, SongAnalysis } from '@/analysis/model';
 export type SectionKind = SectionLabel | 'hook';
 
 /** Display names, as on the #/label page. */
-export const SECTION_NAME: Record<SectionKind, string> = { intro: 'Intro', verse: 'Verse', chorus: 'Chorus', bridge: 'Bridge', build: 'Build', drop: 'Drop', outro: 'Outro', hook: 'Hook' };
+export const SECTION_NAME: Record<SectionKind, string> = { intro: 'Intro', verse: 'Verse', prechorus: 'Pre-chorus', chorus: 'Chorus', instrumental: 'Instrumental', bridge: 'Bridge', build: 'Build', drop: 'Drop', outro: 'Outro', hook: 'Hook' };
 
 /** The night the shells sit on, and the paper text colour (proto.css). */
 export const NIGHT = '#07061a';
@@ -22,7 +22,9 @@ export const PAPER = '#f4f1e8';
 const FILL: Record<SectionKind, string> = {
   intro: '#7d70b0',
   verse: '#9d86d6',
+  prechorus: '#e0c398',
   chorus: '#d9a93c',
+  instrumental: '#7f9be0',
   bridge: '#c58bb0',
   build: '#e0a070',
   drop: '#e8657f',

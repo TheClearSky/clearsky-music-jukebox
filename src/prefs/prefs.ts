@@ -33,7 +33,7 @@ export const PrefsSchema = z.object({
   dropBars: z.union([z.literal(8), z.literal(16), z.literal(32)]).default(16),
   /** When the next song comes in: where the catchy part ends, or `dropBars` after its start. */
   dropUntil: z.enum(['end', 'bars']).default('end'),
-  /** How the catchy part is found: `old` = the drop, else the first chorus; `all` = the scorer; `indian` = the scorer, and its Indian twin for Indian songs. */
+  /** How the catchy part is found: `old` = the drop, else the first chorus; the other two = what the model hears (one model for all songs; two names from older versions). */
   catchyPick: z.enum(['old', 'all', 'indian']).default('indian'),
   /** Playlists leave out the songs that are not on this device. */
   hideMissing: z.boolean().default(false),

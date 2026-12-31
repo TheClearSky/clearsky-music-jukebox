@@ -18,6 +18,7 @@ const KNOWN: Record<number, string> = {
   9: '124d24eeafca9781', // 2026-12-27: a song's sound carries its own effects, wired as nodes (M15)
   10: 'fa08b60694c4ffb6', // 2026-12-28: a guest may change the sound of whoever added the song (`set` says who: `by`)
   11: 'd823f98f605b29c2', // a song's manifest says where each second is
+  12: 'cec0f758acfc9bc4', // a section's newer name goes along (`as`)
 };
 const fingerprint = () => {
   const shapes = Object.fromEntries(Object.entries(WIRE).sort(([a], [b]) => a.localeCompare(b)).map(([k, s]) => [k, z.toJSONSchema(s, { unrepresentable: 'any', io: 'input' })]));

@@ -294,9 +294,22 @@ export function detectDrops(bf: BarFeatures, n: number): DropCandidate[] {
   return kept.slice(0, 4).sort((a, b) => a.bar - b.bar);
 }
 
-const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+export const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 /** Drops at or above this confidence get the drop / build labels and forced boundaries. */
 export const DROP_LABEL_CONF = 0.5;
+
+/** Which stretches sound alike (the same number), and how loud each is against the song's loud level, dB. */
+export function describeSegments(ssm: Ssm, bf: BarFeatures, segs: readonly { a: number; b: number }[]): { group: number[]; loud: number[] } {
+  const top = quantile(bf.energy, 0.9);
+  return {
+    group: groupSections(segs.map((x) => segs.map((y) => (x === y ? 1 : rangeSimilarity(ssm, x.a, x.b, y.a, y.b)))), 0.42),
+    loud: segs.map(({ a, b }) => {
+      let s = 0;
+      for (let j = a; j < b; j++) s += 10 ** (bf.energy[j] / 10);
+      return 10 * Math.log10(s / (b - a) + 1e-12) - top;
+    }),
+  };
+}
 
 export type StructureResult = {
   /** What was measured per bar (not saved; the catchy-part scorer reads it). */
@@ -305,6 +318,8 @@ export type StructureResult = {
   drops: Drop[];
   hook: { start: number; end: number; conf: number } | null;
   chorusEntry: number | null;
+  /** How alike the bars are (not saved). */
+  ssm: Ssm;
   /** Debug: bar starts and the novelty curve (not saved). */
   debug: { barStart: number[]; novelty: number[]; cuts: number[]; groups: number[] };
 };
@@ -314,7 +329,6 @@ export function analyseStructure(f: FrameFeatures, bars: Bars): StructureResult 
   const bf = barFeatures(f, bars);
   const ssm = selfSimilarity(bf, n);
   const nov = noveltyCurve(ssm);
-  const p90E = quantile(bf.energy, 0.9);
   const dropC = n >= 8 ? detectDrops(bf, n) : [];
   // Strong drops (and their build starts) are forced boundaries; weaker candidates only add novelty.
   const forced = new Set<number>();
@@ -328,13 +342,7 @@ export function analyseStructure(f: FrameFeatures, bars: Bars): StructureResult 
   const cuts = n >= 4 ? segmentBars(nov2, n, forced) : [0, n];
   const segs = cuts.slice(0, -1).map((a, i) => ({ a, b: cuts[i + 1] }));
   const m = segs.length;
-  const sim = segs.map((x) => segs.map((y) => (x === y ? 1 : rangeSimilarity(ssm, x.a, x.b, y.a, y.b))));
-  const group = groupSections(sim, 0.42);
-  const loud = segs.map(({ a, b }) => {
-    let s = 0;
-    for (let j = a; j < b; j++) s += 10 ** (bf.energy[j] / 10);
-    return 10 * Math.log10(s / (b - a) + 1e-12) - p90E;
-  });
+  const { group, loud } = describeSegments(ssm, bf, segs);
   const hookBars = findHookBars(ssm, bf, bars);
   const hookSeg = hookBars ? segs.findIndex((x) => hookBars.bar >= x.a && hookBars.bar < x.b) : -1;
   const count = new Map<number, number>();
@@ -393,6 +401,7 @@ export function analyseStructure(f: FrameFeatures, bars: Bars): StructureResult 
   const firstChorus = sections.find((s) => s.label === 'chorus' && s.loud >= chorusLoud - 1.5) ?? sections.find((s) => s.label === 'chorus');
   return {
     bars: bf,
+    ssm,
     sections,
     drops,
     hook: hookBars ? { start: tOf(hookBars.bar), end: tOf(hookBars.bar + hookBars.len), conf: hookBars.conf } : null,

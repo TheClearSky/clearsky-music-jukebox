@@ -8,8 +8,7 @@ import './drop.css';
 
 const PICKS = [
   ['old', 'Before', 'The drop, else the first chorus'],
-  ['all', 'New', 'The part that sounds most like the one people wait for'],
-  ['indian', 'New + Indian', 'The same, and Indian songs by what was learned from Indian songs'],
+  ['indian', 'New', 'The whole chorus people wait for, until the singing stops'],
 ] as const;
 
 /** The Queue card's Catchy mode (`dropMode` in the settings, as it was first called): the switch, when a song leaves, and what comes when. */
@@ -29,7 +28,7 @@ export function DropRow() {
             <span>bars</span>
           </span>
           <span className="dm-bars dm-how" role="group" aria-label="How the catchy part is found">
-            {PICKS.map(([k, name, say]) => <button key={k} type="button" title={say} aria-pressed={catchyPick === k} onClick={() => prefs.set({ catchyPick: k })}>{name}</button>)}
+            {PICKS.map(([k, name, say]) => <button key={k} type="button" title={say} aria-pressed={(catchyPick === 'old') === (k === 'old')} onClick={() => prefs.set({ catchyPick: k })}>{name}</button>)}
           </span>
           <p ref={fold} className="dm-say" aria-live="off"><Says /></p>
         </>

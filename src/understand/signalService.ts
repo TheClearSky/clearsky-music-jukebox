@@ -4,9 +4,11 @@ import { decodeToMono } from '@/analysis/analysisClient';
 import { analysisQueue } from '@/analysis/analysisService';
 import { getAnalysis, putAnalysis } from '@/analysis/cache';
 import { WORK_SR } from '@/analysis/features';
+import type { SongWords } from '@/analysis/analyse';
 import { readTrackFile } from '@/analysis/files';
 import type { SongAnalysis } from '@/analysis/model';
 import { createJobQueue, type AnalysisQueue, type QueueState } from '@/analysis/queue';
+import { wordsOf } from '@/analysis/words';
 import { folderPermission } from '@theclearsky/easy-folder-management-ui';
 import { libraryDb, libraryStore, sessionFiles } from '@/library/store';
 import { playerStore } from '@/player/player';
@@ -27,7 +29,7 @@ export type SignalResult = { trackKey: string; profile: SoundProfile; analysis: 
 
 const trackByKey = (key: string) => libraryStore.get().tracks.find((t) => t.trackKey === key && !t.unplayable) ?? null;
 
-export function profileInWorker(pcm: Float32Array, trackKey: string, analysis: SignalRequest['analysis'], signal?: AbortSignal): Promise<Extract<SignalReply, { type: 'done' }>> {
+export function profileInWorker(pcm: Float32Array, trackKey: string, analysis: SignalRequest['analysis'], words: SongWords | null, signal?: AbortSignal): Promise<Extract<SignalReply, { type: 'done' }>> {
   const worker = new Worker(new URL('./signal.worker.ts', import.meta.url), { type: 'module', name: 'sound-profile' });
   return new Promise((resolve, reject) => {
     const stop = () => {
@@ -46,7 +48,7 @@ export function profileInWorker(pcm: Float32Array, trackKey: string, analysis: S
       end();
       reject(new Error(e.message || 'The sound profiler stopped unexpectedly.'));
     };
-    const req: SignalRequest = { pcm, sampleRate: WORK_SR, trackKey, analysis };
+    const req: SignalRequest = { pcm, sampleRate: WORK_SR, trackKey, analysis, words };
     worker.postMessage(req, [pcm.buffer]);
   });
 }
@@ -68,7 +70,7 @@ export function signalQueue(): AnalysisQueue<SignalResult> {
         const pcm = await decodeToMono(file);
         const decodeMs = Math.round(performance.now() - t0);
         if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-        const r = await profileInWorker(pcm, key, cached && { bpm: cached.bpm, bpmConf: cached.bpmConf }, signal);
+        const r = await profileInWorker(pcm, key, cached && { bpm: cached.bpm, bpmConf: cached.bpmConf }, cached ? null : await wordsOf(db, t), signal);
         return { trackKey: key, profile: r.profile, analysis: r.analysis, decodeMs, featuresMs: r.featuresMs };
       }),
     save: async (r) => {

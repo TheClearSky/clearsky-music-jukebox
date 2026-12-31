@@ -23,7 +23,12 @@ const PAGE = pageId();
 export function attachGuest(l: GuestLive) {
   heldPress.wire({
     away: () => live === l && state.view.kind === 'reconnecting',
-    say: (play) => guestNotices.push(play ? `${hostLabel()} is reconnecting. The song starts when they are back` : `${hostLabel()} is reconnecting. The song stops when they are back`),
+    say: (play, here) =>
+      guestNotices.push(
+        here
+          ? play ? `Plays on here. ${hostLabel()} is reconnecting` : `Paused here. ${hostLabel()} is reconnecting; it stops for everyone when they are back`
+          : play ? `${hostLabel()} is reconnecting. The song starts when they are back` : `${hostLabel()} is reconnecting. The song stops when they are back`,
+      ),
   });
   l.offs.push(() => heldPress.wire(null), () => l.resend.end());
   l.offs.push(

@@ -1,10 +1,10 @@
-import { ANALYSIS_VERSION, type SongAnalysis } from '@/analysis/model';
+import { ANALYSIS_VERSION, type SectionLabel, type SongAnalysis } from '@/analysis/model';
 import type { Track } from '@/library/model';
 import type { ResolvedLyrics } from '@/lyrics/sources';
 import { sharedInfo } from '@/lib/sharedInfo';
 import { shareLyrics } from '../model';
 import type { LyricsMessage } from '../protocol';
-import type { LibSnd } from './protocol';
+import type { LibSnd, OldLabel } from './protocol';
 
 /**
  * Sections and lyrics of the song that plays, for devices without that song: asked from a device that shares it (like its
@@ -29,11 +29,14 @@ export type SongInfoDeps = {
 const RETRY_MS = [5000, 15_000, 40_000];
 const KEEP_ASKING_MS = 30_000;
 const r2 = (x: number) => Math.round(x * 100) / 100;
+/** What an older version is told for a name it does not know (it would refuse the whole answer). */
+const OLD_NAME: Partial<Record<SectionLabel, OldLabel>> = { prechorus: 'build', instrumental: 'bridge' };
+const named = (l: SectionLabel) => (OLD_NAME[l] ? { label: OLD_NAME[l], as: l } : { label: l as OldLabel });
 /** The analysis without its long curves and beats: what the sections, pins and skips need. */
 export const slimAnalysis = (a: SongAnalysis): NonNullable<InfoAnswer['a']> => ({
   dur: r2(a.durationSec),
   bpm: r2(a.bpm),
-  sections: a.sections.slice(0, 64).map((s) => ({ start: r2(s.start), end: r2(s.end), label: s.label, group: s.group.slice(0, 4), loud: r2(s.loud) })),
+  sections: a.sections.slice(0, 64).map((s) => ({ start: r2(s.start), end: r2(s.end), ...named(s.label), group: s.group.slice(0, 4), loud: r2(s.loud) })),
   hook: a.hook && { start: r2(a.hook.start), end: r2(a.hook.end), conf: r2(a.hook.conf) },
   drops: a.drops.slice(0, 16).map((d) => ({ time: r2(d.time), conf: r2(d.conf), buildStart: d.buildStart === null ? null : r2(d.buildStart) })),
   chorus: a.chorusEntry === null ? null : r2(a.chorusEntry),
@@ -41,7 +44,7 @@ export const slimAnalysis = (a: SongAnalysis): NonNullable<InfoAnswer['a']> => (
 });
 const fullAnalysis = (key: string, a: NonNullable<InfoAnswer['a']>): SongAnalysis => ({
   version: ANALYSIS_VERSION, trackKey: key, durationSec: a.dur, analysedAt: 0, ms: 0, bpm: a.bpm, bpmConf: 0, beats: [], downbeats: [], downbeatConf: 0, curveHz: 1, energy: [], bass: [],
-  sections: a.sections, hook: a.hook, drops: a.drops, chorusEntry: a.chorus, entry: a.entry,
+  sections: a.sections.map(({ as, ...s }) => ({ ...s, label: as ?? s.label })), hook: a.hook, drops: a.drops, chorusEntry: a.chorus, entry: a.entry,
 });
 
 /** What another device sent, as the Lyrics view shows it. Null: it has none. */

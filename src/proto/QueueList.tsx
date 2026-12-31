@@ -1,4 +1,5 @@
 import { fold, useBoth } from '@/ui/motion';
+import { EqBars } from '@/ui/EqBars';
 import { Fold } from '@/ui/Fold';
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useBack } from '@/lib/back';
@@ -63,11 +64,7 @@ export function NowCard({ title, artist, lead, tail, coverId, src, playing, end 
         <Cover coverId={coverId} src={src} size={52} label={title} />
         <span className="ql-now-w">
           <span className="ql-now-k">
-            <span className={`px-eq${playing ? '' : ' is-still'}`} aria-hidden>
-              <i />
-              <i />
-              <i />
-            </span>
+            <EqBars playing={playing} />
             {playing ? 'Now playing' : 'Paused'}
           </span>
           <span className="ql-now-t">{title}</span>

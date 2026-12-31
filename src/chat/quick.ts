@@ -37,7 +37,7 @@ function seekArgs(s: string): Record<string, unknown> | null {
   const t = s.trim().toLowerCase();
   const step = /^(next|previous|prev|back|restart)(?: section)?$/.exec(t);
   if (step) return { step: step[1] === 'next' ? 'next' : step[1] === 'restart' ? 'restart' : 'previous' };
-  const sec = SECTIONS.find((x) => t.includes(x));
+  const sec = SECTIONS.find((x) => t.replace(/pre[- ]chorus/, 'prechorus').includes(x));
   if (sec) return { section: sec };
   const rel = /^([+-])\s*(.+)$/.exec(t);
   if (rel) {
@@ -404,7 +404,8 @@ export function quickParse(text: string): QuickResult | null {
   if (fwd) return calls(call('seek', { by: parseTime(fwd[1]) }));
   const back = /\b(?:back|rewind|peeche(?: karo)?)\s+(\d+(?:\.\d+)?\s*(?:s|sec|seconds?|m|min|minutes?))\b/.exec(t) ?? /(\d+(?:\.\d+)?\s*(?:s|sec|seconds?|second|m|min|minutes?))\s+(?:peeche|back)/.exec(t);
   if (back) return calls(call('seek', { by: -(parseTime(back[1]) ?? 0) }));
-  const sec = SECTIONS.find((x) => new RegExp(`\\b${x}\\b`).test(t));
+  // ("instrumental" is also a kind of song: only as a place to go to)
+  const at = t.replace(/\bpre[- ]chorus\b/, 'prechorus'), sec = SECTIONS.find((x) => new RegExp(x === 'instrumental' ? '\\b(?:skip|jump|go|take me) to (?:the |next )*instrumental(?: part| section| break)?$' : `\\b${x}\\b`).test(at));
   if (sec && has(t, /\b(skip|jump|go|le chalo|pe|par|to)\b/)) return calls(call('seek', { section: sec }));
   if (has(t, /\bstart of the song\b|\bshuru se\b/)) return calls(call('seek', { seconds: 0 }));
   // Radio.

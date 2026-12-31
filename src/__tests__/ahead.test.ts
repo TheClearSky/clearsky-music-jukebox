@@ -4,7 +4,7 @@ import { BYTES_CHANNEL_ID } from '@/together/bytes/attach';
 import { SessionCache } from '@/together/bytes/cache';
 import type { ChannelLike } from '@/together/bytes/channel';
 import { ByteHub } from '@/together/bytes/hub';
-import { AHEAD_SONGS, createSoon, HEAD_BYTES, headBytes, MORE_S, NEAR_END_S, planAhead, SAFE_S, soundStart, SOON_MS, WHOLE_MAX_BYTES, type AheadHave } from '@/together/library/ahead';
+import { AHEAD_SONGS, createSoon, HEAD_BYTES, headBytes, MORE_S, NEAR_END_S, NEXT_MAX_BYTES, planAhead, SAFE_S, soundStart, SOON_MS, WHOLE_MAX_BYTES, type AheadHave } from '@/together/library/ahead';
 import { createGovernor } from '@/together/library/sync';
 import type { LibRow } from '@/together/library/protocol';
 import type { Timeline } from '@/together/library/timeline';
@@ -35,11 +35,19 @@ describe('what to fetch ahead (planAhead)', () => {
     expect(AHEAD_SONGS).toBe(10);
     expect(planAhead({ now: { ...now, ahead: MORE_S - 1, left: 200 }, next, soon: [], have: have({ n0: h, n1: h }) })).toBeNull();
   });
-  it('the next song whole only near the end of the playing one, and only that one', () => {
-    const q = { next: ['a', 'b'], soon: [], have: have({ a: h, b: h }) };
+  it('the next song whole: near the end of the playing one, and before that once the playing one is here to its end (a drop is not heard then)', () => {
+    const q = { next: ['a', 'b', 'c'], soon: [], have: have({ a: h, b: h, c: h }) };
+    const whole = { sid: 'a', bytes: null, prio: 3 };
     expect(planAhead({ now: { ...now, left: NEAR_END_S + 1 }, ...q })).toBeNull();
-    expect(planAhead({ now: { ...now, left: NEAR_END_S - 1 }, ...q })).toEqual({ sid: 'a', bytes: null, prio: 3 });
-    expect(planAhead({ now: { ...now, left: NEAR_END_S - 1 }, ...q, have: have({ a: done, b: h }) })).toBeNull();
+    expect(planAhead({ now: { ...now, left: NEAR_END_S - 1 }, ...q })).toEqual(whole);
+    expect(planAhead({ now: { ...now, left: NEAR_END_S - 1 }, ...q, have: have({ a: done, b: h, c: h }) })).toBeNull();
+    const here = { ...now, left: 200, toEnd: true };
+    expect(planAhead({ now: here, ...q })).toEqual(whole);
+    expect(planAhead({ now: here, ...q, have: have({ a: h, b: h }) })?.sid).toBe('c'); // (every start first)
+    expect(planAhead({ now: here, ...q, seen: ['v'] })).toEqual(whole);
+    expect(planAhead({ now: here, ...q, have: have({ a: done, b: h, c: h }) })).toBeNull(); // (only the very next one)
+    expect(planAhead({ now: here, ...q, have: have({ a: { ...h, size: NEXT_MAX_BYTES + 1 }, b: h, c: h }) })).toBeNull();
+    for (const off of [{ save: true }, { whole: false }]) expect(planAhead({ now: here, ...q, ...off })).toBeNull();
   });
   it('songs on a screen come last and have a budget; one with a huge cover is passed over there, not as the next song', () => {
     const x = { now: { ...now, left: 200 }, next: ['a'], soon: [], seen: ['v', 'w'] };
@@ -214,9 +222,10 @@ describe('the transport fetches one song ahead (fetcher.ahead)', () => {
     await song(owner, 'song-play', 3, 11);
     recv.fetcher.ahead(null, item('song-late', null, 3));
     await until(() => recv.fetcher.headHere('song-late') >= MB);
-    const before = recv.fetcher.headHere('song-late');
     await recv.fetcher.open('song-play', 'owner');
     await recv.fetcher.read('song-play', 0, 10);
+    // (counted from here: opening it takes as long as the computer is busy, and the other song rightly goes on until then)
+    const before = recv.fetcher.headHere('song-late');
     await until(() => recv.fetcher.stats('song-play')!.complete, 8000);
     expect(recv.fetcher.headHere('song-late') - before).toBeLessThanOrEqual(2 * MB);
   });

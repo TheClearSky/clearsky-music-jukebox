@@ -1,3 +1,4 @@
+import type { SongWords } from './analyse';
 import { downmix, WORK_SR } from './features';
 import type { SongAnalysis } from './model';
 import type { AnalysisReply, AnalysisRequest } from './analysis.worker';
@@ -16,7 +17,7 @@ export async function decodeToMono(file: Blob): Promise<Float32Array> {
   return channels.length === 1 ? mono.slice() : mono;
 }
 
-export function analyseInWorker(pcm: Float32Array, trackKey: string, signal?: AbortSignal): Promise<SongAnalysis> {
+export function analyseInWorker(pcm: Float32Array, trackKey: string, words: SongWords | null, signal?: AbortSignal): Promise<SongAnalysis> {
   const worker = new Worker(new URL('./analysis.worker.ts', import.meta.url), { type: 'module', name: 'song-analysis' });
   return new Promise<SongAnalysis>((resolve, reject) => {
     const stop = () => {
@@ -36,13 +37,13 @@ export function analyseInWorker(pcm: Float32Array, trackKey: string, signal?: Ab
       worker.terminate();
       reject(new Error(e.message || 'The analyser stopped unexpectedly.'));
     };
-    const req: AnalysisRequest = { pcm, sampleRate: WORK_SR, trackKey };
+    const req: AnalysisRequest = { pcm, sampleRate: WORK_SR, trackKey, words };
     worker.postMessage(req, [pcm.buffer]);
   });
 }
 
-export async function analyseFile(file: Blob, trackKey: string, signal?: AbortSignal): Promise<SongAnalysis> {
+export async function analyseFile(file: Blob, trackKey: string, words: SongWords | null, signal?: AbortSignal): Promise<SongAnalysis> {
   const pcm = await decodeToMono(file);
   if (signal?.aborted) throw new DOMException('Analysis cancelled', 'AbortError');
-  return analyseInWorker(pcm, trackKey, signal);
+  return analyseInWorker(pcm, trackKey, words, signal);
 }

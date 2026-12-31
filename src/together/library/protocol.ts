@@ -1,4 +1,4 @@
-import { SECTION_LABELS } from '@/analysis/model';
+import { SECTION_LABELS, type SectionLabel } from '@/analysis/model';
 import { LyricsSchema } from '../protocol';
 import { z } from 'zod';
 import { SoundSchema } from '@/player/sound';
@@ -271,11 +271,14 @@ export type FoundMsg = z.infer<typeof Found>;
 const coverOf = text(KEY_MAX + 1).min(1);
 const sec = z.number().min(0).max(24 * 3600);
 const conf = z.number().min(0).max(1);
+/** The names every version knows; a newer one goes along in `as`. */
+const OLD_LABELS = ['intro', 'verse', 'chorus', 'bridge', 'build', 'drop', 'outro'] as const satisfies readonly SectionLabel[];
+export type OldLabel = (typeof OLD_LABELS)[number];
 /** What a song's sections, pins and skips need (analysis/model.ts, without its curves). */
 const SlimAnalysis = z.object({
   dur: sec,
   bpm: z.number().min(0).max(1000),
-  sections: z.array(z.object({ start: sec, end: sec, label: z.enum(SECTION_LABELS), group: text(4), loud: z.number().min(-200).max(200) })).max(64),
+  sections: z.array(z.object({ start: sec, end: sec, label: z.enum(OLD_LABELS), as: z.enum(SECTION_LABELS).optional().catch(undefined), group: text(4), loud: z.number().min(-200).max(200) })).max(64),
   hook: z.object({ start: sec, end: sec, conf }).nullable(),
   drops: z.array(z.object({ time: sec, conf, buildStart: sec.nullable() })).max(16),
   chorus: sec.nullable(),

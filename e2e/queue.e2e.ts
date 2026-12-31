@@ -267,3 +267,29 @@ test('on a phone: a song of the page moves under the finger; now or next, and ch
   await expect.poll(partsIn(p)).toEqual(['# Play next', C, D, B]);
   expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test('the bars of the playing song move with its sound, and lie still while it is paused', async ({ browser }) => {
+  one = await device(browser, { reducedMotion: 'no-preference' });
+  const p = one.page;
+  // (a low tone that swells every 4 s: the bass bar goes up and down with it, whatever the volume)
+  await songs(p, [tone(DIR, 'Garnet Pulse', 100, 60), tone(DIR, 'Hazel Pier', 300, 60)]);
+  await row(p, 'Garnet Pulse').click();
+  await p.locator('.pb-fan-btn').click();
+  const now = p.locator('.pb-qcard .ql-now .px-eq');
+  await expect(now).toHaveClass(/is-live/);
+  await p.waitForTimeout(1500);
+  const seen = await now.evaluate(async (el) => {
+    const out: number[] = [];
+    for (let i = 0; i < 90; i++) (out.push(el.children[0].getBoundingClientRect().height), await new Promise((r) => setTimeout(r, 50)));
+    return out;
+  });
+  const low = seen.indexOf(Math.min(...seen)), high = seen.indexOf(Math.max(...seen));
+  expect(seen[high] - seen[low]).toBeGreaterThan(2.5); // (of 12 pixels; the tone itself swells by a few dB only)
+  expect(Math.abs(high - low) * 50).toBeGreaterThan(700); // (as slowly as the tone swells: not the 1.1 s loop)
+  await now.screenshot({ path: join(import.meta.dirname, '.out', 'bars.png') });
+  await p.keyboard.press('Escape');
+  await p.keyboard.press('Space');
+  await expect(row(p, 'Garnet Pulse').locator('.px-eq')).toHaveClass(/is-still/);
+  await expect(row(p, 'Garnet Pulse').locator('.px-eq')).not.toHaveClass(/is-live/);
+  expect(await row(p, 'Garnet Pulse').locator('.px-eq i').first().evaluate((el) => el.getBoundingClientRect().height)).toBeCloseTo(4, 0);
+});
