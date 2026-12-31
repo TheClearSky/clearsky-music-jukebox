@@ -211,7 +211,7 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
       {target ? (
         <WholeList key={target.id} member={target.id} name={target.name} q={q} rows={all} trackOf={trackOf} onPlay={play} keys={keys} onArtist={onArtist} covers={covers} />
       ) : shown.length === 0 ? (
-        list.total > list.rows.length || (!lib.isHost && !lib.head()) ? (
+        list.total > list.rows.length || (!lib.isHost && (list.rev < 0 || !lib.head())) ? (
           <p className="p-6 text-sm text-lilac">Loading the remote mix…</p>
         ) : all.length ? (
           <p className="p-6 text-sm text-lilac">No song in the remote mix matches.</p>

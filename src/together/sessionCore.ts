@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import type { Channel, PeerRoom } from '@theclearsky/easy-peer-room';
 import { deriveView, type GuestState, type Role, type TogetherView } from './model';
 import { togetherLog } from './debugLog';
+import type { LogMsg } from './logShare';
 import type { TabClaim } from './tabs';
 import type { SessionBytes } from './bytes/attach';
 import type { SessionLibrary } from './library/attach';
@@ -120,6 +121,8 @@ type LiveBase = {
   verSent: Map<string, number>;
   ch: {
     ver: Channel<Ver>;
+    /** Everyone's debug log (logShare.ts). */
+    log: Channel<LogMsg>;
     now: Channel<NowMessage>;
     cover: Channel<CoverMessage>;
     lyrics: Channel<LyricsMessage>;

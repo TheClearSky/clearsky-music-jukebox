@@ -21,13 +21,17 @@ export type SongInfoDeps = {
   send: (m: InfoAsk | InfoAnswer, to: string) => boolean;
   analysis: (t: Track) => Promise<SongAnalysis | null>;
   /** Its sections once they are found (it starts looking). Returns "never mind". */
-  whenAnalysed: (t: Track, cb: (a: SongAnalysis) => void) => () => void;
+  whenAnalysed: (t: Track, cb: (a: SongAnalysis) => void, /** Look for them also when this device's own settings do not. */ must?: boolean) => () => void;
   lyrics: (t: Track) => Promise<ResolvedLyrics | null>;
 };
 // Then every 30 s while the song plays here without its sections: the owner's one "found them" can be lost, or the owner
 // can reload (ANALYSIS.md X20, 2026-12-21 "guest has sections but host doesnt"). Repeats are harmless (sharedInfo merges).
 const RETRY_MS = [5000, 15_000, 40_000];
 const KEEP_ASKING_MS = 30_000;
+/** Catchy mode: a song's part is asked for again after this long. */
+const FETCH_MS = 12_000;
+/** Songs a member waits for at most. */
+const LATER_MAX = 5;
 const r2 = (x: number) => Math.round(x * 100) / 100;
 /** What an older version is told for a name it does not know (it would refuse the whole answer). */
 const OLD_NAME: Partial<Record<SectionLabel, OldLabel>> = { prechorus: 'build', instrumental: 'bridge' };
@@ -41,10 +45,12 @@ export const slimAnalysis = (a: SongAnalysis): NonNullable<InfoAnswer['a']> => (
   drops: a.drops.slice(0, 16).map((d) => ({ time: r2(d.time), conf: r2(d.conf), buildStart: d.buildStart === null ? null : r2(d.buildStart) })),
   chorus: a.chorusEntry === null ? null : r2(a.chorusEntry),
   entry: { time: r2(a.entry.time), kind: a.entry.kind === 'hook' ? 'chorus' : a.entry.kind, conf: r2(a.entry.conf) },
+  ...(a.catchy === undefined ? {} : { cat: a.catchy && { at: r2(a.catchy.all[0]), end: a.catchy.ends?.all == null ? null : r2(a.catchy.ends.all) }, bars: a.downbeats.slice(0, 250).map(r2) }),
 });
 const fullAnalysis = (key: string, a: NonNullable<InfoAnswer['a']>): SongAnalysis => ({
-  version: ANALYSIS_VERSION, trackKey: key, durationSec: a.dur, analysedAt: 0, ms: 0, bpm: a.bpm, bpmConf: 0, beats: [], downbeats: [], downbeatConf: 0, curveHz: 1, energy: [], bass: [],
+  version: ANALYSIS_VERSION, trackKey: key, durationSec: a.dur, analysedAt: 0, ms: 0, bpm: a.bpm, bpmConf: 0, beats: [], downbeats: a.bars ?? [], downbeatConf: 0, curveHz: 1, energy: [], bass: [],
   sections: a.sections.map(({ as, ...s }) => ({ ...s, label: as ?? s.label })), hook: a.hook, drops: a.drops, chorusEntry: a.chorus, entry: a.entry,
+  ...(a.cat === undefined ? {} : { catchy: a.cat && { all: [a.cat.at], ends: { all: a.cat.end } } }),
 });
 
 /** What another device sent, as the Lyrics view shows it. Null: it has none. */
@@ -59,6 +65,8 @@ export function createSongInfo(d: SongInfoDeps) {
   let ended = false;
   let want: { sid: string; key: string; tries: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
   const later = new Map<string, () => void>();
+  /** Songs whose catchy part is wanted before their turn. */
+  const wanted = new Map<string, { key: string; at: number; n: number }>();
   const stop = () => (want?.timer && clearTimeout(want.timer), (want = null));
   function ask() {
     const w = want;
@@ -79,11 +87,24 @@ export function createSongInfo(d: SongInfoDeps) {
       want = { ...song, tries: 0, timer: null };
       ask();
     },
+    /** Catchy mode: where this song's catchy part is (sharedInfo has it once it came). Safe to call often. */
+    fetch(song: { sid: string; key: string }) {
+      const w = wanted.get(song.sid);
+      if (ended || sharedInfo.get(song.key)?.a?.catchy !== undefined || (w && Date.now() - w.at < FETCH_MS)) return;
+      const from = d.ownersOf(song.sid);
+      if (!from.length) return;
+      const n = (w?.n ?? -1) + 1;
+      wanted.delete(song.sid);
+      wanted.set(song.sid, { key: song.key, at: Date.now(), n });
+      if (wanted.size > 30) wanted.delete(wanted.keys().next().value!);
+      d.send({ t: 'ig', v: 1, of: song.sid, c: true }, from[n % from.length]);
+    },
     async heard(m: InfoAsk | InfoAnswer, from: string) {
       if (ended) return;
       if (m.t === 'iv') {
-        if (!want || want.sid !== m.of || !d.ownersOf(m.of).includes(from)) return;
-        sharedInfo.put(want.key, { ...(m.a ? { a: fullAnalysis(want.key, m.a) } : {}), ...(m.ly ? { lyrics: lyricsOf(m.ly) } : {}) });
+        const key = want?.sid === m.of ? want.key : wanted.get(m.of)?.key;
+        if (!key || !d.ownersOf(m.of).includes(from)) return;
+        sharedInfo.put(key, { ...(m.a ? { a: fullAnalysis(key, m.a) } : {}), ...(m.ly ? { lyrics: lyricsOf(m.ly) } : {}) });
         return;
       }
       const t = d.mine(m.of);
@@ -91,16 +112,21 @@ export function createSongInfo(d: SongInfoDeps) {
       const [a, ly] = await Promise.all([d.analysis(t).catch(() => null), d.lyrics(t).catch(() => null)]);
       if (ended) return;
       answer(m.of, from, t, a, ly);
-      const k = `${from}|`;
-      later.get(k)?.(); // (only the song that member plays now)
+      const k = `${from}|${m.of}`;
+      later.get(k)?.();
       later.delete(k);
-      if (!a) later.set(k, d.whenAnalysed(t, (found) => (later.delete(k), !ended && answer(m.of, from, t, found, undefined))));
+      if (a && !(m.c && a.catchy === undefined)) return;
+      // (the songs that member asked for last)
+      const its = [...later.keys()].filter((x) => x.startsWith(`${from}|`));
+      if (its.length >= LATER_MAX) (later.get(its[0])!(), later.delete(its[0]));
+      later.set(k, d.whenAnalysed(t, (found) => (later.delete(k), !ended && answer(m.of, from, t, found, undefined)), m.c));
     },
     end() {
       ended = true;
       stop();
       later.forEach((off) => off());
       later.clear();
+      wanted.clear();
       sharedInfo.clear();
     },
   };

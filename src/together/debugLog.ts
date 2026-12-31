@@ -1,6 +1,7 @@
 /**
- * M12 WP2: the Listen together debug log. In memory only (never stored, never sent): the peer library's own logger and
- * the session's events go in; "Copy debug log" copies it as plain text for a bug report.
+ * M12 WP2: the Listen together debug log. In memory only (never stored): the peer library's own logger and the session's
+ * events go in; "Copy debug log" copies it as plain text for a bug report, with those of the other devices of the
+ * session: they send each other their lines, cleaned the same way (logShare.ts).
  *
  * Since easy-peer-room 0.0.3 the store is the library's `createLogBuffer` (ask #13). It is made when the library's
  * lazy chunk loads (`attach`), so this module never imports the library and the app's early chunks do not grow;
@@ -14,6 +15,7 @@
  */
 import type { LogBuffer, LogBufferOptions } from '@theclearsky/easy-peer-room';
 import { audioLog } from '@/player/audioLog';
+import { createJournal } from './logShare';
 
 const OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
 // Not after `Name/` (a browser version in the user agent, e.g. Chrome/143.0.0.0, is not an address).
@@ -76,12 +78,14 @@ type MakeBuffer = (options?: LogBufferOptions) => LogBuffer;
 
 export type DebugLog = ReturnType<typeof createDebugLog>;
 
-export function createDebugLog(opts: { maxEntries?: number; title?: string; player?: Pick<typeof audioLog, 'lines' | 'text'> } = {}) {
+export function createDebugLog(opts: { maxEntries?: number; title?: string; player?: Pick<typeof audioLog, 'lines' | 'text'>; onLine?: (scope: string, event: string, data?: string) => void } = {}) {
   let buf: LogBuffer | null = null;
   let startedAt: number | null = null;
   const add = (scope: string, event: string, data?: unknown) => {
     const d = cleanData(data);
-    buf?.log(maskIps(String(scope)).slice(0, 24), maskIps(String(event)).slice(0, 120), d);
+    const [s, e] = [maskIps(String(scope)).slice(0, 24), maskIps(String(event)).slice(0, 120)];
+    buf?.log(s, e, d);
+    if (buf) opts.onLine?.(s, e, d);
   };
   return {
     /** The library chunk loaded: make the buffer (once). */
@@ -119,4 +123,9 @@ export function createDebugLog(opts: { maxEntries?: number; title?: string; play
 }
 
 /** The one log of this page (Listen together). */
-export const togetherLog = createDebugLog({ maxEntries: 2000, title: 'Listen together debug log' });
+export const togetherLog = createDebugLog({ maxEntries: 2000, title: 'Listen together debug log', onLine: (scope, event, data) => note(performance.now(), scope, event, data) });
+
+/** Both logs in one, in order, as the other devices of a session get it (times = seconds since the page opened). */
+export const journal = createJournal();
+const note = (t: number, scope: string, event: string, data?: string) => journal.add(`${(t / 1000).toFixed(2).padStart(8)}s [${scope}] ${event}${data ? ` ${data}` : ''}`);
+audioLog.listen((l) => note(l.t, 'player', l.event, l.data));

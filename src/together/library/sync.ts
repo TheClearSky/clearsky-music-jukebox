@@ -4,7 +4,8 @@ import { getSessionPlayer, setSessionGovernor, type GovernorOp, type SessionPlay
 import { readLatencyMs, writeLatencyMs } from '../bytes/flag';
 import { hostRules } from '../hostRules';
 import { allows, effectivePowers, leastPower, POWER_INFO, type GuestAction } from '../powers';
-import type { Modes } from '../protocol';
+import { CATCHY, type Catchy, type Modes } from '../protocol';
+import { leaveAt, startOf, type SongMap } from '@/player/drop/plan';
 import { heldPress } from '../heldPress';
 import type { AloneNote } from '../sessionNotes';
 import { createOnce, kindOf, pageId } from '../once';
@@ -60,6 +61,8 @@ const STALE_MS = 4500;
 const CATCH_UP_S = 30, CATCH_UP_MS = 15_000, CATCH_UP_AHEAD_S = 2;
 /** After a start or a seek, the controller waits this long before it judges the drift (the pipeline starting). */
 const SETTLE_MS = 400;
+/** Catchy mode: a song gets quiet over its last seconds before it gives way. */
+const FADE_S = 2.5;
 const sidOf = (tl: Timeline | null) => tl?.row?.src[0]?.sid ?? null;
 /** A seek that lands further off than this (s) is re-aimed once (knob syncReaimAbove). */
 const REAIM_ABOVE_S = 0.2;
@@ -115,6 +118,12 @@ export function createFollower(d: FollowerDeps) {
   let pendingStart: { seq: number; cancel: () => void } | null = null;
   let pendingPause: { seq: number; cancel: () => void } | null = null;
   let nudging = false;
+  let faded = false;
+  const fade = (sec: number | null) => {
+    if ((sec !== null) === faded) return;
+    faded = sec !== null;
+    d.player()?.syncFade?.(sec);
+  };
   let lastSeekAt: number | undefined;
   let settleUntil = 0;
   let afterSeek: number | null = null;
@@ -271,6 +280,7 @@ export function createFollower(d: FollowerDeps) {
     if (!p || !cur) return;
     if (following() && p.inSession()) goOn();
     if (!following()) {
+      fade(null);
       cancelPending();
       return report('off');
     }
@@ -282,6 +292,7 @@ export function createFollower(d: FollowerDeps) {
     const m = p.media();
     const sid = sidOf(cur);
     if (cur.phase === 'idle' || !sid) {
+      fade(null);
       cancelPending();
       if (!idleDone && p.inSession()) p.syncIdle(); // WP-D item 3: the owner's sound ends with the session queue
       idleDone = true;
@@ -342,6 +353,8 @@ export function createFollower(d: FollowerDeps) {
       return report('paused');
     }
     // ── phase play ──
+    const rest = cur.out === undefined ? Infinity : (cur.out - expectedPos(cur, hostNow)) / rate;
+    fade(rest <= FADE_S && hostNow >= cur.at ? Math.max(0.2, rest) : null);
     if (pendingStart) return report('waiting');
     if (m.paused && hostNow < cur.at - 15) {
       // The scheduled start: sit on the position now, start at `at` on the host's clock.
@@ -442,7 +455,7 @@ export function createFollower(d: FollowerDeps) {
       said = tl;
       if (!fresh) {
         const was = cur!.row?.src[0]?.away;
-        cur = { ...cur!, row: tl.row, via: tl.via, i: tl.i, n: tl.n, back: tl.back, nx: tl.nx, sh: tl.sh, rp: tl.rp, wt: tl.wt }; // a heartbeat: the row may carry a newer sound version
+        cur = { ...cur!, row: tl.row, via: tl.via, i: tl.i, n: tl.n, back: tl.back, nx: tl.nx, sh: tl.sh, rp: tl.rp, ca: tl.ca, out: tl.out, ns: tl.ns, wt: tl.wt }; // a heartbeat: the row may carry a newer sound version
         applyRoute(tl);
         if (was && !tl.row?.src[0]?.away) {
           // Its owner is back: a song that failed meanwhile is tried again, and its bytes are asked for now.
@@ -491,6 +504,7 @@ export function createFollower(d: FollowerDeps) {
     following: () => follow,
     stats: () => ({ ...stats, seekLeadMs: Math.round(lead.value * 1000), nudging, state: lastState, unplayable: [...unplayable], held: cur ? heldNow(cur) : null, blocked: refused && cur?.phase === 'play' && sidOf(cur) !== null && d.player()?.media().paused === true }),
     end() {
+      fade(null);
       cancelPending();
       cur = said = null;
     },
@@ -522,6 +536,8 @@ export type GovernorDeps = {
   queued?: () => void;
   /** The speed of a song's effects (its adder's), also when the host's own player does not have it. Null: not known yet. */
   speedOf?: (row: LibRow) => number | null;
+  /** Catchy mode: where the song's catchy part is. Null: not known yet (it is looked for). */
+  catchy?: (row: LibRow) => SongMap | null;
   knobs: Knobs;
   log: Log;
   epoch: string;
@@ -577,9 +593,34 @@ export function createGovernor(d: GovernorDeps) {
     }
     for (const key of wasBehind.keys()) if (wasBehind.size > OUT_MAX) wasBehind.delete(key);
   }
-  let modes: Modes = { shuffle: false, repeat: d.repeat ?? 'off' };
+  let modes: Modes = { shuffle: false, repeat: d.repeat ?? 'off', catchy: 'off' };
+  /* Catchy mode (one for the whole session, 2027-01-01): a song starts before its catchy part and gives way when that is
+     over. `since`: the place the way out is counted from: a song that was past its part when the mode came on, or when
+     its part became known, plays on instead of stopping at once. */
+  let partSeen = '', since = 0;
+  const catchy = () => modes.catchy ?? 'off';
+  const partOf = (row: LibRow | null | undefined) => (row && catchy() !== 'off' ? (d.catchy?.(row) ?? null) : null);
+  const partKey = (row: LibRow, m: SongMap | null) => `${row.key}|${catchy()}|${m ? `${m.entry.time}|${m.entry.end}` : ''}`;
+  const startAtOf = (row: LibRow) => {
+    const c = catchy();
+    return c === 'off' ? 0 : startOf(partOf(row), c);
+  };
+  /** Where the playing song gives way (undefined: it plays to its end). */
+  function wayOut(): number | undefined {
+    const c = catchy();
+    if (c === 'off' || !tl.row || tl.phase === 'idle' || modes.repeat === 'one' || !nextSid()) return undefined;
+    const m = partOf(tl.row), k = partKey(tl.row, m);
+    if (k !== partSeen) (partSeen = k), (since = expectedPos(tl, d.now()));
+    return m ? (leaveAt(m, c, Math.max(tl.pos, since), durationOf()) ?? undefined) : undefined;
+  }
+  /** Where the next song will start. */
+  function nextStart(): number | undefined {
+    if (catchy() === 'off' || tl.phase === 'idle') return undefined;
+    const it = line.items[line.index + 1] ?? (modes.repeat === 'all' ? wrapped()[0] : undefined);
+    return it && startAtOf(it.row);
+  }
   /** What every timeline message says besides the song itself. */
-  const extras = () => ({ back: undefined, nx: nextSid(), sh: modes.shuffle, rp: modes.repeat, wt: waitsFor() });
+  const extras = () => ({ back: undefined, nx: nextSid(), sh: modes.shuffle, rp: modes.repeat, ca: catchy(), out: wayOut(), ns: nextStart(), wt: waitsFor() });
   /** Since when a device says it is still loading (ms). */
   const slowSince = new Map<string, number>();
   let toldWait = '';
@@ -768,7 +809,8 @@ export function createGovernor(d: GovernorDeps) {
     if (m && m.sid === sid && m.rate > 0) return m.rate;
     return d.speedOf?.(row) ?? (sidNow() === sid ? tl.rate : 1);
   }
-  function startSong(i: number, pos: number, want: 'play' | 'pause', skipped = 0): void {
+  /** `pos` null: where a song starts (the beginning, or before its catchy part). */
+  function startSong(i: number, pos: number | null, want: 'play' | 'pause', skipped = 0): void {
     hold = null;
     const it = line.items[i];
     if (!it) return toIdle();
@@ -783,6 +825,9 @@ export function createGovernor(d: GovernorDeps) {
     }
     const { row, via } = p;
     lostAt = null;
+    pos ??= startAtOf(row);
+    partSeen = partKey(row, partOf(row));
+    since = 0;
     // The gate exists before its message goes out: the host's own follower may answer while it is being published.
     const g = (gate = new ReadyGate(seq + 1, new Set([d.me(), ...followers()]), d.now(), gateMs));
     d.log('sync: gate', { seq: seq + 1, members: g.waiting().length });
@@ -791,10 +836,10 @@ export function createGovernor(d: GovernorDeps) {
   }
   /** The song after this one; at the end the next round (Repeat all), or silence. */
   function onward(want: 'play' | 'pause', skipped = 0): void {
-    if (line.index + 1 < line.items.length) return startSong(line.index + 1, 0, want, skipped);
+    if (line.index + 1 < line.items.length) return startSong(line.index + 1, null, want, skipped);
     if (modes.repeat !== 'all' || !line.items.length) return toIdle();
     nextRound();
-    startSong(0, 0, want, skipped);
+    startSong(0, null, want, skipped);
   }
   function finishGate(reason: GateRecord['reason']) {
     const g = gate;
@@ -856,7 +901,7 @@ export function createGovernor(d: GovernorDeps) {
           if (shuffled && come.length === 1) line = shuffle(playNow({ items: line.items, index: -1 }, first), true, mix);
           else if (!whole) line = add(line, come.slice(i + 1), 'next');
         }
-        return startSong(line.index, 0, 'play');
+        return startSong(line.index, null, 'play');
       }
       if (shuffled !== undefined) modes = { ...modes, shuffle: shuffled };
       if (keep && now && tl.row && tl.phase !== 'idle') {
@@ -869,7 +914,7 @@ export function createGovernor(d: GovernorDeps) {
       wasBehind = new Map();
       line = lineOf(come, i);
       if (shuffled === undefined && modes.shuffle) line = shuffle(playNow({ items: line.items, index: -1 }, first), true, mix);
-      startSong(line.index, 0, 'play');
+      startSong(line.index, null, 'play');
     },
     /** WP-H: songs into Play next (behind what waits there) or at the very end. A song that is in the queue moves. With
      *  nothing on, Play next starts them; the end of the queue only takes them in. */
@@ -881,7 +926,7 @@ export function createGovernor(d: GovernorDeps) {
       if (idle && where === 'next') {
         line = playNow(line, come[0]);
         line = add(line, come.slice(1), 'next');
-        return startSong(line.index, 0, 'play');
+        return startSong(line.index, null, 'play');
       }
       line = add(line, come, where);
       // No new seq: nothing that plays changes, and a running ready gate keeps its own; the next heartbeat carries `n`.
@@ -921,7 +966,7 @@ export function createGovernor(d: GovernorDeps) {
       else if (op === 'next') line = promote(line, it.id);
       else {
         line = op === 'go' && !modes.shuffle ? goTo(line, it.id) : playNow(line, it);
-        startSong(line.index, 0, 'play');
+        startSong(line.index, null, 'play');
         return true;
       }
       if (line === was || (op === 'clear' && was.items.length === line.items.length)) return op === 'next' && !!it;
@@ -974,6 +1019,7 @@ export function createGovernor(d: GovernorDeps) {
     /** Shuffle mixes the songs still to come (not Play next); off puts them back in order. */
     setModes(m: Partial<Modes>) {
       const was = modes.shuffle;
+      if (m.catchy !== undefined && m.catchy !== catchy()) partSeen = '';
       modes = { ...modes, ...m };
       if (modes.shuffle !== was) line = shuffle(line, modes.shuffle, mix);
       saveQueue();
@@ -989,7 +1035,7 @@ export function createGovernor(d: GovernorDeps) {
         case 'play':
           if (gate) return void (intent = 'play');
           if (tl.phase === 'play' || hold) return;
-          if (!tl.row) return ended() ? (nextRound(), startSong(0, 0, 'play')) : startSong(line.index + 1, 0, 'play');
+          if (!tl.row) return ended() ? (nextRound(), startSong(0, null, 'play')) : startSong(line.index + 1, null, 'play');
           return startSong(line.index, tl.pos, 'play'); // a resume is a gate too (Q5 A)
         case 'pause': {
           if (gate) return void (intent = 'pause');
@@ -1010,7 +1056,7 @@ export function createGovernor(d: GovernorDeps) {
           return onward('play');
         case 'prev':
           if (expectedPos(tl, now) > 3 || line.index <= 0) return api.request('seek', 0);
-          return startSong(line.index - 1, 0, 'play');
+          return startSong(line.index - 1, null, 'play');
         case 'list':
         case 'nextup':
         case 'add':
@@ -1022,6 +1068,7 @@ export function createGovernor(d: GovernorDeps) {
         case 'qgo':
         case 'shuffle':
         case 'repeat':
+        case 'catchy':
           return; // (they carry songs: setQueue / enqueue / editQueue)
       }
     },
@@ -1067,8 +1114,14 @@ export function createGovernor(d: GovernorDeps) {
       const dur = durationOf();
       if (dur > 0 && expectedPos(tl, now) >= dur - 0.05) {
         d.log('sync: song end', { index: line.index });
-        return modes.repeat === 'one' ? startSong(line.index, 0, 'play') : api.request('next');
+        return modes.repeat === 'one' ? startSong(line.index, null, 'play') : api.request('next');
       }
+      const out = wayOut();
+      if (out !== undefined && expectedPos(tl, now) >= out) {
+        d.log('sync: the catchy part is over', { index: line.index });
+        return api.request('next');
+      }
+      if (catchy() !== 'off') for (const x of line.items.slice(line.index + 1, line.index + 4)) partOf(x.row); // (found before they are needed)
       // The owner's speed changed (its own change, or an allowed P11 edit): re-anchor at the same position.
       const rate = rateFor(tl.row);
       if (Math.abs(rate - tl.rate) > 1e-4) publish({ pos: expectedPos(tl, now), at: now, rate });
@@ -1101,7 +1154,7 @@ export function createGovernor(d: GovernorDeps) {
       const items = x.queue.map((row, i): QItem => ({ id: row.src[0].sid, row, at: x.places?.[i] ?? i + 0.5, ...(x.nexts?.includes(i) ? { next: true as const } : {}) }));
       const seen = new Set<string>();
       line = { items: ranks(items.filter((y) => !seen.has(y.id) && seen.add(y.id))), index: -1 };
-      if (x.modes && typeof x.modes.shuffle === 'boolean') modes = { shuffle: x.modes.shuffle, repeat: x.modes.repeat === 'all' || x.modes.repeat === 'one' ? x.modes.repeat : 'off' };
+      if (x.modes && typeof x.modes.shuffle === 'boolean') modes = { shuffle: x.modes.shuffle, repeat: x.modes.repeat === 'all' || x.modes.repeat === 'one' ? x.modes.repeat : 'off', catchy: CATCHY.includes(x.modes.catchy as Catchy) ? x.modes.catchy : 'off' };
       line = { ...line, index: Math.max(-1, Math.min(Number.isInteger(x.index) ? x.index : 0, line.items.length - 1)) };
       if (!t.success || !t.data.row || t.data.phase === 'idle') return false; // (the queue is back, nothing plays)
       intent = x.intent === 'pause' ? 'pause' : 'play';
@@ -1141,7 +1194,7 @@ export type SessionSync = {
   /** The user is about to play these: every device fetches their start (ahead.ts). */
   soon(sids: readonly string[]): void;
   /** What to fetch ahead: the songs that wait, and what anybody is about to play. */
-  coming(): { next: string[]; soon: string[]; seen: string[] };
+  coming(): { next: string[]; soon: string[]; seen: string[]; /** Catchy mode: the second the very next song starts at. */ from: { sid: string; sec: number } | null };
   /** Songs on this device's screen, at rest: everybody fetches their start, after everything that is more certain. */
   see(sids: readonly string[]): void;
   /** Members (and this device) that still wait for bytes of the playing song. */
@@ -1154,7 +1207,7 @@ export type SessionSync = {
   /** Play / pause / seek / next / previous for everyone (a guest asks). */
   request(op: GovernorOp, sec?: number): void;
   /** What everyone hears now, by the timeline (also when this device is on Local). Null: nothing. */
-  line(): { row: LibRow; playing: boolean; position: number; rate: number } | null;
+  line(): { row: LibRow; playing: boolean; position: number; rate: number; /** Catchy mode: where it gives way. */ out?: number } | null;
   /** The host: members that answer the timeline (they have the session library). */
   synced(): ReadonlySet<string>;
   state(): Record<string, unknown>;
@@ -1203,10 +1256,10 @@ export function rowWithSource(rows: readonly LibRow[], sid: string): LibRow | nu
   return null;
 }
 /** The guest power a request needs (M12 powers: P1 play/pause/seek, P2 next/previous, P5 play now). */
-const Q_ACTION: Partial<Record<CtlOp, GuestAction>> = { next: 'next-song', shuffle: 'shuffle', repeat: 'repeat', list: 'now', nextup: 'next', qnow: 'now', qnext: 'next', qout: 'remove', qclear: 'clear', qmove: 'move', qgo: 'now' };
+const Q_ACTION: Partial<Record<CtlOp, GuestAction>> = { next: 'next-song', shuffle: 'shuffle', repeat: 'repeat', catchy: 'catchy', list: 'now', nextup: 'next', qnow: 'now', qnext: 'next', qout: 'remove', qclear: 'clear', qmove: 'move', qgo: 'now' };
 export const actionOfOp = (op: CtlOp): GuestAction => Q_ACTION[op] ?? (op as GuestAction);
 
-export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: () => readonly LibRow[]; me: () => string; nameOf: (id: string) => string; knobs: Knobs; log: Log; life?: SyncLife; local?: boolean; speedOf?: GovernorDeps['speedOf'] }): SessionSync {
+export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: () => readonly LibRow[]; me: () => string; nameOf: (id: string) => string; knobs: Knobs; log: Log; life?: SyncLife; local?: boolean; speedOf?: GovernorDeps['speedOf']; catchy?: GovernorDeps['catchy'] }): SessionSync {
   const { room, isHost, knobs, log } = o;
   const ch = room.channel(SYNC_CHANNEL, SyncMsgSchema);
   const hostId = () => (isHost ? o.me() : (room.getSnapshot().room?.owner ?? null));
@@ -1361,6 +1414,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
       },
       media: () => getSessionPlayer()?.media() ?? null,
       speedOf: o.speedOf,
+      catchy: o.catchy,
       removed: o.life?.removed,
       knobs,
       log,
@@ -1427,9 +1481,9 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
           else g.enqueue(rows, m.op === 'nextup' ? 'next' : 'end', from.memberId);
         } else if (QUEUE_OPS.has(m.op)) {
           if (!g.editQueue(QUEUE_OP[m.op]!, m.sids ?? [], { after: m.after ?? null, next: m.on === true })) return void ack({ t: 'ack', v: 1, id: m.id, ok: false, why: 'nothing' });
-        } else if (m.op === 'shuffle' || m.op === 'repeat') {
-          if (m.op === 'shuffle' ? m.on === undefined : !m.mode) return void ack({ t: 'ack', v: 1, id: m.id, ok: false, why: 'bad-request' });
-          api.setModes(m.op === 'shuffle' ? { shuffle: m.on } : { repeat: m.mode });
+        } else if (m.op === 'shuffle' || m.op === 'repeat' || m.op === 'catchy') {
+          if (m.op === 'shuffle' ? m.on === undefined : m.op === 'catchy' ? m.leave === undefined : !m.mode) return void ack({ t: 'ack', v: 1, id: m.id, ok: false, why: 'bad-request' });
+          api.setModes(m.op === 'shuffle' ? { shuffle: m.on } : m.op === 'catchy' ? { catchy: m.leave } : { repeat: m.mode });
         } else {
           const meant = m.op === 'seek' || m.op === 'next' || m.op === 'prev' ? m.sids?.[0] : undefined;
           if (meant && sidOf(g.timeline()) !== meant) log('sync: a press for the song before, left out', { op: m.op });
@@ -1460,7 +1514,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
           tlAt = Date.now();
           hostSoon = m.soon ?? [];
           follower.apply(m);
-          if (was?.sh !== m.sh || was?.rp !== m.rp) setWaiting({ ...waiting }); // (the screens draw shuffle and repeat)
+          if (was?.sh !== m.sh || was?.rp !== m.rp || was?.ca !== m.ca) setWaiting({ ...waiting }); // (the screens draw shuffle and repeat)
           else if (alone || was?.seq !== m.seq || was?.epoch !== m.epoch) told();
           return;
         }
@@ -1521,12 +1575,13 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
   const api: SessionSync = {
     modes() {
       const tl = governor ? null : follower.current();
-      return governor ? governor.modes() : tl?.sh === undefined ? null : { shuffle: tl.sh, repeat: tl.rp ?? 'off' };
+      return governor ? governor.modes() : tl?.sh === undefined ? null : { shuffle: tl.sh, repeat: tl.rp ?? 'off', ...(tl.ca === undefined ? {} : { catchy: tl.ca }) };
     },
     setModes(m) {
       if (governor) return (governor.setModes(m), setWaiting({ ...waiting }));
       if (m.shuffle !== undefined) sendCtl('shuffle', { on: m.shuffle });
       if (m.repeat) sendCtl('repeat', { mode: m.repeat });
+      if (m.catchy !== undefined) sendCtl('catchy', { leave: m.catchy });
     },
     async play(sids, index = 0, shuffled, how = {}) {
       if (ended) return false;
@@ -1580,7 +1635,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
       if (!tl?.row || tl.phase === 'idle') return null;
       const now = isHost ? Date.now() : (clock()?.now() ?? Date.now());
       const end = tl.row.ms > 0 ? tl.row.ms / 1000 : Infinity;
-      return { row: tl.row, playing: tl.phase === 'play' || (tl.phase === 'gate' && governor?.wants() === 'play'), position: Math.max(0, Math.min(end, expectedPos(tl, now))), rate: tl.rate };
+      return { row: tl.row, playing: tl.phase === 'play' || (tl.phase === 'gate' && governor?.wants() === 'play'), position: Math.max(0, Math.min(end, expectedPos(tl, now))), rate: tl.rate, out: tl.out };
     },
     synced: () => new Set(governor ? governor.members() : []),
     blocked: () => follower.stats().blocked,
@@ -1597,8 +1652,8 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     },
     coming() {
       const next = waiting.next.slice(0, 30).map((r) => r.sid); // (planAhead takes the first 10 that can come)
-      const nx = api.nowNext().next;
-      return { next: nx ? [nx, ...next] : next, soon: [...new Set([...soon.list(), ...hostSoon])], seen: seenNow() };
+      const nx = api.nowNext().next, tl = governor?.timeline() ?? follower.current();
+      return { next: nx ? [nx, ...next] : next, soon: [...new Set([...soon.list(), ...hostSoon])], seen: seenNow(), from: nx && tl?.ns ? { sid: nx, sec: tl.ns } : null };
     },
     see(sids) {
       if (ended) return;

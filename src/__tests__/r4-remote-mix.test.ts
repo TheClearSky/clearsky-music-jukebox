@@ -338,7 +338,7 @@ describe('shuffle and repeat of the remote mix (2026-12-20: "guest doesnt see sh
     a.g.setModes({ shuffle: true, repeat: 'one' });
     const b = rig();
     expect(b.g.resume(JSON.parse(JSON.stringify(a.g.dump())))).toBe(true);
-    expect(b.g.modes()).toEqual({ shuffle: true, repeat: 'one' });
+    expect(b.g.modes()).toEqual({ shuffle: true, repeat: 'one', catchy: 'off' });
     b.g.setModes({ shuffle: false });
     expect(ids(b)).toEqual(['s0002', 's0003', 's0004']);
   });

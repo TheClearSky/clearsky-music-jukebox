@@ -41,7 +41,7 @@
 | 🌌 **A stage for the song** | A 3D Now Playing stage (turntable, orrery, constellation) that moves with the music: kicks, snares, hi-hats and swells each drive their own motion, coloured from the cover art. |
 | 🎚️ **Sound** | A ten-band equalizer, presets (Slow+reverb, Big hall, Lo-fi radio…), echo, reverb, speed and pitch with a keep-pitch lock. |
 | 🧩 **Advanced Effects** | Wire your own effects: 22 of them (delays, reverbs, crushers, wobbles, pitch), 8 ready-made ones to start from, saved by name. Or describe a sound (“underwater”, “robot in a church”) and it is wired for you, on your device. Heard at once, by everyone in a session, and in downloads. The editor is [react-blender-nodes](https://github.com/TheClearSky/react-blender-nodes). |
-| ⚡ **Catchy mode** | Just the best parts: every song starts with the lines that lead up to its catchy part, plays the whole part (or just 8, 16 or 32 bars of it), and blends into the next one: the old song thins out while the new one is already whole, on the beat when their tempos match. |
+| ⚡ **Catchy mode** | Just the best parts: every song starts with the lines that lead up to its catchy part, plays the whole part (or just 8, 16 or 32 bars of it), and blends into the next one: the old song thins out while the new one is already whole, on the beat when their tempos match. In a session it is one switch for everyone, and songs fade instead of blending. |
 | 💬 **Ask the jukebox** | Type what you want, in English or Hinglish: play, queue, jump to the chorus, change the sound. Ask “what effects are there?” for every option, or type / for all commands. Works without a model download; switch it on in Settings. |
 | 🎆 **Your year** | Your year in music as a set of cards: minutes, top songs and artists, streaks, the hours you listen. Counted on your device. |
 | 👥 **Several artists** | Songs with more than one artist list each one, and each name opens its own page. |
@@ -56,7 +56,9 @@ turn on or start one of these:
 
 - **Listen together** (only after you press Start or Join): the music the host plays and the songs you share go straight
   to the people you let in, browser to browser and encrypted; names, song titles, covers and the queue go with them.
-  Public relay servers help the browsers find each other and carry small encrypted messages, never your music. What you
+  Public relay servers help the browsers find each other and carry small encrypted messages, never your music. The
+  devices of a session also give each other their debug logs (how the connection and the player did, the kind of browser;
+  no song names, no full addresses), so “Copy debug log” has everyone's. What you
   received is deleted when the session ends, unless you keep it: a copy in your downloads, or in the app itself when
   you go on with the queue, save it as a playlist or download a song into one (Settings, Music folders, “From
   sessions” deletes those).

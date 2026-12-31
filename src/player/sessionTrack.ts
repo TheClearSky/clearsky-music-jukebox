@@ -109,6 +109,8 @@ export type SessionPlayer = {
   setNudge(factor: number): void;
   /** The session queue ended (or the host plays its own music): pause, and the owner's sound ends (WP-D item 3). */
   syncIdle(): void;
+  /** The song that plays gets quiet over the next `sec` seconds; null: as loud as it was. */
+  syncFade?(sec: number | null): void;
   /** What the element is doing now. */
   media(): SessionMedia;
 };

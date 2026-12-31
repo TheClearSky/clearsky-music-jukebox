@@ -19,11 +19,12 @@ export const outdated = (a: SongAnalysis, words: boolean) => (a.parts?.by ?? 0) 
  * The song's analysis with its hook and its start point put where the catchy part is, by the way chosen in the settings.
  * What is stored never changes, so another choice shows at once.
  */
-export function withCatchy<A extends SongAnalysis | null>(a: A): A {
-  const how = prefs.get().catchyPick;
+export function withCatchy<A extends SongAnalysis | null>(a: A, how = prefs.get().catchyPick): A {
   if (!a || how === 'old' || a.catchy === undefined) return a;
   // (too short to have a part worth starting from: it plays whole)
   if (!a.catchy) return { ...a, entry: { time: 0, kind: 'start', conf: 0 } };
   const time = a.catchy.all[0], end = a.catchy.ends?.all, start = Math.max(0, time - BEFORE);
   return { ...a, hook: { start, end: end ?? Math.min(a.durationSec, time + 8), conf: 1 }, entry: { time, kind: 'hook', conf: 1, ...(end ? { end, from: leadUp(a.sections, time) } : {}) } };
 }
+/** The same for a listening session, where one way counts for everybody (not this device's setting). */
+export const catchyPart = (a: SongAnalysis): SongAnalysis => withCatchy(a, 'indian');

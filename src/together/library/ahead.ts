@@ -38,11 +38,11 @@ export const SEEN_MS = 20_000;
  * The bytes that hold the first HEAD_S seconds: whatever is in front of the sound (tags, the cover) and the seconds at the
  * song's average rate, with room for a variable one. `soundAt`: where the sound begins (null: not known yet).
  */
-export function headBytes(size: number, ms: number, soundAt: number | null, speed = 1): number {
+export function headBytes(size: number, ms: number, soundAt: number | null, speed = 1, /** Catchy mode: seconds in at which it starts. */ from = 0): number {
   const at = soundAt ?? 0;
   if (!(size > 0)) return HEAD_BYTES;
   if (!(ms > 0)) return Math.min(size, HEAD_BYTES);
-  return Math.min(size, Math.ceil(at + (HEAD_S * 1.25 * Math.max(1, speed) * Math.max(0, size - at)) / (ms / 1000)) + MARGIN);
+  return Math.min(size, Math.ceil(at + ((from + HEAD_S * 1.25 * Math.max(1, speed)) * Math.max(0, size - at)) / (ms / 1000)) + MARGIN);
 }
 /** Where the sound begins, from the file's first block. Null: this kind of file does not say (or not in this block). */
 export function soundStart(b: Uint8Array): number | null {
@@ -74,6 +74,9 @@ export function soundStart(b: Uint8Array): number | null {
 export const SAFE_S = 20;
 /** A bigger file is not fetched whole before its turn. */
 export const WHOLE_MAX_BYTES = 100 * 1024 * 1024;
+/** No byte of a start for this long: the others go on meanwhile. An owner that never answered is away; one that did is on a
+ *  slow line, where the seconds before the first byte are other bytes on their way. */
+export const stuckAfter = (answered: boolean) => (answered ? 25_000 : 5000);
 export const SOON_MS = 10_000;
 export const SOON_MAX = 3;
 

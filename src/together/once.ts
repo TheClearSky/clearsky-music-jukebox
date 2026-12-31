@@ -44,11 +44,11 @@ export function createOnce(saved?: unknown) {
   };
 }
 
-/** Which presses are "the newest wins" among themselves: play/pause, seek, shuffle, repeat. Next, previous and the
+/** Which presses are "the newest wins" among themselves: play/pause, seek, shuffle, repeat, Catchy mode. Next, previous and the
  *  queue edits each count once, in the order they come. */
 export function kindOf(op: string): string | undefined {
   if (op === 'play' || op === 'pause' || op === 'toggle') return 'play';
-  if (op === 'seek' || op === 'shuffle' || op === 'repeat') return op;
+  if (op === 'seek' || op === 'shuffle' || op === 'repeat' || op === 'catchy') return op;
   return undefined;
 }
 

@@ -18,6 +18,7 @@ import { allows, leastPower, POWER_INFO, type GuestAction } from '../../powers';
 import { guestNotices, useRemote } from '../../remote';
 import { useTogether } from '../../session';
 import { useSessionLib } from '../../sessionLib';
+import { RemoteCatchy } from './RemoteCatchy';
 import './mix.css';
 
 /**
@@ -169,6 +170,7 @@ export default function RemoteQueue({ find = '' }: { /** Only the songs that mat
   const now = session ? { title: session.title, artist: [session.artist, ...(session.featuring ?? [])].join(', '), coverId: coverOf(session.trackKey, sessionCover(session.sid)), cover: null, by: words(session.owner, adderOf(session)), here: lib?.arrived(session.sid) ?? null } : soonNow;
   const waits = real.length + more;
   const people = lib?.people().length ?? 2;
+  if (!now && !waits && !played.length && lib && !isHost && (lib.list().rev < 0 || lib.list().total > 0)) return <p className="px-4 py-3 text-sm text-lilac">Loading the remote mix…</p>;
   if (!now && !waits && !played.length) return <p className="px-4 py-3 text-sm text-lilac">Nothing is in the remote mix yet. Add songs to it, or import your local queue on its page.</p>;
   return (
     <div className="min-h-0 flex-1 overflow-y-auto pb-2">
@@ -198,6 +200,7 @@ export default function RemoteQueue({ find = '' }: { /** Only the songs that mat
             </>
           )}
         </p>
+        {lib && lib.modes()?.catchy !== undefined && <RemoteCatchy lib={lib} may={may('catchy')} run={(go) => run('catchy', 'change Catchy mode for everyone', go)} />}
       </div>
       <QueueList
         prev={played}

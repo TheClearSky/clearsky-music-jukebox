@@ -10,7 +10,7 @@ import { commitRelay, relayInUse } from '../relay/relay';
 import { RELAY_LABEL, RelayCheck } from '../relay/RelaySwitch';
 import { avatarInk, clockText, earlier, guestsSummary, hereAs, initialOf, lyricAt, type GuestsSummary, type GuestLink, type TogetherView } from '../model';
 import {
-  approveGuest, backToSession, bootTogether, clearError, debugLogText, endSession, guestMay, reconnectNow, joinSession, parseInvite, prepareTogether, rejectGuest, sendControl, setGuestControl, setTogetherName, sharedPosition, startSession,
+  approveGuest, backToSession, bootTogether, clearError, everyonesLog, endSession, guestMay, reconnectNow, joinSession, parseInvite, prepareTogether, rejectGuest, sendControl, setGuestControl, setTogetherName, sharedPosition, startSession,
   removeGuest, samePerson, useThisTab, useTogether, wakeSessionSound, type TogetherState,
 } from '../session';
 import { keepSharing, useSessionNotes } from '../sessionNotes';
@@ -538,7 +538,7 @@ export function ConnectionActions({ s }: { s: TogetherState }) {
 }
 
 /**
- * M12 WP2: copy the debug log (no song names, no full IP addresses). When the clipboard is not allowed, the text is
+ * M12 WP2: copy the debug log, everyone's in one (no song names, no full IP addresses). When the clipboard is not allowed, the text is
  * shown in a box, already selected, to copy by hand.
  */
 export function CopyLogButton({ small = false }: { small?: boolean }) {
@@ -547,20 +547,27 @@ export function CopyLogButton({ small = false }: { small?: boolean }) {
   useEffect(() => {
     if (text !== null) box.current?.select();
   }, [text]);
+  const [busy, setBusy] = useState(false);
   const go = async () => {
-    const t = debugLogText();
+    if (busy) return;
+    setBusy(true);
+    const all = everyonesLog();
     try {
-      await navigator.clipboard.writeText(t);
+      // (Safari copies only what was promised inside the tap)
+      if (typeof ClipboardItem === 'undefined') await navigator.clipboard.writeText((await all).text);
+      else await navigator.clipboard.write([new ClipboardItem({ 'text/plain': all.then((x) => new Blob([x.text], { type: 'text/plain' })) })]);
       setText(null);
-      toast('Debug log copied');
+      const { devices } = await all;
+      toast(devices > 1 ? `Debug logs of ${devices} devices copied` : 'Debug log copied');
     } catch {
-      setText(t);
+      setText((await all).text);
       toast('Copy is blocked here: the log is selected below, copy it by hand');
     }
+    setBusy(false);
   };
   return (
     <>
-      <button type="button" className={small ? 'tg-link-btn tg-log-link' : 'tg-btn'} onClick={() => void go()}>
+      <button type="button" className={small ? 'tg-link-btn tg-log-link' : 'tg-btn'} title="Everyone's in this session: how it went, no song names" onClick={() => void go()}>
         Copy debug log
       </button>
       {text !== null && (

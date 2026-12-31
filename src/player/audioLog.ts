@@ -1,6 +1,6 @@
 /**
  * M14 (2026-12-18: "suddenly audio becomes really fast, find why"): the player's own small debug log. In memory only
- * (never stored, never sent). "Copy debug log" (Listen together) appends it, so one paste carries the session's lines
+ * (never stored; in a session the other devices get its lines, together/logShare.ts). "Copy debug log" (Listen together) appends it, so one paste carries the session's lines
  * and the player's. Also on `window.__jukeboxAudioLog()` for a desktop console.
  *
  * What goes in: element and AudioContext lifecycle (play / pause / waiting / ended / errors, context state), page
@@ -31,13 +31,21 @@ function clean(data: unknown): string | undefined {
 export function createAudioLog(max = MAX_LINES) {
   const lines: AudioLogLine[] = [];
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  let onLine: ((l: AudioLogLine) => void) | null = null;
   const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
   return {
     add(event: string, data?: unknown) {
-      lines.push({ t: now(), event: String(event).slice(0, 80), data: clean(data) });
+      const l = { t: now(), event: String(event).slice(0, 80), data: clean(data) };
+      lines.push(l);
+      onLine?.(l);
       if (lines.length > max) lines.splice(0, lines.length - max);
     },
     lines: (): readonly AudioLogLine[] => lines,
+    /** Told of every new line (the ones so far at once). */
+    listen(f: (l: AudioLogLine) => void) {
+      lines.forEach(f);
+      onLine = f;
+    },
     /** One line per entry: seconds since the page started, the event, its data. */
     text(): string {
       return lines.map((l) => `${(l.t / 1000).toFixed(2).padStart(8)} [player] ${l.event}${l.data ? ` ${l.data}` : ''}`).join('\n');

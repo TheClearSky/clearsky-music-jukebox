@@ -59,6 +59,8 @@ type Run = {
   doneSeen: boolean;
   /** Cancelled, but its frames already on the wire are still assembled, verified and kept (salvage). */
   draining: boolean;
+  /** Given up for another song with a piece half here: it goes on, after everything else, until that piece is whole. */
+  parked?: boolean;
   startedAt: number;
   firstAt?: number;
 };
@@ -66,6 +68,8 @@ type Run = {
 const NEAR_BYTES = 128 * 1024;
 const NEAR_LONG = 512 * 1024;
 const LOST_RETRY_MAX_MS = 15_000;
+/** A parked run is given up after this long without a byte. */
+const PARK_MS = 60_000;
 /** On a channel that has just opened: no byte came by then, the same request goes out again (ms after the first). */
 const AGAIN_MS = [1000, 2500];
 const NEW_LINK_MS = 3000;
@@ -414,6 +418,7 @@ export class ByteFetcher {
   }
   private want2(dl: Download, i: number, prio: number) {
     if (dl.landing.has(i)) return;
+    this.unpark(dl);
     const few = prio === 0 && this.urgent ? this.urgent(dl.sid) : undefined;
     if (few === null) prio = 1;
     const r = dl.run;
@@ -473,8 +478,32 @@ export class ByteFetcher {
       r.lastProgress = performance.now();
     } else this.runs.delete(r.req);
     dl.stats.cancels++;
-    this.link.sendOn(r.key, { t: 'cancel', v: 1, req: r.req });
-    this.log('bytes: cancel', { sid: dl.sid.slice(0, 6), why });
+    // On a slow line a piece takes many seconds. Thrown away half here at every change of plan, none was ever finished
+    // (2026-12-31, a phone at 10 KB/s): it stays asked for, behind everything else.
+    if (why === 'yield') {
+      r.parked = true;
+      r.prio = 3;
+      this.link.sendOn(r.key, { t: 'prio', v: 1, req: r.req, prio: 3, until: dl.manifest!.size });
+    } else this.link.sendOn(r.key, { t: 'cancel', v: 1, req: r.req });
+    this.log('bytes: cancel', { sid: dl.sid.slice(0, 6), why, ...(r.parked ? { parked: true } : {}) });
+  }
+  /** The song is wanted again: its parked run goes on where it is. */
+  private unpark(dl: Download) {
+    if (dl.run) return;
+    for (const [req, hit] of this.runs) {
+      if (hit.dl !== dl || !hit.run.parked) continue;
+      hit.run.parked = false;
+      if (hit.run.member !== dl.source || dl.local || dl.lostAt !== null) {
+        this.link.sendOn(hit.run.key, { t: 'cancel', v: 1, req });
+        this.runs.delete(req);
+        continue;
+      }
+      hit.run.draining = false;
+      hit.run.lifted = 0;
+      hit.run.lastProgress = performance.now();
+      dl.run = hit.run;
+      return;
+    }
   }
 
   /** After a run ends (or there is none): the lowest block someone waits for, else fill the rest. */
@@ -483,6 +512,8 @@ export class ByteFetcher {
     const waited = [...dl.waiters.keys()].filter((i) => !this.cache.has(dl.sid, i) && !dl.landing.has(i)).sort((a, b) => a - b);
     if (waited.length) return this.want2(dl, waited[0], 0);
     if (!dl.fillOn || !this.fill || dl.fillBlocked) return;
+    this.unpark(dl);
+    if (dl.run) return this.lift(dl, dl.run, blockOf((dl.run as Run).next, dl.manifest.block), dl.fillPrio);
     // Fill: from the play position onwards first, then from the start.
     const m = dl.manifest;
     const limit = dl.upTo === null ? Infinity : Math.ceil(dl.upTo / m.block);
@@ -575,7 +606,7 @@ export class ByteFetcher {
     const m = dl.manifest!;
     if (!run.draining) {
       // The channel is ordered: once a newer run's frame is here, older cancelled runs on it send nothing more.
-      for (const [req, other] of this.runs) if (other.run.draining && other.run.key === run.key && req < run.req) this.runs.delete(req);
+      for (const [req, other] of this.runs) if (other.run.draining && !other.run.parked && other.run.key === run.key && req < run.req) this.runs.delete(req);
     } else if (f.offset !== run.next) return void this.runs.delete(f.req);
     if (f.offset !== run.next) {
       // Out of order on an ordered channel: a bug or a lying peer. Restart from the current block.
@@ -613,6 +644,10 @@ export class ByteFetcher {
       this.bytesIn += n;
       if (cur.filled === cur.bytes.byteLength) {
         run.cur = null;
+        if (run.parked) {
+          run.parked = false;
+          this.link.sendOn(run.key, { t: 'cancel', v: 1, req: run.req });
+        }
         const block = cur;
         if (this.cache.has(dl.sid, block.i)) continue; // here already (an overlapping salvaged run)
         if (dl.landing.has(block.i)) continue;
@@ -717,7 +752,10 @@ export class ByteFetcher {
     if (this.watchdog) return;
     this.watchdog = setInterval(() => {
       const t = performance.now();
-      for (const [req, { run }] of this.runs) if (run.draining && t - run.lastProgress > 5000) this.runs.delete(req);
+      for (const [req, { run }] of this.runs) if (run.draining && t - run.lastProgress > (run.parked ? PARK_MS : 5000)) {
+        if (run.parked) this.link.sendOn(run.key, { t: 'cancel', v: 1, req });
+        this.runs.delete(req);
+      }
       for (const dl of this.downloads.values()) {
         const r = dl.run;
         if (dl.lostAt !== null && t - dl.lostAt > Math.min(LOST_RETRY_MAX_MS, (this.opts.lostRetryMs ?? 3000) * 2 ** Math.max(0, dl.lostN - 1))) dl.lostAt = null;

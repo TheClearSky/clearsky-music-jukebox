@@ -19,4 +19,16 @@ function wayOf(stats: Iterable<Stat>): Way {
   return mine || theirs ? 'direct' : 'linked';
 }
 
-export { wayOf };
+/** How the pair in use does: the round trip, the bytes so far and how a relay is reached (udp / tcp / tls). */
+function speedOf(stats: Iterable<Stat>): { rttMs: number | null; out: number; in: number; relay: string | null } | null {
+  const byId = new Map([...stats].map((stat) => [stat.id, stat]));
+  const all = [...byId.values()];
+  const chosen = all.find(({ type, selectedCandidatePairId }) => type === 'transport' && selectedCandidatePairId)?.selectedCandidatePairId;
+  const pair = chosen ? byId.get(chosen as string) : all.find(({ type, selected }) => type === 'candidate-pair' && selected === true);
+  if (!pair) return null;
+  const n = (x: unknown) => (typeof x === 'number' ? x : null);
+  const rtt = n(pair.currentRoundTripTime);
+  return { rttMs: rtt === null ? null : Math.round(rtt * 1000), out: n(pair.bytesSent) ?? 0, in: n(pair.bytesReceived) ?? 0, relay: (byId.get(pair.localCandidateId as string)?.relayProtocol as string | undefined) ?? null };
+}
+
+export { speedOf, wayOf };
