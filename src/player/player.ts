@@ -1468,6 +1468,12 @@ bindSessionPlayer({
   setNudge(factor) {
     rateOwner.setNudge(factor, 'sync');
   },
+  syncFade(sec) {
+    const p = audio && deckOf(audio)?.vol.gain, t = ctx?.currentTime ?? 0;
+    if (!p) return;
+    p.cancelScheduledValues(0);
+    p.setTargetAtTime(sec === null ? 1 : 0, t, sec === null ? 0.05 : Math.max(0.05, sec / 3));
+  },
   syncIdle() {
     if (audio && !audio.paused) audio.pause();
     rateOwner.setNudge(1, 'sync idle');

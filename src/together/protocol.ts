@@ -29,7 +29,10 @@ export type SharedSection = z.infer<typeof SectionSchema>;
 
 export const REPEATS = ['off', 'all', 'one'] as const;
 /** Shuffle and repeat of the list everyone hears. */
-export type Modes = { shuffle: boolean; repeat: (typeof REPEATS)[number] };
+export type Modes = { shuffle: boolean; repeat: (typeof REPEATS)[number]; /** Catchy mode of the remote mix: when a song gives way (absent: a host that does not know it). */ catchy?: Catchy };
+/** Off, at the end of the catchy part, or so many bars after it starts. */
+export const CATCHY = ['off', 'end', 8, 16, 32] as const;
+export type Catchy = (typeof CATCHY)[number];
 export const NowSchema = z.object({
   v: z.literal(1),
   /** Increases with every message from this host session; the guest ignores anything older than what it has. */

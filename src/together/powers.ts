@@ -28,7 +28,7 @@ export const isPower = (x: unknown): x is Power => typeof x === 'string' && (POW
 /** The words for each power: a short name for keys and chips, and the line under it on the host's panel. */
 export const POWER_INFO: Record<Power, { name: string; hint: string }> = {
   P1: { name: 'Play / pause / seek', hint: 'Pause, play and move through the song' },
-  P2: { name: 'Skip / previous', hint: 'Change the playing song to the next or the one before, shuffle and repeat' },
+  P2: { name: 'Skip / previous', hint: 'Change the playing song to the next or the one before, shuffle, repeat and Catchy mode' },
   P3: { name: 'Add to the end', hint: 'One song at a time, at the end of Added' },
   P4: { name: 'Play next', hint: 'One song at a time, at the top of Added' },
   P5: { name: 'Play now', hint: 'Stops the playing song for theirs' },
@@ -101,7 +101,7 @@ export function setException(e: Exception | undefined, p: Power, v: boolean | 's
 /** Everything a guest can ask the host to do. Playback (P1/P2) arrives as jb.ctl; the queue as jb.edit. */
 export const EDIT_OPS = ['add', 'next', 'now', 'many', 'remove', 'move', 'replace', 'clear'] as const;
 export type EditOp = (typeof EDIT_OPS)[number];
-export type GuestAction = 'play' | 'pause' | 'toggle' | 'seek' | 'next-song' | 'prev' | 'shuffle' | 'repeat' | EditOp;
+export type GuestAction = 'play' | 'pause' | 'toggle' | 'seek' | 'next-song' | 'prev' | 'shuffle' | 'repeat' | 'catchy' | EditOp;
 /** The controls' playback names (protocol ControlAction) as guest actions. */
 export const actionOfControl = (a: 'play' | 'pause' | 'toggle' | 'next' | 'prev' | 'seek' | 'shuffle' | 'repeat'): GuestAction => (a === 'next' ? 'next-song' : a);
 
@@ -118,6 +118,7 @@ export const ENABLES: Record<GuestAction, readonly Power[]> = {
   prev: ['P2'],
   shuffle: ['P2'],
   repeat: ['P2'],
+  catchy: ['P2'],
   add: ['P3', 'P6'],
   next: ['P4'],
   now: ['P5'],

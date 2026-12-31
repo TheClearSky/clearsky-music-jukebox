@@ -283,6 +283,9 @@ const SlimAnalysis = z.object({
   drops: z.array(z.object({ time: sec, conf, buildStart: sec.nullable() })).max(16),
   chorus: sec.nullable(),
   entry: z.object({ time: sec, kind: z.enum(['drop', 'chorus', 'start']), conf }),
+  /** The catchy part (null: too short to have one; absent: not looked for), and the bar lines. */
+  cat: z.object({ at: sec, end: sec.nullable() }).nullable().optional(),
+  bars: z.array(sec).max(250).optional(),
 });
 export const LibSndSchema = z
   .discriminatedUnion('t', [
@@ -294,7 +297,7 @@ export const LibSndSchema = z
     z.object({ t: z.literal('cg'), v: z.literal(1), of: z.array(coverOf).min(1).max(20) }),
     z.object({ t: z.literal('cv'), v: z.literal(1), of: coverOf, url: z.string().max(16_000).regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/).nullable() }),
     // Sections and lyrics (songInfo.ts): "what do you know about this shared song" / the answer (`a` null: not found yet).
-    z.object({ t: z.literal('ig'), v: z.literal(1), of: sidStr }),
+    z.object({ t: z.literal('ig'), v: z.literal(1), of: sidStr, /** Its catchy part is needed: look for it. */ c: z.literal(true).optional() }),
     z.object({ t: z.literal('iv'), v: z.literal(1), of: sidStr, a: SlimAnalysis.nullable(), ly: LyricsSchema.optional() }),
   ])
   .refine(fits, 'sound message too large');

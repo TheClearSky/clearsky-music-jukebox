@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { OnceDump } from '../once';
-import { REPEATS, type Modes } from '../protocol';
+import { CATCHY, REPEATS, type Modes } from '../protocol';
 import { LibRowSchema, sidStr, type LibRow } from './protocol';
 
 /**
@@ -31,7 +31,7 @@ export const PHASES = ['idle', 'gate', 'play', 'pause'] as const;
 export type Phase = (typeof PHASES)[number];
 export const FOLLOW_STATES = ['off', 'idle', 'loading', 'ready', 'waiting', 'playing', 'buffering', 'paused', 'unplayable'] as const;
 export type FollowState = (typeof FOLLOW_STATES)[number];
-export const CTL_OPS = ['play', 'pause', 'toggle', 'seek', 'next', 'prev', 'list', 'nextup', 'add', 'qnow', 'qnext', 'qout', 'qclear', 'qmove', 'qgo', 'shuffle', 'repeat'] as const;
+export const CTL_OPS = ['play', 'pause', 'toggle', 'seek', 'next', 'prev', 'list', 'nextup', 'add', 'qnow', 'qnext', 'qout', 'qclear', 'qmove', 'qgo', 'shuffle', 'repeat', 'catchy'] as const;
 export type CtlOp = (typeof CTL_OPS)[number];
 /** The ops that carry songs (`sids`): play this list now / play these next / put these at the end. */
 export const LIST_OPS: ReadonlySet<CtlOp> = new Set(['list', 'nextup', 'add']);
@@ -76,6 +76,11 @@ const Tl = z.object({
   /** Shuffle and repeat of the list that plays (the remote mix's; the host's own when that goes on afterwards). */
   sh: z.boolean().optional(),
   rp: z.enum(REPEATS).optional(),
+  /** Catchy mode of the remote mix. While it is on: `out` = the second of this song at which it gives way, `ns` = the
+   *  second at which the next one will start (every device fetches it up to there). */
+  ca: z.literal(CATCHY).optional(),
+  out: sec.optional(),
+  ns: sec.optional(),
   /** The remote queue's revision: a member that holds another one asks for it (`qg`). */
   qr: z.number().int().min(0).optional(),
   /** Songs somebody in the room is about to play: every device fetches their start (ahead.ts). */
@@ -152,6 +157,8 @@ const Ctl = z.object({
   fresh: z.boolean().optional(),
   /** repeat: which. */
   mode: z.enum(REPEATS).optional(),
+  /** catchy: when a song gives way, or off. */
+  leave: z.literal(CATCHY).optional(),
 });
 /** host -> member: the answer to a ctl. */
 const Ack = z.object({ t: z.literal('ack'), v: z.literal(1), id: reqId, ok: z.boolean(), need: z.string().regex(/^P\d{1,2}$/).optional(), why: z.enum(['not-allowed', 'nothing', 'bad-request', 'cap']).optional() });

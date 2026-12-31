@@ -4,6 +4,7 @@ import { LIB_CHANNELS, LibDownSchema, LibSndSchema, LibUpSchema } from './librar
 import { SYNC_CHANNEL, SyncMsgSchema } from './library/timeline';
 import { ByteMessageSchema } from './bytes/protocol';
 import { PING, PingSchema } from './bytes/attach';
+import { LOG_CHANNEL, LogMsgSchema } from './logShare';
 import { VER_CHANNEL, VerSchema } from './wire';
 
 /** Every message a session sends, by channel: what wire.test.ts fingerprints (keep it complete: a test checks that
@@ -25,4 +26,5 @@ export const WIRE: Record<string, ZodType> = {
   [PING]: PingSchema,
   'bytes (data channel)': ByteMessageSchema,
   [VER_CHANNEL]: VerSchema,
+  [LOG_CHANNEL]: LogMsgSchema,
 };

@@ -27,7 +27,11 @@ import { allows, canSearch, DEFAULT_SHARE_RULE, effectivePowers, hasP10, hasP11,
 import { coverThumb } from '../coverThumb';
 import { COVER_MAX, COVER_PX, createCovers } from './covers';
 import { createSongInfo } from './songInfo';
-import { HEAD_S, headBytes, planAhead, SEEN_BUDGET, soundStart, type AheadHave } from './ahead';
+import { sharedInfo } from '@/lib/sharedInfo';
+import { catchyPart } from '@/analysis/catchy/pick';
+import type { SongAnalysis } from '@/analysis/model';
+import type { SongMap } from '@/player/drop/plan';
+import { HEAD_S, headBytes, planAhead, SEEN_BUDGET, soundStart, stuckAfter, type AheadHave } from './ahead';
 import { attachRemotePlay, type RemotePlay } from './remotePlay';
 import { attachSessionSync, rowWithSource, type SessionSync, type SourceState, type SyncLife } from './sync';
 import type { QueueEdit, QueueMsg } from './timeline';
@@ -196,6 +200,8 @@ export type LibraryOptions = {
   now?: () => number;
 };
 
+/** A change of the list that is missing: this long it may still come. */
+const GAP_WAIT_MS = 600;
 const CONSENT_KEY = 'clearsky-music-jukebox-session-library-whole-v1';
 const WHOLE_TIMEOUT_MS = 6000;
 const ANSWER_TIMEOUT_MS = 10_000;
@@ -345,6 +351,38 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
   };
   const mine = new Map<string, Mine>();
   let cache: LibCache = emptyLibCache();
+  /** What the screens and the player see. A list that starts again from the top (a change came late, or while a page was on
+   *  its way) does not show as an empty mix meanwhile: the one before stays until the new one is as far (2027-01-01: "nothing
+   *  in the remote mix" again and again on a phone while the host's queue came in). */
+  let shown: LibCache = cache;
+  const setCache = (c: LibCache) => {
+    cache = c;
+    if (c.rev >= 0 && (c.rows.length >= c.total || c.rows.length >= shown.rows.length)) shown = c;
+  };
+  /** Changes that came before the one they follow (by the revision they start from). */
+  const early = new Map<number, Extract<LibDown, { t: 'delta' }>>();
+  let pageIn = -1;
+  function follow() {
+    for (const from of early.keys()) if (from < cache.rev) early.delete(from);
+    for (let d = early.get(cache.rev); d; d = early.get(cache.rev)) {
+      early.delete(d.from);
+      const next = applyDelta(cache, d);
+      if (!next) return;
+      setCache(next);
+    }
+  }
+  /** Changes are missing: they may only be late. Still missing after a moment, with nothing new: the list from the top. */
+  let gap: ReturnType<typeof setTimeout> | null = null;
+  function waitForGap() {
+    if (gap || ended) return;
+    const at = cache.rev;
+    gap = setTimeout(() => {
+      gap = null;
+      if (ended || cache.rev < 0 || (!early.size && (head?.rev ?? 0) <= cache.rev)) return;
+      if (cache.rev !== at) waitForGap();
+      else void loadFirst();
+    }, GAP_WAIT_MS);
+  }
   let head: HeadMsg | null = null;
   const consent = new WholeConsent(readConsent());
   const askers = new Map<string, string>(); // asker id -> name (for the request list)
@@ -420,22 +458,27 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         head = m;
         if (!isHost) onHeadShared(m.shared);
         // (Not while the first page is on its way: its answer follows this head, with the same list.)
-        if (m.rev !== cache.rev && !isHost && !(cache.rev < 0 && loading)) void loadFirst();
+        if (m.rev !== cache.rev && !isHost && !(cache.rev < 0 && loading)) {
+          if (cache.rev >= 0 && m.rev > cache.rev) waitForGap();
+          else void loadFirst();
+        }
         notify();
         return;
       }
       case 'delta': {
         if (isHost) return;
-        const next = applyDelta(cache, m);
-        if (next) cache = next;
-        else void loadFirst();
+        if (cache.rev >= 0 && m.rev <= cache.rev) return; // (a copy, or one the list has already)
+        early.set(m.from, m);
+        if (early.size > 500) early.delete(early.keys().next().value!);
+        if (cache.rev < 0) void (loading || loadFirst());
+        else (follow(), early.size && waitForGap());
         notify();
         return;
       }
       case 'rows': {
         if (!isHost) {
           const next = applyRows(cache, m);
-          if (next) cache = next;
+          if (next) (setCache(next), (pageIn = m.id), follow());
         }
         waits.get(m.id)?.(m);
         notify();
@@ -481,11 +524,14 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
 
   let loading: Promise<boolean> | null = null;
   /** Start the list again from the top (a delta that does not follow, a new revision on a head). */
-  async function loadFirst(): Promise<void> {
-    if (loading) await loading;
-    cache = emptyLibCache();
-    await loadMore();
-  }
+  let again: Promise<void> | null = null;
+  const loadFirst = (): Promise<void> =>
+    (again ??= (async () => {
+      if (loading) await loading;
+      cache = emptyLibCache();
+      // (as far as it was: until then the screens show the list before)
+      for (let i = 0; i < 100 && !ended && (await loadMore()) && cache.rows.length < shown.rows.length; i++);
+    })().finally(() => void (again = null)));
   /** The next page of the list (true while more is left). */
   function loadMore(): Promise<boolean> {
     if (isHost) return Promise.resolve(false);
@@ -496,7 +542,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         const a = await ask({ t: 'page', v: 1, id: nextId(), rev: Math.max(0, cache.rev), from: cache.rows.length, count: LIB_PAGE });
         if (!a || a.t !== 'rows') return false;
         // A newer revision mid-way (its page was not applied): start again from the top.
-        if (a.rev !== cache.rev) {
+        if (pageIn !== a.id) {
           cache = emptyLibCache();
           return true;
         }
@@ -527,7 +573,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     if (smallCovers.size > 400) smallCovers.delete(smallCovers.keys().next().value!);
     return p;
   };
-  const rowsNow = () => (index ? index.rows() : cache.rows);
+  const rowsNow = () => (index ? index.rows() : shown.rows);
   const covers = createCovers({
     ownersOf: (sid) => {
       const online = room.getSnapshot().online;
@@ -573,13 +619,13 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     isMember,
     send: (m, to) => sendVia(snd, m, to),
     analysis: async (t) => (await import('@/analysis/cache')).getAnalysis(await libraryDb(), t.trackKey),
-    whenAnalysed(t, cb) {
+    whenAnalysed(t, cb, must) {
       let off = () => {};
       let gone = false;
       void import('@/analysis/analysisService').then(({ analysisQueue }) => {
         if (gone) return;
         off = analysisQueue().onResult((r) => r.trackKey === t.trackKey && (off(), cb(r)));
-        if (prefs.get().seekSections) analysisQueue().enqueue([t.trackKey], { front: true });
+        if (must || prefs.get().seekSections) analysisQueue().enqueue([t.trackKey], { front: true });
       });
       return () => ((gone = true), off());
     },
@@ -1353,7 +1399,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       dropMine(list);
       return gone;
     },
-    list: () => (index ? { rev: index.rev, total: index.total, rows: withLocalKeys(index.rows()) } : { ...cache, rows: withLocalKeys(cache.rows) }),
+    list: () => (index ? { rev: index.rev, total: index.total, rows: withLocalKeys(index.rows()) } : { ...shown, rows: withLocalKeys(shown.rows) }),
     loadMore,
     async loadAll() {
       for (let i = 0; i < 10_000 && (await loadMore()); i++);
@@ -1564,7 +1610,9 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       } catch {
         // ignore
       }
-      cache = emptyLibCache();
+      cache = shown = emptyLibCache();
+      early.clear();
+      if (gap) clearTimeout(gap);
       head = null;
       wholeOf.clear();
       adds = [];
@@ -1678,7 +1726,26 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     if (by !== me() && (!s || sndStale.has(by))) void api.soundOf(by, SND_NOW);
     return s ? rateTarget({ on: s.on !== false, speed: Number(s.speed) || 1, keepPitch: s.keepPitch }).rate : null;
   };
-  const sync: SessionSync = attachSessionSync({ room, isHost, rows: () => (index ? index.rows() : cache.rows), me, nameOf, knobs, log, life, local: opts.local, speedOf });
+  /** Host, Catchy mode: where a song's catchy part is: from this device's own file, else from a device that has it. */
+  const parts = new Map<string, { m: SongMap | null; next: number }>();
+  const sharedParts = new WeakMap<SongAnalysis, SongMap>();
+  const catchyOf = (row: LibRow): SongMap | null => {
+    const own = ownSong(row.key);
+    if (!own) {
+      const a = sharedInfo.get(row.key)?.a;
+      if (a?.catchy === undefined) return (info.fetch({ sid: row.src[0].sid, key: row.key }), null);
+      return sharedParts.get(a) ?? (sharedParts.set(a, catchyPart(a)), sharedParts.get(a)!);
+    }
+    const have = parts.get(row.key);
+    if (!have || Date.now() > have.next) {
+      const put = (m: SongMap | null, ms: number) => void parts.set(row.key, { m, next: Date.now() + ms });
+      put(have?.m ?? null, 10_000);
+      import('@/analysis/analysisService').then((s) => s.analysisOf(own)).then((a) => put(a ? catchyPart(a) : null, a ? (a.rough ? 3000 : 600_000) : a === null ? 3000 : 15_000)).catch(() => {});
+      if (parts.size > 100) parts.delete(parts.keys().next().value!);
+    }
+    return have?.m ?? null;
+  };
+  const sync: SessionSync = attachSessionSync({ room, isHost, rows: rowsNow, me, nameOf, knobs, log, life, local: opts.local, speedOf, catchy: catchyOf });
   if (sync) {
     const look = () => {
       const row = sync.mode() === 'remote' ? sync.line()?.row : undefined;
@@ -1705,6 +1772,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     const stuck = new Map<string, number>();
     let spent: { at: number; n: number }[] = [];
     const tried = new Map<string, number>();
+    let from: { sid: string; sec: number } | null = null;
     const have = (sid: string): AheadHave => {
       const src = rowWithSource(api.list().rows, sid)?.src[0];
       const none = { size: 0, here: 0, over: true };
@@ -1712,37 +1780,39 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       const st = bytes.hub.fetcher.stats(sid);
       if (st?.failed && Date.now() - (tried.get(sid) ?? 0) < 15_000) return none;
       const here = bytes.hub.fetcher.headHere(sid);
-      const known = bytes.headFor?.(sid, HEAD_S * 1.25 * Math.max(1, speedOf(rowWithSource(api.list().rows, sid)!) ?? 1)) ?? null;
+      const lead = from?.sid === sid ? from.sec : 0; // (Catchy mode: it starts further in)
+      const known = bytes.headFor?.(sid, lead + HEAD_S * 1.25 * Math.max(1, speedOf(rowWithSource(api.list().rows, sid)!) ?? 1)) ?? null;
       if (here > 0 && known === null && !heads.has(sid)) {
         heads.set(sid, null);
         void bytes.hub.cache.get(sid, 0).then((b) => b && heads.set(sid, soundStart(b)), () => {});
       }
       const row = rowWithSource(api.list().rows, sid)!;
-      return { size: src.size, here, head: known ?? headBytes(src.size, row.ms, heads.get(sid) ?? null, speedOf(row) ?? 1), over: !!st && (st.complete || st.lost || st.full) };
+      return { size: src.size, here, head: known ?? headBytes(src.size, row.ms, heads.get(sid) ?? null, speedOf(row) ?? 1, lead), over: !!st && (st.complete || st.lost || st.full) };
     };
     const look = () => {
       if (ended) return;
       const line = sync.mode() === 'remote' ? sync.line() : null;
       const src = line?.row.src[0];
       if (sync.mode() !== 'remote') return bytes.hub.fetcher.ahead(null, null);
-      const { next, soon, seen } = sync.coming();
+      const { next, soon, seen, from: starts } = sync.coming();
+      from = starts;
       const mine = !!src && have(src.sid).over && !bytes.hub.fetcher.stats(src.sid);
-      const now = src ? { sid: src.sid, ...(mine ? { ahead: 0, toEnd: true } : bytes.held(src.sid, line.position, line.row.ms / 1000)), left: Math.max(0, line.row.ms / 1000 - line.position), lost: !!src.away } : null;
+      const now = src ? { sid: src.sid, ...(mine ? { ahead: 0, toEnd: true } : bytes.held(src.sid, line.position, line.row.ms / 1000)), left: Math.max(0, (line.out ?? line.row.ms / 1000) - line.position), lost: !!src.away } : null;
       spent = spent.filter((x) => Date.now() - x.at < 600_000);
       const item = planAhead({ now, next: line ? next : [], soon, seen, budget: SEEN_BUDGET - spent.reduce((a, x) => a + x.n, 0), have, save: (navigator as { connection?: { saveData?: boolean } }).connection?.saveData === true, whole: knobs.nextWhole !== false });
-      const from = item && rowWithSource(api.list().rows, item.sid)?.src[0];
-      if (item && from) {
+      const src2 = item && rowWithSource(api.list().rows, item.sid)?.src[0];
+      if (item && src2) {
         const n = bytes.hub.fetcher.stats(item.sid)?.bytes ?? 0;
         if (on?.sid !== item.sid) {
           on = { sid: item.sid, bytes: n, at: Date.now() };
           if (item.prio === 3 && !next.includes(item.sid)) spent.push({ at: Date.now(), n: item.bytes ?? 0 });
         } else if (n !== on.bytes) on = { ...on, bytes: n, at: Date.now() };
-        else if (Date.now() - on.at > 5000) stuck.set(item.sid, Date.now() + 15_000);
-        wayTo(from);
+        else if (Date.now() - on.at > stuckAfter(!!bytes.hub.fetcher.manifest(item.sid))) stuck.set(item.sid, Date.now() + 15_000);
+        wayTo(src2);
       } else on = null;
-      if (from && !tried.has(from.sid)) void api.soundOf(from.by ?? from.owner, SND_NOW); // (the adder's effects are asked for too)
-      if (from) tried.set(from.sid, bytes.hub.fetcher.stats(from.sid)?.failed ? Date.now() : (tried.get(from.sid) ?? Date.now()));
-      bytes.hub.fetcher.ahead(src?.sid ?? null, item && from ? { ...item, source: from.owner } : null);
+      if (src2 && !tried.has(src2.sid)) void api.soundOf(src2.by ?? src2.owner, SND_NOW); // (the adder's effects are asked for too)
+      if (src2) tried.set(src2.sid, bytes.hub.fetcher.stats(src2.sid)?.failed ? Date.now() : (tried.get(src2.sid) ?? Date.now()));
+      bytes.hub.fetcher.ahead(src?.sid ?? null, item && src2 ? { ...item, source: src2.owner } : null);
     };
     // What everybody waits for: the first seconds from the play position on, while this device does not have them.
     if (bytes.hub?.fetcher) bytes.hub.fetcher.urgent = (sid) => {

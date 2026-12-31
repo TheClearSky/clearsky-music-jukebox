@@ -4,7 +4,8 @@ import { libraryStore } from '@/library/store';
 import { playerStore, setOthersListen } from '@/player/player';
 import { prefs } from '@/prefs/prefs';
 import { codeKind, deriveView, guestLink, type GuestState, heardPosition, inviteLinkFor, relayHosts, startCode } from './model';
-import { togetherLog } from './debugLog';
+import { journal, redact, togetherLog } from './debugLog';
+import { createLogShare, LOG_CHANNEL, LogMsgSchema, SEND_MS, type LogShare } from './logShare';
 import { readKnobs } from './bytes/flag';
 import { sessionLib } from './sessionLib';
 import { getSessionGovernor, getSessionPlayer } from '@/player/sessionTrack';
@@ -24,7 +25,7 @@ import { playlistsView } from '@/collections/playlistsView';
 import { guestParts, hostParts, idleView, isCurrent, live, NAME_KEY, rememberNames, safeSend, seenNames, set, setLive, sized, sizes, slog, state, together, type GuestLive, type HostLive, type Live, type TogetherState } from './sessionCore';
 import { attachHost, sendCover, sendNow, syncRules } from './sessionHost';
 import { relayInUse, relaySecrets, relayServersFor } from './relay/relay';
-import { wayOf, type Way } from './relay/linkWay';
+import { speedOf, wayOf, type Way } from './relay/linkWay';
 import { attachGuest, refreshGuest } from './sessionGuest';
 export { together, useTogether, type TogetherState } from './sessionCore';
 export { allowPowerRequest, denyPowerRequest } from './sessionHost';
@@ -124,6 +125,7 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
     ctl: room.channel(CHANNELS.ctl, ControlSchema),
     hello: room.channel(CHANNELS.hello, HelloSchema),
     ver: room.channel(VER_CHANNEL, VerSchema),
+    log: sized(room.channel(LOG_CHANNEL, LogMsgSchema)),
     rules: sized(room.channel(M12_CHANNELS.rules, RulesSchema)),
     ask: sized(room.channel(M12_CHANNELS.ask, AskSchema)),
     answer: sized(room.channel(M12_CHANNELS.answer, AnswerSchema)),
@@ -165,6 +167,27 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
   heard.clear();
   slog('session made', { role, build: buildName() });
   l.offs.push(room.subscribe(() => refresh()));
+  // Everybody has everybody's debug log (logShare.ts). It stays after the session, for the button.
+  const share = createLogShare({
+    page: PAGE_ID,
+    journal,
+    head: () => `page opened: ${new Date(performance.timeOrigin).toISOString()}\nnow: ${new Date().toISOString()}\nua: ${navigator.userAgent}\n${Object.entries(logHead()).map(([k, v]) => `${k}: ${v ?? '-'}`).join('\n')}`,
+    clean: (text) => (rememberNames(state.now), redact(text, [...seenNames, ...relaySecrets()])),
+    members: () => {
+      const snap = room.getSnapshot();
+      return live === l && snap.room ? Object.keys(snap.room.members).filter((id) => id !== snap.me.memberId && room.routeTo(id).length > 0) : [];
+    },
+    send: (m, to) => {
+      try {
+        return l.ch.log.send(m, to);
+      } catch {
+        return false;
+      }
+    },
+  });
+  others = share;
+  l.offs.push(l.ch.log.on((m, from) => void share.heard(m, from.memberId)), share.end);
+  l.timers.push(setInterval(() => void share.tick(), SEND_MS));
   // wire.ts: a member's version; one that has not been told yet gets this page's in return.
   l.offs.push(
     l.ch.ver.on((v, from) => {
@@ -609,14 +632,26 @@ function buildName(): string {
   return src ? (src.split('/').pop()?.split('?')[0] ?? '') : 'dev server';
 }
 
+/** This page, among a device's pages (a reload is a new one). */
+const PAGE_ID = Math.random().toString(36).slice(2, 10).padEnd(8, '0');
+/** The other devices' logs of the last session on this page. */
+let others: LogShare | null = null;
+/** This device's log and everyone else's, their newest lines too when they answer soon. */
+export async function everyonesLog(): Promise<{ text: string; devices: number }> {
+  if (live) await others?.fresh(1500);
+  return { text: debugLogText() + (others?.text() ?? ''), devices: 1 + (others?.count() ?? 0) };
+}
+
 /** M12 WP2: the debug log as text, for "Copy debug log": a header, then the lines. No song names, no full IPs. */
 export function debugLogText(): string {
+  rememberNames(state.now);
+  return togetherLog.format(logHead(), [...seenNames, ...relaySecrets()]);
+}
+function logHead(): Record<string, string | number | boolean | null | undefined> {
   const s = state;
   const nav = typeof navigator === 'undefined' ? null : navigator;
   const conn = (nav as (Navigator & { connection?: { effectiveType?: string; type?: string } }) | null)?.connection;
-  rememberNames(s.now);
-  return togetherLog.format(
-    {
+  return {
       app: `clearsky-music-jukebox ${buildName() || import.meta.env.MODE}`,
       role: s.role,
       view: `${s.view.kind}${s.view.kind === 'live' ? (s.view.direct ? ' direct' : ' no audio path') : ''}`,
@@ -630,9 +665,21 @@ export function debugLogText(): string {
       online: nav?.onLine ?? null,
       network: conn ? `${conn.type ?? '?'} ${conn.effectiveType ?? ''}`.trim() : null,
       'media session': nav && 'mediaSession' in nav ? nav.mediaSession.playbackState : 'none',
-    },
-    [...seenNames, ...relaySecrets()],
-  );
+  };
+}
+
+/** How fast each link really is, into the log every 30 s while something moves on it. */
+const speeds = new WeakMap<RTCPeerConnection, { at: number; out: number; in: number }>();
+function noteSpeed(id: string, pc: RTCPeerConnection, s: ReturnType<typeof speedOf>) {
+  if (!s) return;
+  const was = speeds.get(pc);
+  const t = Date.now();
+  if (was && t - was.at < 29_000) return;
+  speeds.set(pc, { at: t, out: s.out, in: s.in });
+  if (!was) return;
+  const kBps = (n: number) => Math.round((n / (t - was.at)) * 10) / 10;
+  const [out, inn] = [kBps(s.out - was.out), kBps(s.in - was.in)];
+  if (out + inn >= 0.5) slog('link speed', { member: id.slice(0, 6), outKBps: out, inKBps: inn, rttMs: s.rttMs, ...(s.relay ? { relay: s.relay } : {}) });
 }
 
 /** Each member's link: direct between the two networks, or through a relay (TURN) on one side (relay/linkWay.ts). */
@@ -647,7 +694,9 @@ async function readWays(l: Live) {
       const pc = peers[p];
       if (!pc) continue;
       try {
-        const way = wayOf((await pc.getStats()).values() as Iterable<{ id: string; type: string }>);
+        const stats = [...((await pc.getStats()).values() as Iterable<{ id: string; type: string }>)];
+        const way = wayOf(stats);
+        noteSpeed(id, pc, speedOf(stats));
         if (way !== 'linked') ways[id] = way;
         break;
       } catch {

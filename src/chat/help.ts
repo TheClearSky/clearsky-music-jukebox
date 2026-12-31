@@ -181,7 +181,7 @@ const KEYS: GuideSection = {
 };
 /** Not done by the chat: where it is. */
 const APP: (GuideRow & { words: string })[] = [
-  { name: 'Catchy mode', words: 'catchy mode|drop mode|catchy part', what: 'Plays just the best part of each song and blends into the next one. The switch is on the Queue card, with when to move on (the whole part, or 8, 16 or 32 bars) and how the part is found.' },
+  { name: 'Catchy mode', words: 'catchy mode|drop mode|catchy part', what: 'Plays just the best part of each song and blends into the next one. The switch is on the Queue card, with when to move on (the whole part, or 8, 16 or 32 bars) and how the part is found. In a session the Remote side has its own switch, for everyone.' },
   { name: 'Listen together', words: 'listen together|listening together|sessions?|remote|listen with (?:a )?friends?', what: 'Start a session and send the link: everyone hears the same moment. “Listen together” is at the top (on a phone: in the menu).' },
   { name: 'Download with effects', words: 'download(?: with effects)?(?: songs?)?|export', what: 'A song as a file, with the sound you hear. In a song’s ⋯ menu.' },
   { name: 'Your year', words: 'your year|my year|year in music|recap|wrapped|stats', what: 'Minutes, top songs, streaks. A card on the Playlists page.' },
