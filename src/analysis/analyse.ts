@@ -1,10 +1,11 @@
-import { endOf } from './catchy/end';
 import { barInputs } from './catchy/inputs';
-import { bestTwo, scoreBars } from './catchy/score';
+import { insideLine } from './catchy/voice';
 import { bpmOf, downbeatEvidence, downbeats, estimateTempo, onsetEnvelope, refineBeatTimes, trackBeats } from './beats';
 import { frameFeatures, toWorkingRate, WORK_SR, type FrameFeatures } from './features';
-import { ANALYSIS_VERSION, type SongAnalysis } from './model';
-import { analyseStructure, makeBars, quantile, type StructureResult } from './structure';
+import { ANALYSIS_VERSION, PARTS_BY, type SongAnalysis } from './model';
+import { songParts } from './parts/parts';
+import { enoughLines, type TimedLine } from './parts/words';
+import { analyseStructure, describeSegments, LETTERS, makeBars, quantile, type Bars, type StructureResult } from './structure';
 
 /**
  * The whole offline analysis of one song (M9): mono PCM in, a SongAnalysis out. Pure (no DOM, no IndexedDB), so it
@@ -16,9 +17,11 @@ const r2 = (x: number) => Math.round(x * 100) / 100;
 
 export type AnalysisDebug = StructureResult['debug'] & { tempoSalience: number; beatStability: number; pulse: number; halved: boolean; downbeatSwitches: number };
 
+/** What the app may already know about the song: its timed lyrics and its title. They make the parts more often right. */
+export type SongWords = { lines: TimedLine[]; title: string };
 /** `features`: the song's frame features when the caller already computed them from the same PCM (M5's sound profile
- * shares one STFT with this analysis); the result is identical either way. */
-export function analysePcm(pcm: Float32Array, sampleRate: number, trackKey = '', opts: { debug?: boolean; features?: FrameFeatures } = {}): SongAnalysis & { debug?: AnalysisDebug } {
+ * shares one STFT with this analysis); the result is identical either way. `rules`: only the simple rules of structure.ts (tests). */
+export function analysePcm(pcm: Float32Array, sampleRate: number, trackKey = '', opts: { debug?: boolean; features?: FrameFeatures; words?: SongWords | null; rules?: boolean } = {}): SongAnalysis & { debug?: AnalysisDebug } {
   const t0 = performance.now();
   const f = opts.features ?? frameFeatures(toWorkingRate(pcm, sampleRate), WORK_SR);
   const env = onsetEnvelope(f);
@@ -70,18 +73,37 @@ export function analysePcm(pcm: Float32Array, sampleRate: number, trackKey = '',
     chorusEntry: st.chorusEntry === null ? null : r3(st.chorusEntry),
     entry: { ...entry, time: r3(entry.time) },
   };
-  out.catchy = catchyOf(out, st.bars, Array.from(bars.start, r3), bars.barSec);
+  if (!opts.rules) hearParts(out, f, st, bars, opts.words ?? null);
+  out.ms = Math.round(performance.now() - t0);
   if (opts.debug) out.debug = { ...st.debug, tempoSalience: r2(salience), beatStability: r2(stability), pulse: r2(pulse), halved: half, downbeatSwitches: db.switches };
   return out;
 }
 
-/** Up to this long a song plays whole. */
-const SHORT = 75;
-function catchyOf(a: SongAnalysis, bf: StructureResult['bars'], start: number[], barSec: number): SongAnalysis['catchy'] {
-  if (a.durationSec <= SHORT || start.length < 16) return null;
-  const x = barInputs(bf, { ...a, start, barSec });
-  const all = bestTwo(start, scoreBars(x, 'all')), indian = bestTwo(start, scoreBars(x, 'indian')), end = (t: number) => endOf(x, { ...a, start }, t);
-  return { all, indian, ends: { all: end(all[0]), indian: end(indian[0]) } };
+/** Up to this long a song plays whole, and the simple rules name its sections. */
+const SHORT = 75, FEW_BARS = 16;
+/** The bars a song's own lead-up may lie before its drop. */
+const NEAR = 1;
+/** Replaces what the simple rules found (they are one of the things the model looks at) with what the model hears. */
+function hearParts(a: SongAnalysis, f: FrameFeatures, st: StructureResult, bars: Bars, words: SongWords | null): void {
+  const known = words && enoughLines(words.lines) ? words : null;
+  a.parts = { by: PARTS_BY, words: !!known };
+  a.catchy = null;
+  const start = Array.from(bars.start, r3), n = start.length;
+  if (a.durationSec <= SHORT || n < FEW_BARS) return;
+  const h = songParts({ bars: st.bars, start, durationSec: a.durationSec, x: barInputs(st.bars, { ...a, start, barSec: bars.barSec }), novelty: st.debug.novelty, inside: insideLine(f), lines: known?.lines, title: known?.title });
+  const at = (bar: number) => (bar <= 0 ? 0 : bar >= n ? a.durationSec : start[bar]), { group, loud } = describeSegments(st.ssm, st.bars, h.sections.map((s) => ({ a: s.from, b: s.to })));
+  a.sections = h.sections.map((s, i) => ({ start: at(s.from), end: at(s.to), label: s.label, group: LETTERS[group[i] % 26], loud: Math.round(loud[i] * 10) / 10 }));
+  a.drops = h.drops.map((d) => {
+    const up = h.sections.find((s) => (s.label === 'build' || s.label === 'prechorus') && Math.abs(s.to - d.bar) <= NEAR);
+    return { time: start[d.bar], conf: r2(d.conf), buildStart: up ? at(up.from) : null };
+  });
+  a.chorusEntry = a.sections.find((s) => s.label === 'chorus')?.start ?? null;
+  const drop = a.drops.find((d) => d.conf >= 0.5);
+  a.entry = drop ? { time: drop.time, kind: 'drop', conf: drop.conf } : a.chorusEntry !== null ? { time: a.chorusEntry, kind: 'chorus', conf: 0.5 } : { time: 0, kind: 'start', conf: 0 };
+  if (!h.catchy) return;
+  const { from, to, hook } = h.catchy;
+  a.hook = { start: start[hook], end: at(hook + 4), conf: 0.7 };
+  a.catchy = { all: [start[from]], ends: { all: start[to] } };
 }
 
 /** True when the tracked beats are faster than 135 BPM and alternate strong / weak (ratio over 1.5). */

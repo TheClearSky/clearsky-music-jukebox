@@ -1729,7 +1729,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       const mine = !!src && have(src.sid).over && !bytes.hub.fetcher.stats(src.sid);
       const now = src ? { sid: src.sid, ...(mine ? { ahead: 0, toEnd: true } : bytes.held(src.sid, line.position, line.row.ms / 1000)), left: Math.max(0, line.row.ms / 1000 - line.position), lost: !!src.away } : null;
       spent = spent.filter((x) => Date.now() - x.at < 600_000);
-      const item = planAhead({ now, next: line ? next : [], soon, seen, budget: SEEN_BUDGET - spent.reduce((a, x) => a + x.n, 0), have, save: (navigator as { connection?: { saveData?: boolean } }).connection?.saveData === true });
+      const item = planAhead({ now, next: line ? next : [], soon, seen, budget: SEEN_BUDGET - spent.reduce((a, x) => a + x.n, 0), have, save: (navigator as { connection?: { saveData?: boolean } }).connection?.saveData === true, whole: knobs.nextWhole !== false });
       const from = item && rowWithSource(api.list().rows, item.sid)?.src[0];
       if (item && from) {
         const n = bytes.hub.fetcher.stats(item.sid)?.bytes ?? 0;
@@ -1774,9 +1774,11 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     const look = () => {
       const on = !ended && sync.blocked();
       if (on !== sessionNotes.get().sound) sessionNotes.set({ sound: on });
+      const alone = ended ? null : sync.alone();
+      if (JSON.stringify(alone) !== JSON.stringify(sessionNotes.get().alone)) sessionNotes.set({ alone });
     };
     timers.push(setInterval(look, 500));
-    offs.push(() => sessionNotes.get().sound && sessionNotes.set({ sound: false }));
+    offs.push(() => sessionNotes.get().sound && sessionNotes.set({ sound: false }), () => sessionNotes.get().alone && sessionNotes.set({ alone: null }));
   }
   if (savedMine) void restoreMine(savedMine);
   else bytes?.release();

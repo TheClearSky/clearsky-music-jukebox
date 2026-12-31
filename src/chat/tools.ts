@@ -1,7 +1,7 @@
 import { graphActs } from '@/player/graph/effects';
 import type { Track } from '@/library/model';
 import { formatDuration } from '@/lib/format';
-import { sectionAt } from '@/sections/sections';
+import { SECTION_NAME, sectionAt } from '@/sections/sections';
 import type { ChatDeps, ScreenPanel } from './deps';
 import { effectName, EFFECT_PRESETS, findPreset } from './effects';
 import { fold, meansThis, resolveTarget, type TempList } from './resolve';
@@ -29,6 +29,7 @@ export type ToolCtx = { temp: TempList | null; shown?: boolean };
 
 export const lite = (deps: ChatDeps, t: Track): SongLite => ({ key: t.trackKey, id: deps.trackId(t), title: t.title, artist: t.artist, ms: t.durationMs });
 const clock = (sec: number) => formatDuration(Math.max(0, sec) * 1000);
+const partName = (label: string) => (SECTION_NAME[label as keyof typeof SECTION_NAME] ?? label).toLowerCase();
 const quote = (s: string) => `“${s}”`;
 const songs = (n: number) => (n === 1 ? '1 song' : `${n} songs`);
 const SHOW = 8;
@@ -192,16 +193,16 @@ export async function plan(call: ToolCall, deps: ChatDeps, ctx: ToolCtx): Promis
         const step = call.args.step;
         if (step === 'next') {
           const nx = secs[i + 1];
-          if (!nx) return { kind: 'error', text: `This is the last part of the song (the ${cur.label}). Say “skip” for the next song.` };
+          if (!nx) return { kind: 'error', text: `This is the last part of the song (the ${partName(cur.label)}). Say “skip” for the next song.` };
           to = nx.start;
-          what = `the next section, the ${nx.label} (${clock(to)})`;
+          what = `the next section, the ${partName(nx.label)} (${clock(to)})`;
         } else if (step === 'previous' && i > 0) {
           to = secs[i - 1].start;
-          what = `the previous section, the ${secs[i - 1].label} (${clock(to)})`;
+          what = `the previous section, the ${partName(secs[i - 1].label)} (${clock(to)})`;
         } else {
           // "restart", or "previous" in the first section: the start of the one playing.
           to = cur.start;
-          what = `the start of this ${cur.label} (${clock(to)})`;
+          what = `the start of this ${partName(cur.label)} (${clock(to)})`;
         }
       } else if (call.args.section) {
         const secs = await deps.sections(p.current.trackKey).catch(() => null);
@@ -212,9 +213,9 @@ export async function plan(call: ToolCall, deps: ChatDeps, ctx: ToolCtx): Promis
         // The next one after where we are, else the first.
         const all = secs.filter((s) => s.label === want);
         const hit = typeof hook === 'number' ? { start: hook, label: 'hook' } : (all.find((s) => s.start > p.position + 1) ?? all[0]);
-        if (!hit) return { kind: 'error', text: `This song has no ${call.args.section} that I can find.` };
+        if (!hit) return { kind: 'error', text: `This song has no ${partName(call.args.section)} that I can find.` };
         to = hit.start;
-        what = `the ${hit.label} (${clock(to)})`;
+        what = `the ${partName(hit.label)} (${clock(to)})`;
       } else if (call.args.by !== undefined) {
         to = p.position + call.args.by;
         what = call.args.by >= 0 ? `${Math.round(call.args.by)} s ahead (${clock(Math.min(to, dur))})` : `${Math.round(-call.args.by)} s back (${clock(Math.max(0, to))})`;

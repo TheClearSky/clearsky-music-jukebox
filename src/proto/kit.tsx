@@ -38,6 +38,7 @@ import { listOrders } from '@/library/listOrder';
 import { useQueueName } from '@/collections/tempPlayerLink';
 import { queueNameText } from '@/player/queueName';
 import type { SourceKind } from '@/player/playLog';
+import { EqBars } from '@/ui/EqBars';
 import { prefs, reducedMotion, usePrefs, type Prefs, type StagePref } from '@/prefs/prefs';
 import { LOADERS } from '@/stage/NowPlayingStage';
 import { LyricsModelSwitch } from '@/lyrics/settings';
@@ -706,13 +707,16 @@ function RowKeys({ t, playing }: { t: Track; playing: boolean }) {
   );
 }
 
+/** The bars in the playing song's row (their own component: only this row looks at play and pause). */
+const RowBars = () => <EqBars playing={usePlaying()} label="Playing" />;
+
 export function SongRow({ t, index, onPlay, onArtist, showIndex = true, extra, lead, tail, current, grip }: { /** The row can be dragged (listDrag.ts). */ grip?: boolean; /** It plays, though not from this row's own entry (the remote mix while the host plays its own playlist). */ current?: boolean; t: Track; index: number; onPlay: () => void; onArtist?: (name: string) => void; showIndex?: boolean; extra?: ReactNode; lead?: ReactNode; tail?: ReactNode }) {
   const isCur = useCurrentId() === trackId(t) || !!current;
   if (isMissing(t)) return <MissingRow t={t} index={index} />;
   return (
     // Enter plays the row; Space is left to the player's play / pause (2026-12-18: a clicked row kept focus and Space replayed it).
     <div role="button" tabIndex={0} onClick={onPlay} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), onPlay())} className={`px-row ${index % 2 ? 'is-odd' : ''} ${isCur ? 'is-current' : ''}`}>
-      {showIndex && <span className={`px-row-n${grip ? ' has-grip' : ''}`}>{grip && <Grip title={t.title} />}<span className="px-row-i">{isCur ? <span className="px-eq" aria-label="Playing"><i /><i /><i /></span> : index + 1}</span></span>}
+      {showIndex && <span className={`px-row-n${grip ? ' has-grip' : ''}`}>{grip && <Grip title={t.title} />}<span className="px-row-i">{isCur ? <RowBars /> : index + 1}</span></span>}
       <Cover coverId={t.coverId} size={40} label={t.title} />
       <div className="min-w-0 flex-1">
         <p className="px-row-t">{t.title}</p>

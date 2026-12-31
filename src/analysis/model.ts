@@ -3,8 +3,10 @@
  * Bump ANALYSIS_VERSION whenever the analyser's output changes; older results are re-analysed.
  */
 export const ANALYSIS_VERSION = 1;
+/** Which way of finding a song's parts (parts/) made a stored analysis. An older one serves until it is made again. */
+export const PARTS_BY = 1;
 
-export const SECTION_LABELS = ['intro', 'verse', 'chorus', 'bridge', 'build', 'drop', 'outro'] as const;
+export const SECTION_LABELS = ['intro', 'verse', 'prechorus', 'chorus', 'instrumental', 'bridge', 'build', 'drop', 'outro'] as const;
 export type SectionLabel = (typeof SECTION_LABELS)[number];
 
 export type Section = {
@@ -47,14 +49,16 @@ export type SongAnalysis = {
   energy: number[];
   bass: number[];
   sections: Section[];
-  /** The most repeated, loud short phrase (usually in the chorus). */
+  /** The phrase people remember (usually in the chorus). */
   hook: { start: number; end: number; conf: number } | null;
   drops: Drop[];
   /** Start of the first full chorus, seconds (null when no chorus was found). */
   chorusEntry: number | null;
   /** Where drop mode lands: the main drop, else the chorus entry, else the song start. (`hook`: only from catchy/pick.ts, never stored.) */
   entry: { time: number; kind: 'drop' | 'chorus' | 'start' | 'hook'; conf: number; /** Where that part ends, and where the lines that lead up to it begin (only from catchy/pick.ts). */ end?: number; from?: number };
-  /** The catchy part by the two scorers (catchy/), seconds, the best place first. null: too short to have one; missing: an
-   * analysis from before there was a scorer (it is made again when the song's turn comes). */
-  catchy?: { all: number[]; indian: number[]; /** Where the best place of each ends (null: not before the song does). Missing: made before ends were found; it is made again too. */ ends?: { all: number | null; indian: number | null } } | null;
+  /** The catchy part, seconds: where it starts (`all`) and ends (null: not before the song does). null: too short to have one;
+   * missing: an analysis from before it was looked for. (`indian`, more than one place: from older versions.) */
+  catchy?: { all: number[]; indian?: number[]; ends?: { all: number | null; indian?: number | null } } | null;
+  /** What found the sections, drops, hook and catchy part (missing: the first rules), and whether timed lyrics helped. */
+  parts?: { by: number; words: boolean };
 };

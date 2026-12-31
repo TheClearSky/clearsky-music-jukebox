@@ -34,7 +34,7 @@ const hasTarget = (t: Record<string, unknown>) => ['song', 'artist', 'playlist',
 const target = <T extends z.ZodRawShape>(extra: T) =>
   z.object({ ...TargetFields, ...extra }).refine(hasTarget, { message: 'say what to play: a song, artist, playlist, mood or like' });
 
-export const SECTIONS = ['intro', 'verse', 'chorus', 'bridge', 'build', 'drop', 'outro', 'hook'] as const;
+export const SECTIONS = ['intro', 'verse', 'prechorus', 'chorus', 'instrumental', 'bridge', 'build', 'drop', 'outro', 'hook'] as const;
 /** Moving by song section (M9 sections): the start of the next one, of the one before, or of the one playing. */
 export const SECTION_STEPS = ['next', 'previous', 'restart'] as const;
 

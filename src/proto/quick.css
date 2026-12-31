@@ -99,3 +99,5 @@
 .ql-now-go:focus-visible { outline: 2px solid #6fe3ff; outline-offset: 2px; }
 @media (hover: hover) { .ql-now-go:hover { background: #211d16; } }
 .px-eq.is-still i { animation: none; height: 4px; }
+/* moved by the sound itself (ui/EqBars.tsx) */
+.px-eq.is-live i { animation: none; height: 12px; transform-origin: 50% 100%; }

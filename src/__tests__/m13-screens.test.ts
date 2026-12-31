@@ -238,7 +238,7 @@ function net(names: Record<string, string>) {
   const room = (id: string) => ({
     me: id,
     getSnapshot: () => ({ me: { memberId: id }, status: { kind: 'in-room' }, room: { owner: 'host', members }, online: new Set(Object.keys(names)) }),
-    clock: () => ({ rtt: 20, offset: 0 }),
+    clock: () => ({ rtt: 20, offset: 0, now: () => Date.now() }),
     subscribe: (l: () => void) => (rooms.get(id)!.subs.add(l), () => void rooms.get(id)!.subs.delete(l)),
     channel(name: string, schema: Schema) {
       const hs = rooms.get(id)!.hs.get(name) ?? new Set<Handler>();

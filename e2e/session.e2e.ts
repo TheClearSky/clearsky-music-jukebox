@@ -416,7 +416,7 @@ const share = (p: Page): Promise<string[]> =>
 const playSids = (p: Page, sids: string[]) => p.evaluate((x) => (window as unknown as { __jukeboxLibrary: { play: { play(s: string[]): Promise<boolean> } } }).__jukeboxLibrary.play.play(x), sids);
 const stats = (p: Page, sids: string[]) => p.evaluate((x) => x.map((s) => { const st = (window as unknown as Bytes).__jukeboxBytes.fetchStats(s); return st ? { whole: st.complete, held: st.held, blocks: st.blocks } : null; }), sids);
 
-test('the first seconds of the next ten songs are here ahead of time, and only the start', async ({ browser }) => {
+test('the first seconds of the next ten songs are here ahead of time; whole is only the very next one', async ({ browser }) => {
   [host, guest] = await Promise.all([device(browser), device(browser)]);
   const [H, G] = [host.page, guest.page];
   await songs(H, Array.from({ length: 13 }, (_, i) => tone(DIR, `Long Tone ${String.fromCharCode(65 + i)}`, 220 + i * 25, 90)));
@@ -429,7 +429,9 @@ test('the first seconds of the next ten songs are here ahead of time, and only t
   await expect.poll(async () => (await stats(G, sids.slice(1, 11))).filter((x) => x && x.held > 0).length, { timeout: 45_000 }).toBe(10);
   await G.waitForTimeout(1500);
   const st = await stats(G, sids);
-  expect(st.slice(1, 11).every((x) => x && !x.whole && x.held < x.blocks)).toBe(true); // (none of them whole)
+  expect(st.slice(2, 11).every((x) => x && !x.whole && x.held < x.blocks)).toBe(true); // (none of them whole)
+  await expect.poll(async () => (await stats(G, sids.slice(1, 2)))[0]?.whole, { timeout: 30_000 }).toBe(true); // (it plays on when the connection goes)
+  expect((await stats(G, sids.slice(2, 11))).every((x) => x && !x.whole)).toBe(true);
   expect(st.slice(11).every((x) => !x || x.held === 0)).toBe(true); // (further down: nothing)
   // Any of them starts at once.
   const t0 = Date.now();
@@ -464,16 +466,19 @@ test('a slow device is named while the song comes; a guest’s song is downloade
   const [file] = await Promise.all([H.waitForEvent('download', { timeout: 60_000 }), H.locator('.dl-btn.is-main').click()]);
   expect(file.suggestedFilename()).toMatch(/Copper Gate.*\.wav$/);
   await H.locator('.dl-btn.is-main', { hasText: 'Close' }).click();
-  // The guest leaves: the playing song is here and stays; the two after it (only their start is here) can be taken out.
+  // The guest leaves: the playing song and the next one are here whole and stay; the last one (only its start is here) can be taken out.
   await G.evaluate(async (src) => void (await import(/* @vite-ignore */ src + 'together/session.ts')).endSession(), '/clearsky-music-jukebox/src/');
-  const drop = H.getByRole('button', { name: /^Remove 2 unavailable/ });
+  const drop = H.getByRole('button', { name: /^Remove 1 unavailable/ });
   await expect(drop).toBeVisible({ timeout: 20_000 });
   await expect(mix('Copper Gate')).toContainText('By Pocket');
   await H.screenshot({ path: joinPath(import.meta.dirname, '.out', 'left.png') });
   await closePanel(H); // (it was seen open here once, unasked: not understood yet)
   await drop.click();
   await expect(mix('Quiet Pier')).toHaveCount(0);
-  await expect(mix('Far Window')).toHaveCount(0);
+  await expect(mix('Far Window')).toBeVisible();
+  await playSids(H, [sids[1]]);
+  await expect.poll(() => H.evaluate(() => document.querySelector('.pb')?.textContent ?? '')).toContain('Far Window');
+  await expect.poll(() => playing(H), { timeout: 15_000 }).toBe(true);
   await playSids(H, [sids[0]]);
   await expect.poll(() => H.evaluate(() => document.querySelector('.pb')?.textContent ?? '')).toContain('Copper Gate');
   await expect.poll(() => playing(H), { timeout: 15_000 }).toBe(true);

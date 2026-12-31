@@ -47,7 +47,9 @@ export function downmix(channels: Float32Array[]): Float32Array {
 }
 
 /** Resample to the working rate: box low-pass when going down, then linear interpolation. Good enough for analysis. */
-export function toWorkingRate(pcm: Float32Array, sr: number): Float32Array {
+export function toWorkingRate(given: Float32Array, sr: number): Float32Array {
+  // (a damaged file can decode to samples that are no numbers; one of them would spoil everything after it)
+  const pcm = given.every(Number.isFinite) ? given : given.map((v) => (Number.isFinite(v) ? v : 0));
   if (sr === WORK_SR) return pcm;
   let src = pcm;
   const ratio = sr / WORK_SR;
