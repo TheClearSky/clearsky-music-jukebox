@@ -30,6 +30,8 @@ export type ServerOptions = {
   verifyOwn?: boolean;
   /** A receiver asks for this song (the owner may check that the file is still the same). */
   onServe?: (sid: string) => void;
+  /** A piece of it is on its way to somebody. */
+  onRead?: (sid: string) => void;
   /** A block could not be read, or is not what was shared (F7). */
   onBad?: (sid: string, why: 'read' | 'changed') => void;
   log?: (event: string, data?: Record<string, unknown>) => void;
@@ -53,6 +55,8 @@ type PeerOut = {
   told: Set<string>;
   /** The requests it made on this channel: a repeat (its first copy was only slow) starts nothing twice. */
   asked: Set<number>;
+  /** What its bytes waited for since it was last told (ms): its own full line, or others. And how it looked last. */
+  pace: { full: number; else: number; was: 'full' | 'else' | null; at: number; acked: number; last: { full: boolean; bps: number; at: number } | null };
   /** When its turn before the others began, and when it last asked for one. */
   firstSince: number;
   firstSeen: number;
@@ -71,6 +75,10 @@ function refill(b: Bucket) {
   b.tokens = Math.min(b.cap, b.tokens + ((t - b.last) / 1000) * b.rate);
   b.last = t;
 }
+/** A receiver hears this often what holds its bytes back (light/level.ts: a slow line makes its songs lighter). */
+const PACE_MS = 2000;
+/** What others got before counts for so long. */
+const PACE_OLD_MS = 6000;
 /** So long the seconds that somebody waits for go before everything else. */
 const FIRST_MS = 8000;
 /** ... and it gets such a turn again after so long without asking. */
@@ -172,6 +180,7 @@ export class ByteServer {
       jobs: [],
       told: new Set(),
       asked: new Set(),
+      pace: { full: 0, else: 0, was: null, at: 0, acked: 0, last: null },
       firstSince: 0,
       firstSeen: -1e9,
       sent: 0,
@@ -258,6 +267,7 @@ export class ByteServer {
     if (p.asked.has(m.req)) return;
     if (p.asked.size > 5000) p.asked.clear();
     p.asked.add(m.req);
+    if (!p.jobs.length) this.saw(p, null);
     p.jobs.push({ req: m.req, sid: m.sid, next: m.start, end: m.end, prio: m.prio, seq: ++this.seq, buf: null, at: now(), sentFirst: false });
     if (m.prio === 0) this.wantsFirst(p);
     this.log?.('bytes: serve get', { req: m.req, prio: m.prio, buffered: p.chan.bufferedAmount, high: Math.round(p.high), running: this.running });
@@ -305,6 +315,24 @@ export class ByteServer {
     d.buffered = p.chan.bufferedAmount;
   }
 
+  /** How this receiver looks now; the time since the last look counts for how it looked then. */
+  private saw(p: PeerOut, how: PeerOut['pace']['was']) {
+    const t = now(), c = p.pace;
+    if (c.was) c[c.was] += t - c.at;
+    c.was = how;
+    c.at = t;
+    const all = c.full + c.else;
+    if (all < PACE_MS) return;
+    const acked = p.sent - p.chan.bufferedAmount, full = c.full >= 0.7 * all, got = ((acked - c.acked) * 1000) / all;
+    // (on a slow line two seconds are one or two frames: over several looks, or the same line looks fast and slow in turn)
+    const old = c.last && t - c.last.at < 2 * PACE_OLD_MS ? c.last.bps : null, bps = old === null ? got : old * 0.75 + got * 0.25;
+    [c.full, c.else, c.acked, c.last] = [0, 0, acked, { full, bps, at: t }];
+    // Several full lines at once are this device's own line, shared: unless another one gets clearly more meanwhile.
+    const others = [...this.peers.values()].filter((o) => o !== p && o.chan.readyState === 'open' && (o.jobs.length || (o.pace.last && t - o.pace.last.at < PACE_OLD_MS)));
+    const most = Math.max(0, ...others.map((o) => (o.pace.last && t - o.pace.last.at < 2 * PACE_OLD_MS ? o.pace.last.bps : 0)));
+    this.send(p, { t: 'pace', v: 1, line: full && (!others.length || most > 2 * bps) });
+  }
+
   private pick(p: PeerOut): Job {
     let best = p.jobs[0];
     // Lowest prio first; within a prio the NEWEST request (a seek or the song that just started beats an older run).
@@ -315,6 +343,7 @@ export class ByteServer {
   private async loadBlock(job: Job): Promise<boolean> {
     const o = this.offers.get(job.sid);
     if (!o) return false;
+    this.opts.onRead?.(job.sid);
     const [a, b] = blockSpan(blockOf(job.next, o.manifest.block), o.manifest.size, o.manifest.block);
     try {
       job.buf = { start: a, bytes: new Uint8Array(await o.blob.slice(a, b).arrayBuffer()) };
@@ -358,7 +387,9 @@ export class ByteServer {
             continue;
           }
           this.adapt(p);
-          if (p.chan.bufferedAmount > p.high) continue; // bufferedamountlow wakes us
+          const isFull = p.chan.bufferedAmount > p.high;
+          this.saw(p, isFull ? 'full' : 'else');
+          if (isFull) continue; // bufferedamountlow wakes us
           const job = this.pick(p);
           if ((urgent && job.prio >= 3) || (first && job.prio > 0)) continue;
           if (!job.buf || job.next >= job.buf.start + job.buf.bytes.byteLength || job.next < job.buf.start) {
@@ -371,8 +402,9 @@ export class ByteServer {
           }
           const buf = job.buf!;
           const n = Math.min(this.frame, job.end - job.next, buf.start + buf.bytes.byteLength - job.next);
-          const wait = Math.max(waitFor(p.bucket, n), waitFor(this.total, n));
+          const own = waitFor(p.bucket, n), wait = Math.max(own, waitFor(this.total, n));
           if (wait > 0) {
+            if (own === wait) this.saw(p, 'full'); // (its own cap stands for its line)
             minWait = Math.min(minWait, wait);
             continue;
           }
@@ -393,6 +425,7 @@ export class ByteServer {
           this.sentBy.set(p.key, (this.sentBy.get(p.key) ?? 0) + n);
           job.next += n;
           sent = true;
+          if (p.chan.bufferedAmount > p.high) this.saw(p, 'full');
           if (job.next >= job.end) {
             p.jobs = p.jobs.filter((j) => j !== job);
             this.send(p, { t: 'done', v: 1, req: job.req });

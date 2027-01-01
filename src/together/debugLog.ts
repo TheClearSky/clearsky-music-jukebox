@@ -112,7 +112,8 @@ export function createDebugLog(opts: { maxEntries?: number; title?: string; play
       const player = opts.player ?? audioLog;
       const playerPart = ['', `player log (${player.lines().length} lines; times = seconds since the page opened):`, player.text() || '(empty)'];
       const ours = [`log started: ${startedAt ? new Date(startedAt).toISOString() : '-'}`, ...Object.entries(header).map(([k, v]) => `${k}: ${v ?? '-'}`)];
-      if (!buf) return redact(['debug log: nothing yet from Listen together (it has not started on this page)', ...ours, ...playerPart].join('\n'), secrets) + '\n';
+      const here = typeof window === 'undefined' ? [] : [`page: ${location.pathname}`, `ua: ${navigator.userAgent}`];
+      if (!buf) return redact([`Debug log: ${new Date().toISOString()}`, 'nothing yet from Listen together (it has not started on this page)', ...here, ...ours, ...playerPart].join('\n'), secrets) + '\n';
       const text = buf.text().split('\n');
       const blank = text.indexOf('');
       const libHead = blank < 0 ? text : text.slice(0, blank);

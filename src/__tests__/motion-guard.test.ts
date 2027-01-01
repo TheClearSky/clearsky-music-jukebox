@@ -14,7 +14,7 @@ const files = (readdirSync(SRC, { recursive: true }) as string[]).filter((f) => 
 const read = (f: string) => readFileSync(join(SRC, f), 'utf8');
 
 /** Cards with a way out of their own (a class, or the page transition of kit.tsx `go`). */
-const OWN = ['tg-pop ', 'ly-sheet', 'pb-qcard', 'fx-sheet', 'fx-palette', 'px-np', 'snd-sheet', 'sheet'];
+const OWN = ['tk tk-', 'tg-pop ', 'ly-sheet', 'pb-qcard', 'fx-sheet', 'fx-palette', 'px-np', 'snd-sheet', 'sheet'];
 
 describe('what opens also closes smoothly', () => {
   it('finds the files', () => expect(files.length).toBeGreaterThan(60));

@@ -16,6 +16,7 @@ import type { FoundMsg, WholeRow, WholeState } from '../../library/protocol';
 import { sessionTrackOf } from '../../library/remotePlay';
 import { arrivedWords, matchRows, PLAY_MAX, viewOf, type RowView } from '../../library/sessionRows';
 import type { SessionLibrary } from '../../library/attach';
+import { useLight } from '../../light/store';
 import { SEE_MAX } from '../../library/timeline';
 import { sessionLib, useNoOwnSongs, useSessionLib, useSessionQuery } from '../../sessionLib';
 import { enqueueSession, openShare, playSessionNow, soonProps } from './menu';
@@ -59,6 +60,7 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
   const local = useOwnSongs();
   const noOwn = useNoOwnSongs();
   const noImport = useImportDim();
+  const lighter = useLight().playing > 0;
   const powers = useRemote().rules?.powers;
   const refused = useRefusal(true);
   const dim = { now: !!refused('now'), next: !!refused('next'), end: !!refused('add') };
@@ -127,7 +129,7 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
   const isOn = (v: RowView) => (!now && lib.isHost && playing?.trackKey === v.row.key) || undefined;
   const part = (v: RowView) => hereOf(lib, v.row);
   const words = (v: RowView) =>
-    (v.state === 'away' ? ' · away' : v.state === 'cant' ? ' · can’t play here' : v.src.sid === next && next !== now ? ' · plays next' : '') + (v.state === 'away' ? '' : part(v) === 1 ? ' · on this device' : v.src.sid === now || v.src.sid === next ? arrivedWords(part(v)) : '') + (v.state !== 'away' && v.src.away && v.src.held && v.src.held.share < 1 ? ` · only the first ${Math.floor(v.src.held.share * 100)} %` : '');
+    (v.state === 'away' ? ' · away' : v.state === 'cant' ? ' · can’t play here' : v.src.sid === next && next !== now ? ' · plays next' : '') + (v.state === 'away' ? '' : part(v) === 1 ? (lightOf(lib, v.row) ? ' · lighter copy here' : ' · on this device') : v.src.sid === now || v.src.sid === next ? arrivedWords(part(v)) : '') + (v.state !== 'away' && v.src.away && v.src.held && v.src.held.share < 1 ? ` · only the first ${Math.floor(v.src.held.share * 100)} %` : '');
   // The two ways to add without stopping anything, always in sight (a narrow row asks them when it is tapped; "..." has them).
   const keys = (v: RowView) => {
     const p = part(v);
@@ -196,7 +198,7 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
       {/* (always there: a line that came later pushed the list down under the hand) */}
       {(
         <p className={`pl-basis${waits.length ? ' ss-wait' : ''}`} role={seed ? 'status' : undefined}>
-          {seed ? `Adding your songs · ${seed.done} of ${seed.total}` : `Song data this session: ${mb(d.in)} received · ${mb(d.out)} sent`}
+          {seed ? `Adding your songs · ${seed.done} of ${seed.total}` : `Song data this session: ${mb(d.in)} received · ${mb(d.out)} sent${lighter ? ' · Lighter sound' : ''}`}
           {waits.length > 0 && (
             <>
               {' · '}
@@ -242,7 +244,9 @@ export default function SessionPage({ onArtist }: { onArtist?: (name: string) =>
   );
 }
 /** How much of a song is on this device (0..1): the best of its sources; null = nothing yet, or this device's own. */
-const hereOf = (lib: SessionLibrary, row: { src: readonly { sid: string }[] }) => row.src.reduce<number | null>((m, s) => { const a = lib.arrived(s.sid); return a === null ? m : Math.max(m ?? 0, a); }, null);
+const hereOf = (lib: SessionLibrary, row: { src: readonly { sid: string }[] }) => row.src.reduce<number | null>((m, s) => { const a = lib.arriving(s.sid); return a === null ? m : Math.max(m ?? 0, a.share); }, null);
+/** ... and that is a lighter copy: the song as it is is not here. */
+const lightOf = (lib: SessionLibrary, row: { src: readonly { sid: string }[] }) => row.src.some((s) => lib.arriving(s.sid)?.light) && !row.src.some((s) => lib.arrived(s.sid) === 1);
 
 async function removeUnavailable() {
   const n = await sessionLib.get()?.tidy();

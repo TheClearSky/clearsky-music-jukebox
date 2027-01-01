@@ -8,6 +8,7 @@ import { I, useEscape } from '@/proto/kit';
 import { POPOVER_EVENT } from '@/proto/menuSkin';
 import { togetherLog } from '../debugLog';
 import { clockText } from '../model';
+import { TalkStripKey } from './session/TalkRoot';
 import { guestMay, hostResumeAudio, reconnectNow, sendControl, sharedPosition, useThisTab, useTogether, type TogetherState } from '../session';
 import { HoverTip } from '@/proto/HoverTip';
 import { aloneWords, useSessionNotes } from '../sessionNotes';
@@ -111,7 +112,16 @@ const STRIP_SONG = false;
 /** It comes and goes with the header growing and shrinking. */
 export function SharedStrip() {
   const strip = useStrip();
-  return <Fold open={!!strip}>{strip}</Fold>;
+  return (
+    <Fold open={!!strip}>
+      {strip && (
+        <div className="tk-strip">
+          {strip}
+          <TalkStripKey />
+        </div>
+      )}
+    </Fold>
+  );
 }
 function useStrip(): ReactNode {
   const deck = useDecks().connected;

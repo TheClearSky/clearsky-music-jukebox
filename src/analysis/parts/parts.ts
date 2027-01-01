@@ -39,7 +39,7 @@ export type PartsFacts = {
 export type PartsResult = {
   sections: (Pick<Stretch, 'from' | 'to'> & { label: SectionLabel })[];
   drops: { bar: number; conf: number }[];
-  catchy: { from: number; to: number; hook: number } | null;
+  catchy: { from: number; to: number; hook: number; first: { from: number; to: number } } | null;
   /** Did timed lyrics help? */
   words: boolean;
 };
@@ -149,7 +149,7 @@ export function songParts(ears: Ears, f: PartsFacts): PartsResult {
   return {
     sections: path.map((s, k) => ({ from: s.from, to: s.to, label: labelOf(s, k, path.length, z) })),
     drops: findDrops({ level, voice, z: like.z, x: { ...f.x, nov: f.novelty }, start: f.start }),
-    catchy: best && { from: best.from, to: best.to, hook: hookOf(z, f.start) },
+    catchy: best && { from: best.from, to: best.to, hook: hookOf(z, f.start), first: best.first },
     words,
   };
 }

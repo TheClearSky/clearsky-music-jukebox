@@ -26,6 +26,8 @@ export type Link = {
   /** Send on one specific channel (a cancel goes where its get went). */
   sendOn(key: string, m: ByteMessage): boolean;
   isOpen(member: string): boolean;
+  /** The channel that is used for a member now. */
+  keyOf?(member: string): string | null;
 };
 
 export type FetcherOptions = {
@@ -41,6 +43,9 @@ export type FetcherOptions = {
   keepWaiting?: boolean;
   /** Ask a lost owner again after this long (default 3 s). */
   lostRetryMs?: number;
+  /** Bytes of a song came; nothing was asked for until now (light/meter.ts measures the line with these). */
+  onBytes?: (n: number, at: number) => void;
+  onRest?: () => void;
 };
 
 type Waiter = { res: (b: Uint8Array) => void; rej: (e: Error) => void };
@@ -75,6 +80,8 @@ const PARK_MS = 60_000;
 /** On a channel that has just opened: no byte came by then, the same request goes out again (ms after the first). */
 const AGAIN_MS = [1000, 2500];
 const NEW_LINK_MS = 3000;
+/** A new channel is there, and nothing came on the old one for this long: what was asked on that is asked on the new one. */
+const MOVE_MS = 2000;
 type Download = {
   sid: string;
   /** Who serves it now, and the song's id THERE (another owner of the same bytes shared it under its own sid). */
@@ -99,6 +106,8 @@ type Download = {
   landing: Set<number>;
   tries: Map<number, number>;
   failed: string | null;
+  /** Only its owner has it (a lighter copy): when that has it no more, it fails here at once. */
+  only: boolean;
   fillOn: boolean;
   /** Fetching ahead (library/ahead.ts): fill up to this byte only (null: all), at this priority. */
   upTo: number | null;
@@ -110,6 +119,8 @@ type Download = {
 };
 
 export class FetchError extends Error {}
+/** Why a song failed: its owner has it no more, or says nothing. (It may have it again later.) */
+const GONE = { unknown: 'the owner does not have this song', withdrawn: 'the owner withdrew the song', silent: 'no answer from the owner' };
 
 export class ByteFetcher {
   private readonly downloads = new Map<string, Download>();
@@ -157,7 +168,7 @@ export class ByteFetcher {
   }
 
   /** Start knowing a song: ask its owner for the manifest. Resolves when the manifest is here. */
-  open(sid: string, source: string): Promise<Manifest> {
+  open(sid: string, source: string, only = false): Promise<Manifest> {
     const r = this.routes.get(sid);
     const wire = r?.wire ?? sid;
     if (r) source = r.source;
@@ -199,6 +210,7 @@ export class ByteFetcher {
         landing: new Set(),
         tries: new Map(),
         failed: null,
+        only,
         fillOn: this.fill,
         upTo: null,
         fillPrio: 2,
@@ -221,7 +233,7 @@ export class ByteFetcher {
    * The one song to fetch before its turn (null: none), next to `now`, the playing one. Every other song stops, unless
    * somebody reads it: it must not take the link from these two.
    */
-  ahead(now: string | null, item: { sid: string; source: string; bytes: number | null; prio: number } | null) {
+  ahead(now: string | null, item: { sid: string; source: string; bytes: number | null; prio: number; only?: boolean } | null) {
     if (!this.fill) return;
     for (const dl of this.downloads.values()) {
       if (dl.sid === item?.sid) continue;
@@ -235,7 +247,7 @@ export class ByteFetcher {
     }
     if (!item) return;
     const had = this.downloads.get(item.sid);
-    if (!had || had.failed) void this.open(item.sid, item.source).catch(() => {}); // (it is asked again when it plays)
+    if (!had || had.failed) void this.open(item.sid, item.source, item.only).catch(() => {}); // (it is asked again when it plays)
     const dl = this.downloads.get(item.sid);
     if (!dl || dl.sid === this.playing) return;
     const same = dl.fillOn && dl.upTo === item.bytes && dl.fillPrio === item.prio;
@@ -276,6 +288,10 @@ export class ByteFetcher {
   reachable(sid: string): boolean {
     const dl = this.downloads.get(sid);
     return !!dl && this.link.isOpen(this.routes.get(sid)?.source ?? dl.source);
+  }
+  /** Something was asked from this member that has not all come yet. */
+  asking(member: string): boolean {
+    return [...this.runs.values()].some((x) => x.run.member === member);
   }
   /** The song comes from another device than its owner now. */
   routed(sid: string): boolean {
@@ -340,7 +356,7 @@ export class ByteFetcher {
     if (dl.manifest || dl.failed) return;
     if (dl.metaTimer) clearTimeout(dl.metaTimer);
     dl.metaTries++;
-    if (dl.metaTries > 8) return this.fail(dl, 'no answer from the owner');
+    if (dl.metaTries > 8) return this.fail(dl, GONE.silent);
     this.link.send(dl.source, { t: 'meta', v: 1, sid: dl.wire });
     // A negotiated channel can drop a first message sent before the other side made its end: ask again.
     dl.metaTimer = setTimeout(() => this.askMeta(dl), this.metaRetryMs);
@@ -463,6 +479,7 @@ export class ByteFetcher {
     if (!this.link.isOpen(dl.source)) return; // resumes on onLinkUp
     const endBlock = Math.min(limit, this.cache.nextPresent(dl.sid, first + 1));
     if (first >= endBlock) return;
+    if (![...this.runs.values()].some((x) => !x.run.draining || x.run.parked)) this.opts.onRest?.();
     const req = this.reqSeq++;
     const start = first * m.block;
     const end = Math.min(m.size, endBlock * m.block);
@@ -568,8 +585,8 @@ export class ByteFetcher {
         this.runs.delete(m.req);
         if (hit.run.draining) return;
         if (hit.dl.run === hit.run) hit.dl.run = null;
-        if ((m.why === 'unknown' || m.why === 'withdrawn') && this.opts.keepWaiting) return this.lose(hit.dl);
-        if (m.why === 'unknown' || m.why === 'withdrawn') return this.fail(hit.dl, m.why === 'unknown' ? 'the owner does not have this song' : 'the owner withdrew the song');
+        if ((m.why === 'unknown' || m.why === 'withdrawn') && this.opts.keepWaiting && !hit.dl.only) return this.lose(hit.dl);
+        if (m.why === 'unknown' || m.why === 'withdrawn') return this.fail(hit.dl, GONE[m.why]);
         // read-failed / bad-request: try again shortly.
         setTimeout(() => this.continueRun(hit.dl), 500);
         return;
@@ -578,7 +595,7 @@ export class ByteFetcher {
         for (const dl of this.byWire(member, m.sid)) {
           if (dl.manifest) continue;
           // (An owner that just reloaded is still reading its files: it is asked again, as long as any other silence.)
-          if (!this.opts.keepWaiting) this.fail(dl, 'the owner does not have this song');
+          if (!this.opts.keepWaiting || dl.only) this.fail(dl, GONE.unknown);
         }
       }
       return;
@@ -610,6 +627,7 @@ export class ByteFetcher {
   /** A binary frame (from any channel: frames carry the request id). */
   onFrame(f: Frame, key?: string) {
     if (key !== undefined) this.cameAt.set(key, performance.now());
+    this.opts.onBytes?.(f.bytes.byteLength, performance.now());
     const hit = this.runOf(f.req, key);
     if (!hit) return; // an old run's frames still in flight
     const { dl, run } = hit;
@@ -777,15 +795,17 @@ export class ByteFetcher {
         // The channel loses nothing and keeps the order: a request waits behind other bytes (a slow line, a song that goes first), or
         // the owner never got it. Asked for again under its own number it costs nothing; a new one throws away what is on its way.
         const idle = r ? t - r.lastProgress : 0;
+        // The owner reloaded: its old channel still looks open, and nobody answers on it (2026-12-31: six seconds lost with the link up).
+        const up = this.upAt.get(dl.source) ?? 0, moved = !!r && Math.min(idle, t - up) > MOVE_MS && up > (this.cameAt.get(r.key) ?? 0) && (this.link.keyOf?.(dl.source) ?? r.key) !== r.key;
         const waits = !!r && idle <= 3 * this.stallMs && (!r.firstAt || t - (this.cameAt.get(r.key) ?? -Infinity) < this.stallMs);
-        if (r && idle > this.stallMs && waits) {
+        if (r && idle > this.stallMs && waits && !moved) {
           if (!r.firstAt && t - (r.askedAt ?? -Infinity) > this.stallMs) {
             r.askedAt = t;
             const m = dl.manifest!;
             this.link.sendOn(r.key, { t: 'get', v: 1, req: r.req, sid: dl.wire, start: r.next, end: Math.min(m.size, r.endBlock * m.block), prio: r.prio });
           }
-        } else if (r && idle > this.stallMs) {
-          this.log('bytes: stalled, restarting', { sid: dl.sid.slice(0, 6) });
+        } else if (r && (moved || idle > this.stallMs)) {
+          this.log(moved ? 'bytes: asked again on the new channel' : 'bytes: stalled, restarting', { sid: dl.sid.slice(0, 6) });
           const from = blockOf(r.next, dl.manifest!.block);
           this.cancelRun(dl, 'stall');
           dl.stats.resumes++;
@@ -832,6 +852,12 @@ export class ByteFetcher {
     }
   }
 
+  /** No more of it is fetched; what is here still plays. */
+  giveUp(sid: string) {
+    const dl = this.downloads.get(sid);
+    if (dl) this.fail(dl, 'given up');
+  }
+
   /** Stop and forget one song (its cached blocks too). */
   drop(sid: string) {
     const dl = this.downloads.get(sid);
@@ -852,6 +878,7 @@ export class ByteFetcher {
       blocks: m ? blockCount(m.size, m.block) : null,
       complete: this.cache.complete(sid),
       failed: dl.failed,
+      gone: Object.values(GONE).includes(dl.failed ?? ''),
       lost: dl.lostAt !== null,
       /** The cache takes no more of it. */
       full: dl.fillBlocked,

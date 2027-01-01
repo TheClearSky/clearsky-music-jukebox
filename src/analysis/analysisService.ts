@@ -6,7 +6,8 @@ import { analyseFile } from './analysisClient';
 import { getAnalysis, putAnalysis } from './cache';
 import { outdated, withCatchy } from './catchy/pick';
 import { readTrackFile } from './files';
-import { exclusive, tooLongToAnalyse } from './heavy';
+import { exclusive, playingTurn, tooLongToAnalyse } from './heavy';
+import { audioLog } from '@/player/audioLog';
 import type { SongAnalysis } from './model';
 import { createAnalysisQueue, type AnalysisQueue, type QueueState } from './queue';
 import { wordsOf } from './words';
@@ -30,9 +31,12 @@ const idle = () =>
     setTimeout(go, 1500);
   });
 
+/** Songs somebody waits for (the next ones of Catchy mode, one on the screen): these are listened to also while music plays. */
+const wanted = new Set<string>();
 let queue: AnalysisQueue | null = null;
 export function analysisQueue(): AnalysisQueue {
   return (queue ??= createAnalysisQueue({
+    hold: (key) => !wanted.has(key) && !playingTurn(),
     isDone: async (key) => !(await stored(key)).again,
     analyse: (key, signal) =>
       exclusive(async () => {
@@ -40,7 +44,13 @@ export function analysisQueue(): AnalysisQueue {
         if (!t || tooLongToAnalyse(t)) return 'skip' as const;
         const file = await readTrackFile(t, { prompt: false }).catch(() => null);
         if (!file) return 'skip' as const;
-        return analyseFile(file, key, await wordsOf(await libraryDb(), t), signal);
+        const t0 = performance.now();
+        audioLog.add('listening to a song in the background', { wanted: wanted.delete(key) });
+        try {
+          return await analyseFile(file, key, await wordsOf(await libraryDb(), t), signal);
+        } finally {
+          audioLog.add('background listening done', { ms: performance.now() - t0 });
+        }
       }),
     save: async (a) => putAnalysis(await libraryDb(), a),
     idle,
@@ -69,6 +79,7 @@ export async function analysisOf(t: Track): Promise<(SongAnalysis & { rough?: tr
     // (given up although it can be read: the file itself is the reason)
     q.onGiveUp((k) => void Promise.resolve(open(trackByKey(k))).then((can) => can && hopeless.add(k)));
   }
+  wanted.add(t.trackKey);
   q.enqueue([t.trackKey], { front: true });
   // (an older analysis serves until the new one is there)
   return a && { ...withCatchy(a), rough: true };
@@ -88,6 +99,7 @@ export async function prepareCatchy(soon: readonly Track[], rest: readonly Track
     return out;
   };
   const first = await missing(soon);
+  for (const k of first) wanted.add(k);
   if (first.length) analysisQueue().enqueue(first, { front: true });
   const later = await missing(rest);
   if (later.length) analysisQueue().enqueue(later);
@@ -127,7 +139,7 @@ export function useAnalysisState(track: Track | null, opts: { request?: boolean 
       offGiveUp();
     };
   }, [key, opts.request]);
-  const how = usePrefs().catchyPick;
-  const shown = useMemo(() => withCatchy(a), [a, how]);
+  const { catchyPick: how, catchyWhich: which } = usePrefs();
+  const shown = useMemo(() => withCatchy(a, how, which), [a, how, which]);
   return { a: shown, gaveUp: gaveUp !== null && gaveUp === key };
 }

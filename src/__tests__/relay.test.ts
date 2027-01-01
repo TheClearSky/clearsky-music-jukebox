@@ -118,7 +118,7 @@ describe('the relay form', () => {
 });
 
 import { createLocalPreferences } from '@theclearsky/easy-peer-room';
-import { redact } from '@/together/debugLog';
+import { redact, togetherLog } from '@/together/debugLog';
 import { commitRelay, relayChangedElsewhere, relayInUse, relayOn, relaySecrets, relayServersFor, relaySettingsOf, relayStale, resetRelayForTests, setRelayForm, setRelayOn, subscribeRelay } from '@/together/relay/relay';
 import { relayFormOf } from '@/together/relay/relayForm';
 
@@ -171,6 +171,14 @@ describe('one relay setting, shown in Settings and in the Listen together popup'
     relaySettingsOf(lib).saveRelay(saved);
     return { lib, form: relayFormOf(lib), servers: relayServersFor(lib) };
   };
+  it('the debug log says when it was switched, and nothing of what is saved', () => {
+    start(GOOD);
+    const add = vi.spyOn(togetherLog, 'add');
+    setRelayOn(false);
+    setRelayOn(true);
+    expect(add.mock.calls).toEqual([['app', 'relay server switched', { on: false, saved: true }], ['app', 'relay server switched', { on: true, saved: true }]]);
+    add.mockRestore();
+  });
   it('both places get the same form and the same switch', () => {
     const { lib, form } = start(null);
     expect(relayFormOf(lib)).toBe(form);

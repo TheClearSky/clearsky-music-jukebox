@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Component, lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { useBack } from '@/lib/back';
 import { EFFECTS, EFFECT_IDS, NAME_MAX, NODES_MAX, graphActs, problemOf, type EffectId, type FxGraph } from '@/player/graph/effects';
@@ -15,6 +15,12 @@ import { takeEffects } from './pick';
 import './effects.css';
 
 const GraphCanvas = lazy(() => import('./GraphCanvas'));
+/** The wiring view comes as a file of its own. When that cannot be had (offline, or the page is older than the server), the list does. */
+class CanvasOr extends Component<{ instead: ReactNode; children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+  static getDerivedStateFromError = () => ({ failed: true });
+  override render = () => (this.state.failed ? this.props.instead : this.props.children);
+}
 const OwnerEffects = lazy(() => import('@/together/ui/session/OwnerPanel').then((m) => ({ default: m.OwnerEffects })));
 
 let root: Root | null = null;
@@ -174,9 +180,18 @@ function AdvancedEffects({ onClose, whose }: { onClose: () => void; whose?: stri
         </p>
       </div>
       {wide ? (
-        <Suspense fallback={<p className="ae-wait">Opening the editor…</p>}>
-          <GraphCanvas graph={g} onChange={put} adder={adder} />
-        </Suspense>
+        <CanvasOr
+          instead={
+            <>
+              <p className="ae-wait" role="status">The wiring view could not load. The list works without it.</p>
+              <EffectList graph={g} onChange={put} />
+            </>
+          }
+        >
+          <Suspense fallback={<p className="ae-wait">Opening the editor…</p>}>
+            <GraphCanvas graph={g} onChange={put} adder={adder} />
+          </Suspense>
+        </CanvasOr>
       ) : (
         <EffectList graph={g} onChange={put} />
       )}

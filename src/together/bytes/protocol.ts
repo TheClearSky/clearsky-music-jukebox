@@ -14,6 +14,9 @@ import { blockCount, MAX_BLOCK, MAX_BLOCKS, MIN_BLOCK } from './blocks';
  *   receiver -> owner   bx.cancel  { req }
  *   owner -> receiver   bx.done    { req }                         every frame of the request was queued
  *   either way          bx.err     { req?, sid?, why }
+ *   receiver -> owner   bx.lite    { sid, kbps }                   "have you a lighter copy of this song?" (it makes one; light/shelf.ts)
+ *   owner -> receiver   bx.lited   { sid, kbps, is, why? }         wait / ready (fetched under the id `l<kbps>-<sid>`) / no
+ *   owner -> receiver   bx.pace    { line }                        is it your line that holds the bytes back? (every 2 s while they go)
  *   receiver -> any     bx.have    { sid, runs: [[a, b), ...] }    verified blocks (for the planner / swarm-lite later)
  *
  * Same style as M12 (src/together/protocol.ts): zod, a size cap per message, anything malformed is dropped.
@@ -67,8 +70,14 @@ export const HaveSchema = z.object({
   sid,
   runs: z.array(z.tuple([z.number().int().min(0), z.number().int().min(0)])).max(1000),
 });
+const kbps = z.union([z.literal(64), z.literal(48)]);
+export const LiteSchema = z.object({ t: z.literal('lite'), v: z.literal(1), sid, kbps });
+export const LitedSchema = z.object({ t: z.literal('lited'), v: z.literal(1), sid, kbps, is: z.enum(['wait', 'ready', 'no']), why: z.string().max(60).optional() });
+export const PaceSchema = z.object({ t: z.literal('pace'), v: z.literal(1), line: z.boolean() });
+export type LightAsk = z.infer<typeof LiteSchema>;
+export type LightReply = z.infer<typeof LitedSchema>;
 
-export const ByteMessageSchema = z.union([MetaSchema, ManifestSchema, GetSchema, PrioSchema, CancelSchema, DoneSchema, ErrSchema, HaveSchema]);
+export const ByteMessageSchema = z.union([MetaSchema, ManifestSchema, GetSchema, PrioSchema, CancelSchema, DoneSchema, ErrSchema, HaveSchema, LiteSchema, LitedSchema, PaceSchema]);
 export type ByteMessage = z.infer<typeof ByteMessageSchema>;
 export type GetMessage = z.infer<typeof GetSchema>;
 export type ManifestMessage = z.infer<typeof ManifestSchema>;

@@ -106,9 +106,9 @@ function hearParts(a: SongAnalysis, f: FrameFeatures, st: StructureResult, bars:
   const drop = a.drops.find((d) => d.conf >= 0.5);
   a.entry = drop ? { time: drop.time, kind: 'drop', conf: drop.conf } : a.chorusEntry !== null ? { time: a.chorusEntry, kind: 'chorus', conf: 0.5 } : { time: 0, kind: 'start', conf: 0 };
   if (!h.catchy) return;
-  const { from, to, hook } = h.catchy;
+  const { from, to, hook, first } = h.catchy;
   a.hook = { start: start[hook], end: at(hook + 4), conf: 0.7 };
-  a.catchy = { all: [start[from]], ends: { all: start[to] } };
+  a.catchy = { all: [start[from]], ends: { all: start[to] }, first: [at(first.from), at(first.to)] };
 }
 
 /** True when the tracked beats are faster than 135 BPM and alternate strong / weak (ratio over 1.5). */

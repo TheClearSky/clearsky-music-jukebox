@@ -4,6 +4,7 @@ import { fileURLToPath, URL } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { pwaShell } from './scripts/pwaShell';
 
 const APP = 'clearsky-music-jukebox';
 
@@ -93,7 +94,7 @@ export default defineConfig({
   // GitHub Pages serves the app from https://theclearsky.github.io/clearsky-music-jukebox/.
   // Routes live in the URL hash, so a deep link never asks Pages for a path it does not have.
   base: `/${APP}/`,
-  plugins: [react(), tailwindcss(), bundledLicenses()],
+  plugins: [react(), tailwindcss(), bundledLicenses(), pwaShell()],
   // 2026-12-21: which build this page runs, so devices of a session can tell an older one (together/wire.ts).
   define: { 'import.meta.env.VITE_BUILD': JSON.stringify(new Date().toISOString().slice(0, 16)) },
   // (the browser tests write their traces while they run, .html files among them: each one reloaded the page under test)

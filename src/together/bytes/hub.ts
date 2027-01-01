@@ -17,6 +17,8 @@ export type HubOptions = ServerOptions & FetcherOptions & {
   cache: SessionCache;
   /** Preferred channel order for a member (the room's `routeTo`); the first open one is used. */
   order?: (member: string) => string[];
+  /** Lighter copies (light/): a listener asks, its owner answers, the owner says what holds the bytes back. */
+  onLight?: (member: string, m: Extract<ByteMessage, { t: 'lite' | 'lited' | 'pace' }>) => void;
 };
 
 export class ByteHub {
@@ -39,6 +41,7 @@ export class ByteHub {
         },
         sendOn: (key, m) => this.sendOn(key, m),
         isOpen: (member) => !!this.channelOf(member),
+        keyOf: (member) => this.channelOf(member)?.key ?? null,
       },
       opts,
     );
@@ -68,6 +71,12 @@ export class ByteHub {
     return open[open.length - 1];
   }
 
+  /** To a member, over its own channel. False: there is none. */
+  sendTo(member: string, m: ByteMessage): boolean {
+    const p = this.channelOf(member);
+    return !!p && this.sendOn(p.key, m);
+  }
+
   hasPeer(key: string) {
     return this.peers.has(key);
   }
@@ -95,6 +104,7 @@ export class ByteHub {
         const m = parseByteMessage(data);
         if (!m) return void this.dropped++;
         if (m.t === 'meta' || m.t === 'get' || m.t === 'prio' || m.t === 'cancel') this.server.handle(key, m);
+        else if (m.t === 'lite' || m.t === 'lited' || m.t === 'pace') this.opts.onLight?.(member, m);
         else this.fetcher.onMessage(member, m, key);
         return;
       }

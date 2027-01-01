@@ -3,6 +3,7 @@ import type { Channel, PeerRoom } from '@theclearsky/easy-peer-room';
 import { deriveView, type GuestState, type Role, type TogetherView } from './model';
 import { togetherLog } from './debugLog';
 import type { LogMsg } from './logShare';
+import type { Talk, TalkMsg } from './talk';
 import type { TabClaim } from './tabs';
 import type { SessionBytes } from './bytes/attach';
 import type { SessionLibrary } from './library/attach';
@@ -124,6 +125,8 @@ type LiveBase = {
     ver: Channel<Ver>;
     /** Everyone's debug log (logShare.ts). */
     log: Channel<LogMsg>;
+    /** What the people write to each other (talk.ts). */
+    talk: Channel<TalkMsg>;
     now: Channel<NowMessage>;
     cover: Channel<CoverMessage>;
     lyrics: Channel<LyricsMessage>;
@@ -135,6 +138,7 @@ type LiveBase = {
     ask: Channel<AskMessage>;
     answer: Channel<AnswerMessage>;
   };
+  talk?: Talk;
   offs: (() => void)[];
   timers: ReturnType<typeof setInterval>[];
   hostId: string | null;

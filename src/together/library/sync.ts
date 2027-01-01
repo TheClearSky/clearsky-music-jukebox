@@ -75,6 +75,18 @@ const QUEUE_BURST = 60_000, QUEUE_RATE = 4000;
 const sidOf = (tl: Timeline | null) => tl?.row?.src[0]?.sid ?? null;
 /** A seek that lands further off than this (s) is re-aimed once (knob syncReaimAbove). */
 const REAIM_ABOVE_S = 0.2;
+/** 2027-01-01 "the session sounds too noisy": a phone's sound ran 15-26 % too fast while its screen was off, and was
+ * stretched and jumped back 11 times a minute. When this many jumps in this time did not help, the device is left
+ * alone: no stretching, and a jump only when it is this far off. It ends after a quiet minute, when the screen is on again, and
+ * with the host's next word (a jump, a song): a fault that is still there shows again soon. */
+const CALM_JUMPS = 3;
+const CALM_WITHIN_MS = 30_000;
+const CALM_MS = 60_000;
+const CALM_TUNING = { seekAbove: 3, seekCooldownMs: 10_000 };
+/** A sound that is 4-10 % too fast never jumps often: slowing it down hides most of it, and goes on for ever. With the screen off,
+ * slowed down by so many seconds within this time and not half of that nearer: left alone as well. */
+const SLOWED_S = 0.4;
+const SLOWED_WITHIN_MS = 12_000;
 
 /* ════════════════════ the follower (every device) ════════════════════ */
 export type FollowerDeps = {
@@ -92,6 +104,8 @@ export type FollowerDeps = {
   knobs: Knobs;
   log: Log;
   canFollow: () => boolean;
+  /** The page is not on the screen. */
+  hidden?: () => boolean;
   /** This device starts on Local (a reload). */
   local?: boolean;
   /* WP-G (all optional) */
@@ -166,6 +180,29 @@ export function createFollower(d: FollowerDeps) {
   };
   let idleDone = false;
   const lead = new SeekLead();
+  let jumps: number[] = [];
+  let calmUntil = -Infinity;
+  const jumped = (now: number) => {
+    jumps = [...jumps.filter((t) => now - t < CALM_WITHIN_MS), now];
+    if (now < calmUntil) calmUntil = now + CALM_MS;
+    else if (jumps.length >= CALM_JUMPS) {
+      calmUntil = now + CALM_MS;
+      d.log('sync: jumping does not help here, left alone for a while', { jumps: jumps.length });
+    }
+  };
+  const calmOver = () => ((calmUntil = -Infinity), (jumps = []), (slowed = null));
+  let wasHidden = false;
+  /** Slowed down since `since`, when it was `from` ahead: by `by` seconds until `at`. */
+  let slowed: { since: number; at: number; from: number; by: number } | null = null;
+  function slowingHelps(drift: number, factor: number, rate: number, now: number): boolean {
+    if (!slowed || now - slowed.at > 3000 || now - slowed.since > SLOWED_WITHIN_MS) return (slowed = { since: now, at: now, from: drift, by: 0 }), true;
+    slowed.by += ((1 - factor) * rate * (now - slowed.at)) / 1000;
+    slowed.at = now;
+    if (slowed.by < SLOWED_S) return true;
+    const helps = slowed.from - drift >= slowed.by / 2;
+    slowed = null;
+    return helps;
+  }
   let lastState: FollowState | null = null;
   let lastReport = -1e9;
   let lastDrift: number | null = null;
@@ -293,6 +330,9 @@ export function createFollower(d: FollowerDeps) {
   }
 
   function tick() {
+    const hidden = d.hidden?.() ?? false;
+    if (wasHidden && !hidden) calmOver();
+    wasHidden = hidden;
     const p = d.player();
     if (!p || !cur) return;
     if (following() && p.inSession()) goOn();
@@ -385,7 +425,8 @@ export function createFollower(d: FollowerDeps) {
       return report('waiting');
     }
     if (local < settleUntil) return report(m.paused ? 'loading' : 'playing');
-    const tuning = tuningFor(m.keepPitch, d.knobs);
+    const calm = local < calmUntil;
+    const tuning = { ...tuningFor(m.keepPitch, d.knobs), ...(calm ? CALM_TUNING : {}) };
     const c = decide({ tl: cur, hostNow, position: m.t, playing: !m.paused, duration: m.duration, nudging, lastSeekAt, localNow: local, offsetSec: off, seekLead: lead.value, tuning });
     if ('drift' in c) {
       lastDrift = c.drift;
@@ -397,7 +438,7 @@ export function createFollower(d: FollowerDeps) {
       const reaimAbove = typeof d.knobs.syncReaimAbove === 'number' && d.knobs.syncReaimAbove >= 0 ? d.knobs.syncReaimAbove : REAIM_ABOVE_S;
       // Landed far off (it waited for bytes, usually): they are here now, so one more seek lands where the room is in a
       // moment instead of a ~10 s nudge. That miss says nothing about this device's seek time: only the re-aim teaches.
-      if (!reaiming && reaimAbove > 0 && Math.abs(c.drift) >= reaimAbove) {
+      if (!calm && !reaiming && reaimAbove > 0 && Math.abs(c.drift) >= reaimAbove) {
         const end = m.duration > 0 ? m.duration - END_MARGIN_S : Infinity;
         const to = Math.min(end, Math.max(0, expectedPos(cur, hostNow) + off * rate + lead.value * rate));
         if (!canJump(cur, m.t, to, m.duration)) return (afterSeek = local - 601), report('playing');
@@ -409,23 +450,36 @@ export function createFollower(d: FollowerDeps) {
         reaiming = true;
         stats.seeks++;
         stats.reaims++;
+        if (c.drift > 0) jumped(local); // (behind = it waited for bytes: no sign of a wrong clock)
         d.log('sync: re-aim', { driftMs: Math.round(c.drift * 1000), leadMs: Math.round(lead.value * 1000) });
         return report('playing');
       }
       lead.observe(c.drift); // a seek's landing teaches the seek lead
       reaiming = false;
       // Landed inside the dead band: close the rest now, or this device would sit up to 50 ms off for the whole song.
-      if (c.kind === 'none' && !nudging && Math.abs(c.drift) > tuning.settle) {
+      if (!calm && c.kind === 'none' && !nudging && Math.abs(c.drift) > tuning.settle) {
         nudging = true; // the next tick nudges down to the settle point (hysteresis)
         stats.nudges++;
         return report('playing');
       }
     }
+    if (c.kind !== 'nudge' || c.drift <= 0 || !hidden) slowed = null;
     switch (c.kind) {
       case 'none':
         if (nudging) (p.setNudge(1), (nudging = false));
         break;
       case 'nudge':
+        if (calm) {
+          if (nudging) (p.setNudge(1), (nudging = false));
+          break;
+        }
+        if (hidden && c.drift > 0 && !slowingHelps(c.drift, c.factor, rate, local)) {
+          calmUntil = local + CALM_MS;
+          d.log('sync: slowing down does not help here, left alone for a while', { driftMs: Math.round(c.drift * 1000) });
+          p.setNudge(1);
+          nudging = false;
+          break;
+        }
         if (!nudging) stats.nudges++;
         p.setNudge(c.factor);
         nudging = true;
@@ -441,6 +495,7 @@ export function createFollower(d: FollowerDeps) {
         reaiming = false;
         settleUntil = local + SETTLE_MS;
         stats.seeks++;
+        if (c.drift > 0) jumped(local); // (see above)
         d.log('sync: hard seek', { driftMs: Math.round(c.drift * 1000), leadMs: Math.round(lead.value * 1000) });
         break;
       case 'play':
@@ -491,6 +546,7 @@ export function createFollower(d: FollowerDeps) {
       }
       cancelPending();
       lateSince = null;
+      calmOver();
       cur = tl;
       applyRoute(tl);
       lastState = null; // tell the host at once what this device does with the new timeline
@@ -1453,6 +1509,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     knobs,
     log,
     canFollow: () => isHost || knobs.syncFollow !== false,
+    hidden: () => typeof document !== 'undefined' && document.visibilityState === 'hidden',
     local: o.local,
     ...(isHost
       ? {}

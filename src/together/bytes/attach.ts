@@ -6,10 +6,14 @@ import { heldAhead, type Held } from '../library/lifecycle';
 import { readKnobs } from './flag';
 import { ByteHub } from './hub';
 import { opfsSpill, spillBudgetFor, wipeSpillDir } from './opfs';
-import { bytesAt, secondsTo } from './oggIndex';
+import { bytesAt, secondsOf, secondsTo } from './oggIndex';
 import { newSid } from './protocol';
 import { mediaUrlFor, serveToServiceWorker, swControls, type ByteProvider, type MediaSource_ } from './swBridge';
 import { webmView, type WebmView } from './virtualWebm';
+import { lightStore } from '../light/store';
+import { LightListener, type LightSong } from '../light/listener';
+import { Shelf } from '../light/shelf';
+import { canEncode, encodeLight, isPhone, LIGHT_MIME, LONGEST_S, NoCopy } from '../light/encode';
 
 /**
  * M13 WP-A + WP-B wired to a Listen-together room (only when the session-library flag is on; session.ts imports this
@@ -35,6 +39,25 @@ const VIEW = 'view-';
 /** Tried with Chromium only (2026-12-30). Everywhere else the file is played as it is. */
 const canView = () => typeof navigator !== 'undefined' && /\bChrom(e|ium)\//.test(navigator.userAgent) && document.createElement('audio').canPlayType('audio/webm; codecs="opus"') !== '';
 
+/** The level a page had, for its reload. */
+const LEVEL_KEY = 'jb.light';
+/** All lighter copies an owner keeps at once (a four-minute song takes about 2 MB). */
+const COPIES_MAX = 64 * 1024 * 1024;
+const COPIES_MAX_PHONE = 20 * 1024 * 1024;
+const readLevel = () => {
+  try {
+    const n = Number(sessionStorage.getItem(LEVEL_KEY));
+    return n === 64 || n === 48 ? n : 0;
+  } catch {
+    return 0;
+  }
+};
+/** A moment in which this page has nothing to do (at the latest after some seconds: a hidden page has few such moments). */
+const idle = async (careful: boolean) => {
+  if (careful) await new Promise((r) => setTimeout(r, 1500)); // (the song that has just started first)
+  if (typeof requestIdleCallback === 'function') await new Promise<void>((r) => requestIdleCallback(() => r(), { timeout: 4000 }));
+};
+
 type Log = (event: string, data?: Record<string, unknown>) => void;
 
 export type SessionBytes = {
@@ -42,7 +65,8 @@ export type SessionBytes = {
   /** Offer a file this device has (returns its manifest; the sid is new unless given; block = verified block size). */
   offer(blob: Blob, mime: string, sid?: string, block?: number): Promise<Manifest>;
   /** WP-C: offer a file with a manifest made already (the share pass hashes blocks and the whole file at once). */
-  offerWith(blob: Blob, manifest: Manifest): void;
+  /** `ms`: how long it is (without it no lighter copy is made of it). */
+  offerWith(blob: Blob, manifest: Manifest, ms?: number): void;
   /** WP-C: stop offering a song (unshared or refused): later requests for it get `withdrawn`. */
   withdraw(sid: string): void;
   /** M13 WP-G: this device's shared files are all back (or known to be gone) after a reload: answer what waited. */
@@ -55,6 +79,10 @@ export type SessionBytes = {
   onOwn(h: { serve: (sid: string) => void; bad: (sid: string, why: 'read' | 'changed') => void } | null): void;
   /** Start receiving a song from `owner` (gets the manifest). */
   open(sid: string, owner: string): Promise<Manifest>;
+  /** Which copy of a song this device fetches and plays (light/). `whole`, `kept` and `complete` are always about the song as it is. */
+  readonly light: LightListener;
+  /** A song starts: the id to play it under, its lighter copy when that is what it plays in. Null: as it is. */
+  lightFor(x: LightSong): Promise<string | null>;
   /** The URL to play a session song from (SW URL, or a Blob URL fallback). */
   mediaUrl(sid: string): Promise<MediaSource_>;
   /** The player gave up on the view of this song: from now on the file as it is. False: it was not a view. */
@@ -92,9 +120,62 @@ export async function attachSessionBytes(room: PeerRoom, log: Log, opts: { /** t
     sendIndex: knobs.virtualView ?? true,
     keepWaiting: true, // (the synced session decides for a waiting song)
     verifyOwn: knobs.ownVerify ?? true,
-    onServe: (sid) => own?.serve(sid),
+    onServe: (sid) => (shelf.used(sid), own?.serve(sid)),
+    onRead: (sid) => shelf.used(sid),
     onBad: (sid, why) => own?.bad(sid, why),
     log,
+    onBytes: (n, at) => light.meter.frame(n, at),
+    onRest: () => light.meter.pause(),
+    onLight(member, m) {
+      if (m.t === 'lite') shelf.ask(member, m.sid, m.kbps);
+      else if (m.t === 'lited') light.onReply(m, member);
+      else if (hub.fetcher.asking(member)) light.onPace(m.line);
+    },
+  });
+  const careful = isPhone();
+  const lengths = new Map<string, number>();
+  /** This device as an owner: the lighter copies of its songs. */
+  const shelf = new Shelf({
+    song: (sid) => (owned.has(sid) ? { blob: owned.get(sid)!, sec: lengths.get(sid) ?? 0 } : null),
+    can: canEncode,
+    make: (blob, kbps, sec, signal) => encodeLight(blob, kbps, sec, { careful, signal }).catch((e: unknown) => Promise.reject(e instanceof NoCopy ? e : new NoCopy('the browser could not do it'))),
+    offer: (id, copy) => hub.server.offer(id, copy, LIGHT_MIME),
+    withdraw: (id) => hub.server.withdraw(id),
+    tell: (member, m) => void hub.sendTo(member, m),
+    idle: () => idle(careful),
+    longest: LONGEST_S,
+    budget: careful ? COPIES_MAX_PHONE : COPIES_MAX,
+    log,
+    now: () => performance.now(),
+  });
+  const oggPlays = typeof document !== 'undefined' && document.createElement('audio').canPlayType?.('audio/ogg; codecs="opus"') !== '';
+  /** This device as a listener. */
+  const light = new LightListener({
+    tell: (owner, m) => hub.sendTo(owner, m),
+    canPlay: () => oggPlays,
+    quality: () => lightStore.get().quality,
+    here(id) {
+      const m = hub.fetcher.manifest(id), st = hub.fetcher.stats(id);
+      return { bytes: m ? Math.min(m.size, cache.held(id).length * m.block) : 0, complete: cache.complete(id), failed: !!st?.failed, gone: !!st?.gone };
+    },
+    routed: (sid) => hub.fetcher.routed(sid),
+    async open(id, owner) {
+      const m = await hub.fetcher.open(id, owner, true), x = hub.fetcher.index(id);
+      return { size: m.size, mime: m.mime, ms: x && secondsOf(x) * 1000 };
+    },
+    giveUp: (id) => hub.fetcher.giveUp(id),
+    forget: (id) => (views.delete(id), hub.fetcher.drop(id)),
+    log,
+    now: () => performance.now(),
+    saved: opts.resumed ? readLevel() : 0,
+    save(l) {
+      try {
+        sessionStorage.setItem(LEVEL_KEY, String(l));
+      } catch {
+        // (only for a reload)
+      }
+    },
+    told: () => lightStore.playing(light.playing()),
   });
   let own: Parameters<SessionBytes['onOwn']>[0] = null;
   let holdTimer: ReturnType<typeof setTimeout> | undefined;
@@ -211,11 +292,13 @@ export async function attachSessionBytes(room: PeerRoom, log: Log, opts: { /** t
       owned.set(sid, blob);
       return m;
     },
-    offerWith(blob, manifest) {
+    offerWith(blob, manifest, ms) {
+      if (ms) lengths.set(manifest.sid, ms / 1000);
       hub.server.offerWith(blob, manifest);
       owned.set(manifest.sid, blob);
     },
     withdraw(sid) {
+      shelf.drop(sid);
       hub.server.withdraw(sid);
       owned.delete(sid);
     },
@@ -224,12 +307,14 @@ export async function attachSessionBytes(room: PeerRoom, log: Log, opts: { /** t
       hub.server.release();
     },
     route(sid, owner, wire) {
+      if (wire !== sid) light.rerouted(sid);
       const mine = owner === room.me ? owned.get(wire) : undefined;
       if (mine) hub.fetcher.adopt(sid, mine);
       else if (owner !== room.me) hub.fetcher.route(sid, owner, wire);
     },
     held(sid, posSec, durSec) {
       if (owned.has(sid)) return { ahead: Math.max(0, durSec - posSec), toEnd: true };
+      sid = light.idOf(sid);
       const m = hub.fetcher.manifest(sid);
       const x = hub.fetcher.index(sid);
       if (m && x) {
@@ -242,15 +327,20 @@ export async function attachSessionBytes(room: PeerRoom, log: Log, opts: { /** t
     },
     onOwn: (h) => void (own = h),
     open: (sid, owner) => hub.fetcher.open(sid, owner),
+    light,
+    lightFor: (x) => light.start(x),
     mediaUrl: (sid) => mediaUrlFor(swControls() && viewOf(sid) ? VIEW + sid : sid, provider),
     plain(sid) {
-      if (!views.get(sid)) return false;
-      views.set(sid, null);
+      const id = light.idOf(sid);
+      // (a copy that could not go on: the song as it is, from the same place)
+      if (id !== sid && (!views.get(id) || hub.fetcher.stats(id)?.failed)) return light.refuse(sid), true;
+      if (!views.get(id)) return false;
+      views.set(id, null);
       log('bytes: the view did not play', { sid: sid.slice(0, 6) });
       return true;
     },
     headFor(sid, sec) {
-      const x = hub.fetcher.index(sid);
+      const x = hub.fetcher.index(light.idOf(sid));
       return x && bytesAt(x, sec)[1];
     },
     whole: (sid) => provider.whole(sid),
@@ -271,7 +361,7 @@ export async function attachSessionBytes(room: PeerRoom, log: Log, opts: { /** t
     stats() {
       const songs: Record<string, unknown> = {};
       for (const sid of [...owned.keys()]) songs[sid] = { owned: true };
-      return { cache: cache.stats(), server: hub.server.stats(), peers: hub.peerList(), dropped: hub.dropped, sw: swControls(), spill: !!spill, songs };
+      return { cache: cache.stats(), server: hub.server.stats(), light: light.stats(), copies: shelf.stats(), peers: hub.peerList(), dropped: hub.dropped, sw: swControls(), spill: !!spill, songs };
     },
     complete: (sid) => cache.complete(sid),
     kept: (sid) => cache.whole(sid),
@@ -289,6 +379,8 @@ export async function attachSessionBytes(room: PeerRoom, log: Log, opts: { /** t
       clearInterval(scanTimer);
       clearTimeout(holdTimer);
       own = null;
+      shelf.end();
+      lightStore.playing(0);
       for (const off of offs) off();
       ping.close();
       offSw();

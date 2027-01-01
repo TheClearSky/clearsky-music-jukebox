@@ -54,5 +54,14 @@ export function matchRows(rows: readonly RowView[], q: string): RowView[] {
 
 /** Songs in one message at most. */
 export const PLAY_MAX = CTL_SIDS;
+/** How much of a song is here, or of its lighter copy when more of that is here (`copies`: the ids of those). */
+export type Here = { share: number; light: boolean };
+type Stats = { complete: boolean; held: number; blocks: number | null } | null | undefined;
+export const shareOf = (st: Stats): number | null => (st?.blocks ? (st.complete ? 1 : Math.min(1, st.held / st.blocks)) : null);
+export function arrivingOf(song: Stats, copies: readonly Stats[]): Here | null {
+  const own = shareOf(song), copy = Math.max(-1, ...copies.map((c) => shareOf(c) ?? -1));
+  return copy > (own ?? -1) ? { share: copy, light: true } : own === null ? null : { share: own, light: false };
+}
+export const hereWords = (x: Here | null): string => (x?.share === 1 ? (x.light ? ' · lighter copy here' : ' · here') : arrivedWords(x?.share ?? null));
 /** The quiet words after the artist: how much of the playing song is here. Nothing once it is whole. */
 export const arrivedWords = (share: number | null): string => (share === null || share >= 1 ? '' : share <= 0 ? ' · getting it' : ` · ${Math.floor(share * 100)} % here`);

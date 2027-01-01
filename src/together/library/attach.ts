@@ -1,4 +1,6 @@
 import type { PeerRoom } from '@theclearsky/easy-peer-room';
+import { lightId } from '../light/shelf';
+import { arrivingOf, shareOf, type Here } from './sessionRows';
 import { folderPermission } from '@theclearsky/easy-folder-management-ui';
 import type { Track } from '@/library/model';
 import { searchTracks, trackId } from '@/library/search';
@@ -90,6 +92,8 @@ export type SessionLibrary = {
   may(p: LibPower): boolean;
   /** How much of a song's bytes is here (0..1), null when nothing of it was fetched (or it is this device's own). */
   arrived(sid: string): number | null;
+  /** What is here of it to play: the same, or its lighter copy (`light`) when more of that is here. Only for the screen: a copy is never given on or kept. */
+  arriving(sid: string): Here | null;
   /** "Keep a copy" (Q8 B): the whole original file, checked against the row. Throws KeepError. */
   keepCopy(sid: string, onProgress?: (share: number) => void): Promise<KeptFile>;
   /** Song bytes received / sent by this device in this session. */
@@ -807,7 +811,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       m.manifest = made;
     }
     m.state = 'ready';
-    bytes?.offerWith(f, m.manifest);
+    bytes?.offerWith(f, m.manifest, m.row.ms);
     announceDue = true;
   }
   bytes?.onOwn({
@@ -1348,7 +1352,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       }
       const p = await prepareShare(x, { ref: sndRef, ver: sndVer }, typeof knobs.blockBytes === 'number' ? knobs.blockBytes : undefined, undefined, typeof knobs.wholeHashMemMax === 'number' ? knobs.wholeHashMemMax : undefined);
       if (by && by !== me()) p.row.by = by;
-      bytes?.offerWith(x.blob, p.manifest);
+      bytes?.offerWith(x.blob, p.manifest, p.row.ms);
       mine.set(p.row.sid, { row: p.row, blob: x.blob, key: keyOfRow(p.row), manifest: p.manifest, ref: x.ref ?? null, mod: (x.blob as Partial<File>).lastModified ?? 0, state: 'ready', ok: false, checkedAt: now() });
       out.hashMs.push(p.hashMs);
       rows.push(p.row);
@@ -1472,8 +1476,11 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     shared: () => new Map([...mine.values()].filter((m) => m.ok).map((m) => [localKey(m.key), m.row.sid])),
     may: (p) => isHost || !!(p === 'P10' ? head?.p10 : head?.p11),
     arrived(sid) {
-      const st = mine.has(sid) ? null : bytes?.hub.fetcher.stats(sid);
-      return st && st.blocks ? (st.complete ? 1 : Math.min(1, st.held / st.blocks)) : null;
+      return mine.has(sid) ? null : shareOf(bytes?.hub.fetcher.stats(sid));
+    },
+    arriving(sid) {
+      const of = (id: string) => bytes?.hub.fetcher.stats(id);
+      return mine.has(sid) ? null : arrivingOf(of(sid), [of(lightId(sid, 64)), of(lightId(sid, 48))]);
     },
     async keepCopy(sid, onProgress) {
       const row = rowWithSource(api.list().rows, sid);
@@ -1741,7 +1748,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     // (its own file, or its own copy of the song, is still being read again: a moment after a reload)
     waitFor: (sid, hash) => (mine.has(sid) ? !mine.get(sid)!.blob : !ownCopy(sid, hash) && !!ownCopy(sid, hash, (m) => m.state === 'pending' && !m.blob)),
     retry: (sid) => play.retry(sid),
-    canFetch: (sid) => !!bytes?.hub.fetcher.reachable(sid),
+    canFetch: (sid) => !!bytes?.hub.fetcher.reachable(bytes.light?.idOf(sid) ?? sid),
   };
   /** How fast a song goes by its adder's effects: the timeline needs it also while this device is on Local. */
   const speedOf = (row: LibRow): number | null => {
@@ -1752,23 +1759,31 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     return s ? rateTarget({ on: s.on !== false, speed: Number(s.speed) || 1, keepPitch: s.keepPitch }).rate : null;
   };
   /** Host, Catchy mode: where a song's catchy part is: from this device's own file, else from a device that has it. */
-  const parts = new Map<string, { m: SongMap | null; next: number }>();
-  const sharedParts = new WeakMap<SongAnalysis, SongMap>();
+  const parts = new Map<string, { a: SongAnalysis | null; next: number }>();
+  // (by this host's choice, strongest or first time: another choice counts at once)
+  const madeParts = new WeakMap<SongAnalysis, { which: string; m: SongMap }>();
+  const partOf = (a: SongAnalysis): SongMap => {
+    const which = prefs.get().catchyWhich, had = madeParts.get(a);
+    if (had?.which === which) return had.m;
+    const m = catchyPart(a, which);
+    madeParts.set(a, { which, m });
+    return m;
+  };
   const catchyOf = (row: LibRow): SongMap | null => {
     const own = ownSong(row.key);
     if (!own) {
       const a = sharedInfo.get(row.key)?.a;
       if (a?.catchy === undefined) return (info.fetch({ sid: row.src[0].sid, key: row.key }), null);
-      return sharedParts.get(a) ?? (sharedParts.set(a, catchyPart(a)), sharedParts.get(a)!);
+      return partOf(a);
     }
     const have = parts.get(row.key);
     if (!have || Date.now() > have.next) {
-      const put = (m: SongMap | null, ms: number) => void parts.set(row.key, { m, next: Date.now() + ms });
-      put(have?.m ?? null, 10_000);
-      import('@/analysis/analysisService').then((s) => s.analysisOf(own)).then((a) => put(a ? catchyPart(a) : null, a ? (a.rough ? 3000 : 600_000) : a === null ? 3000 : 15_000)).catch(() => {});
+      const put = (a: SongAnalysis | null, ms: number) => void parts.set(row.key, { a, next: Date.now() + ms });
+      put(have?.a ?? null, 10_000);
+      import('@/analysis/analysisService').then((s) => s.analysisOf(own)).then((a) => put(a || null, a ? (a.rough ? 3000 : 600_000) : a === null ? 3000 : 15_000)).catch(() => {});
       if (parts.size > 100) parts.delete(parts.keys().next().value!);
     }
-    return have?.m ?? null;
+    return have?.a ? partOf(have.a) : null;
   };
   const sync: SessionSync = attachSessionSync({ room, isHost, rows: rowsNow, me, nameOf, knobs, log, life, local: opts.local, speedOf, catchy: catchyOf });
   if (sync) {
@@ -1798,21 +1813,28 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     let spent: { at: number; n: number }[] = [];
     const tried = new Map<string, number>();
     let from: { sid: string; sec: number } | null = null;
+    /** A slow line: the songs that come now, in the copy they will play in (light/). The others wait. */
+    let near: ReadonlySet<string> | null = null;
+    const none = { size: 0, here: 0, over: true };
+    const cannot = (sid: string, src: LibSource | undefined) => !src || (src.away && src.held?.share !== 1) || src.held?.owner === me() || (stuck.get(sid) ?? 0) > Date.now() || src.owner === me() || !!api.ownBlob(sid, src.hash) || !!play.blocked(src);
     const have = (sid: string): AheadHave => {
       const src = rowWithSource(api.list().rows, sid)?.src[0];
-      const none = { size: 0, here: 0, over: true };
-      if (!src || (src.away && src.held?.share !== 1) || src.held?.owner === me() || (stuck.get(sid) ?? 0) > Date.now() || src.owner === me() || api.ownBlob(sid, src.hash) || play.blocked(src)) return none;
-      const st = bytes.hub.fetcher.stats(sid);
+      if (!src || cannot(sid, src)) return none;
+      const row = rowWithSource(api.list().rows, sid)!;
+      // (a slow line: in the copy it will play in; while that is being made, nothing)
+      const id = sid === sync.nowNext().now || !bytes.light ? (bytes.light?.idOf(sid) ?? sid) : near && !near.has(sid) ? null : bytes.light.choose({ sid, owner: src.owner, size: src.size, ms: row.ms });
+      if (!id) return none;
+      const st = bytes.hub.fetcher.stats(id);
       if (st?.failed && Date.now() - (tried.get(sid) ?? 0) < 15_000) return none;
-      const here = bytes.hub.fetcher.headHere(sid);
+      const here = bytes.hub.fetcher.headHere(id);
       const lead = from?.sid === sid ? from.sec : 0; // (Catchy mode: it starts further in)
       const known = bytes.headFor?.(sid, lead + HEAD_S * 1.25 * Math.max(1, speedOf(rowWithSource(api.list().rows, sid)!) ?? 1)) ?? null;
       if (here > 0 && known === null && !heads.has(sid)) {
         heads.set(sid, null);
-        void bytes.hub.cache.get(sid, 0).then((b) => b && heads.set(sid, soundStart(b)), () => {});
+        void bytes.hub.cache.get(id, 0).then((b) => b && heads.set(sid, soundStart(b)), () => {});
       }
-      const row = rowWithSource(api.list().rows, sid)!;
-      return { size: src.size, here, head: known ?? headBytes(src.size, row.ms, heads.get(sid) ?? null, speedOf(row) ?? 1, lead), over: !!st && (st.complete || st.lost || st.full) };
+      const size = id === sid ? src.size : Math.min(src.size, st?.size ?? src.size);
+      return { size, here, head: known ?? headBytes(size, row.ms, heads.get(sid) ?? null, speedOf(row) ?? 1, lead), over: !!st && (st.complete || st.lost || st.full) };
     };
     const look = () => {
       if (ended) return;
@@ -1821,33 +1843,39 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       if (sync.mode() !== 'remote') return bytes.hub.fetcher.ahead(null, null);
       const { next, soon, seen, from: starts } = sync.coming();
       from = starts;
-      const mine = !!src && have(src.sid).over && !bytes.hub.fetcher.stats(src.sid);
+      near = bytes.light?.level() ? new Set([...next.filter((sid) => !cannot(sid, rowWithSource(api.list().rows, sid)?.src[0])).slice(0, 2), ...soon]) : null;
+      near?.forEach(have); // (their copies are asked for now, also while the playing song needs the whole line: making one takes a while)
+      const nowId = src && (bytes.light?.idOf(src.sid) ?? src.sid);
+      const mine = !!src && !bytes.hub.fetcher.stats(nowId!) && have(src.sid).over;
       const now = src ? { sid: src.sid, ...(mine ? { ahead: 0, toEnd: true } : bytes.held(src.sid, line.position, line.row.ms / 1000)), left: Math.max(0, (line.out ?? line.row.ms / 1000) - line.position), lost: !!src.away } : null;
+      bytes.light?.tick(now && !mine ? { sid: now.sid, playing: line!.playing, pos: line!.position, ahead: now.ahead, toEnd: now.toEnd, reach: !now.lost && bytes.hub.fetcher.reachable(nowId!), size: src!.size, ms: line!.row.ms, speed: speedOf(line!.row) ?? 1 } : null);
       spent = spent.filter((x) => Date.now() - x.at < 600_000);
-      const item = planAhead({ now, next: line ? next : [], soon, seen, budget: SEEN_BUDGET - spent.reduce((a, x) => a + x.n, 0), have, save: (navigator as { connection?: { saveData?: boolean } }).connection?.saveData === true, whole: knobs.nextWhole !== false });
+      const item = planAhead({ now, next: line ? next : [], soon, seen, budget: SEEN_BUDGET - spent.reduce((a, x) => a + x.n, 0), have, save: (navigator as { connection?: { saveData?: boolean } }).connection?.saveData === true, whole: knobs.nextWhole !== false, few: !!near });
       const src2 = item && rowWithSource(api.list().rows, item.sid)?.src[0];
+      const id2 = item && (bytes.light?.idOf(item.sid) ?? item.sid);
       if (item && src2) {
-        const n = bytes.hub.fetcher.stats(item.sid)?.bytes ?? 0;
+        const n = bytes.hub.fetcher.stats(id2!)?.bytes ?? 0;
         if (on?.sid !== item.sid) {
           on = { sid: item.sid, bytes: n, at: Date.now() };
           if (item.prio === 3 && !next.includes(item.sid)) spent.push({ at: Date.now(), n: item.bytes ?? 0 });
         } else if (n !== on.bytes) on = { ...on, bytes: n, at: Date.now() };
-        else if (Date.now() - on.at > stuckAfter(!!bytes.hub.fetcher.manifest(item.sid))) stuck.set(item.sid, Date.now() + 15_000);
+        else if (Date.now() - on.at > stuckAfter(!!bytes.hub.fetcher.manifest(id2!))) stuck.set(item.sid, Date.now() + 15_000);
         wayTo(src2);
       } else on = null;
       if (src2 && !tried.has(src2.sid)) void api.soundOf(src2.by ?? src2.owner, SND_NOW); // (the adder's effects are asked for too)
-      if (src2) tried.set(src2.sid, bytes.hub.fetcher.stats(src2.sid)?.failed ? Date.now() : (tried.get(src2.sid) ?? Date.now()));
-      bytes.hub.fetcher.ahead(src?.sid ?? null, item && src2 ? { ...item, source: src2.owner } : null);
+      if (src2) tried.set(src2.sid, bytes.hub.fetcher.stats(id2!)?.failed ? Date.now() : (tried.get(src2.sid) ?? Date.now()));
+      bytes.hub.fetcher.ahead(nowId ?? null, item && src2 ? { ...item, sid: id2!, source: src2.owner, only: id2 !== item.sid } : null);
     };
     // What everybody waits for: the first seconds from the play position on, while this device does not have them.
-    if (bytes.hub?.fetcher) bytes.hub.fetcher.urgent = (sid) => {
+    if (bytes.hub?.fetcher) bytes.hub.fetcher.urgent = (id) => {
+      const sid = bytes.light?.songOf(id) ?? id;
       const line = !ended && sync.mode() === 'remote' ? sync.line() : null;
       if (line?.row.src[0]?.sid !== sid) return null;
-      const m = bytes.hub.fetcher.manifest(sid);
+      const m = bytes.hub.fetcher.manifest(id);
       const dur = line.row.ms / 1000;
       const speed = Math.max(1, speedOf(line.row) ?? 1);
       const h = bytes.held(sid, line.position, dur);
-      return !m || h.toEnd || h.ahead >= URGENT_S * speed ? null : Math.max(bytes.hub.fetcher.index?.(sid) ? 64 * 1024 : 256 * 1024, Math.ceil(((URGENT_S * 1.25 * speed) / Math.max(1, dur)) * m.size));
+      return !m || h.toEnd || h.ahead >= URGENT_S * speed ? null : Math.max(bytes.hub.fetcher.index?.(id) ? 64 * 1024 : 256 * 1024, Math.ceil(((URGENT_S * 1.25 * speed) / Math.max(1, dur)) * m.size));
     };
     // (help only: whatever goes wrong in it never reaches the queue or the player)
     let failed = false;

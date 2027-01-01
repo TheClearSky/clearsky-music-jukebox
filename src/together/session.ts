@@ -5,6 +5,7 @@ import { playerStore, setOthersListen } from '@/player/player';
 import { prefs } from '@/prefs/prefs';
 import { codeKind, deriveView, guestLink, type GuestState, heardPosition, inviteLinkFor, relayHosts, startCode } from './model';
 import { journal, redact, togetherLog } from './debugLog';
+import { createTalk, talk, TALK_CHANNEL, TalkMsgSchema } from './talk';
 import { createLogShare, LOG_CHANNEL, LogMsgSchema, SEND_MS, type LogShare } from './logShare';
 import { readKnobs } from './bytes/flag';
 import { sessionLib } from './sessionLib';
@@ -127,6 +128,7 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
     hello: room.channel(CHANNELS.hello, HelloSchema),
     ver: room.channel(VER_CHANNEL, VerSchema),
     log: sized(room.channel(LOG_CHANNEL, LogMsgSchema)),
+    talk: sized(room.channel(TALK_CHANNEL, TalkMsgSchema)),
     rules: sized(room.channel(M12_CHANNELS.rules, RulesSchema)),
     ask: sized(room.channel(M12_CHANNELS.ask, AskSchema)),
     answer: sized(room.channel(M12_CHANNELS.answer, AnswerSchema)),
@@ -193,8 +195,11 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
     },
   });
   others = share;
+  // The chat (talk.ts). It starts when the room is there: refresh() calls startTalk.
   l.offs.push(l.ch.log.on((m, from) => void share.heard(m, from.memberId)), share.end);
   l.timers.push(setInterval(() => void share.tick(), SEND_MS));
+  l.offs.push(l.ch.talk.on((m, from) => (startTalk(l), l.talk?.heard(m, from.memberId))));
+  l.timers.push(setInterval(() => (startTalk(l), l.talk?.tick()), 1000));
   // wire.ts: a member's version; one that has not been told yet gets this page's in return.
   l.offs.push(
     l.ch.ver.on((v, from) => {
@@ -301,7 +306,7 @@ function refresh() {
   if (l.role === 'guest' && (snap.status.kind === 'ended' || l.hostLeft) && readSaved()) save(null);
   if (snap.status.kind === 'kicked') forgetRoom(); // M13 WP-G: removed = out, also after a reload
   // Over for this device: its queue can go on here (leftover.ts).
-  if (l.role === 'guest' && (snap.status.kind === 'ended' || snap.status.kind === 'kicked' || l.hostLeft)) askLeft(l, snap.status.kind === 'kicked');
+  if (l.role === 'guest' && (snap.status.kind === 'ended' || snap.status.kind === 'kicked' || l.hostLeft)) askLeft(l, snap.status.kind === 'kicked'), l.talk?.end();
   const view = deriveView({
     role: l.role,
     status: snap.status as ViewInputStatus,
@@ -568,6 +573,41 @@ export async function samePerson(old: readonly string[], id: string): Promise<vo
   }
 }
 
+/** The chat of a session begins once the room knows this device (a guest: once it was let in). */
+function startTalk(l: Live) {
+  const snap = l.room.getSnapshot();
+  const me = snap.me.memberId;
+  if (l.talk || live !== l || !snap.room?.members[me]) return;
+  const nameOf = (id: string) => sessionLib.get()?.nameOf(id) || snap.room?.members[id]?.name || 'Someone';
+  let store: Storage | null = null;
+  try {
+    store = sessionStorage;
+  } catch {
+    // no storage: a reload forgets the chat
+  }
+  l.talk = createTalk({
+    room: state.code ?? '',
+    me,
+    store,
+    clock: hostNow,
+    sure: () => l.role === 'host' || (!!l.hostId && l.room.clock(l.hostId).now() !== null),
+    members: () => {
+      const s = l.room.getSnapshot();
+      return live === l && s.room ? Object.keys(s.room.members).filter((id) => id !== me && l.room.routeTo(id).length > 0).map((id) => ({ id, name: s.room?.members[id]?.name || nameOf(id) })) : [];
+    },
+    send: (m, to) => {
+      try {
+        return l.ch.talk.send(m, to);
+      } catch {
+        return false;
+      }
+    },
+    changed: talk.set,
+  });
+  talk.use(l.talk);
+  l.talk.start();
+}
+
 /** Leave (guest) or stop (host). The host's Stop ends the room for everyone (`leave({ end: true })`), so the guest sees
  *  "ended" at once; a guest's leave is a plain leave. */
 export const endSession = (): Promise<void> => closeSession('leave');
@@ -586,6 +626,8 @@ async function closeSession(how: 'leave' | 'silent'): Promise<void> {
       remote.end();
       setRemoteApi(null);
     } else hostRules.endSession();
+    l.talk?.end(how === 'silent');
+    talk.use(null);
     for (const off of l.offs) off();
     for (const t of l.timers) clearInterval(t);
     if (l.role === 'host') setOthersListen(false);

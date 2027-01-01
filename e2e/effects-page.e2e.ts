@@ -347,3 +347,16 @@ test('a change of the wiring makes no click, and a download carries the effects'
   expect(seen.wet).toBeGreaterThan(1.8); // (the repeats after the end are in the file)
   expect(seen.echo).toBeGreaterThan(0.005);
 });
+
+test('wide: the wiring view cannot be loaded (offline, or an old page after a release): the list is there instead', async ({ browser }) => {
+  const { page: p } = await device(browser);
+  await p.route(/GraphCanvas/, (r) => r.abort());
+  await songs(p, [tone(DIR, 'Amber Quay', 280, 60)]);
+  await row(p, 'Amber Quay').click();
+  const page = await open(p);
+  await expect(page.getByText('The wiring view could not load. The list works without it.')).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: 'Echo', exact: true }).click();
+  await expect(page.locator('.ae-list')).toContainText('Echo');
+  await shot(p, 'no-wiring');
+  await p.context().close();
+});

@@ -44,6 +44,7 @@ import { LOADERS } from '@/stage/NowPlayingStage';
 import { LyricsModelSwitch } from '@/lyrics/settings';
 import { understanding } from '@/understand/api';
 import { startUnderstanding } from '@/understand/boot';
+import { InstallKey } from '@/app/installKey';
 import { SoundSettings } from '@/understand/ui/SoundSettings';
 import { ChatSettings } from '@/chat/ui/ChatSettings';
 import { soundView } from '@/understand/ui/view';
@@ -58,6 +59,7 @@ import { nextLen } from '@/player/line';
 import { RemoteEmptyLink } from '@/together/ui/RemoteCard';
 import { setRelayOn } from '@/together/relay/relay';
 import { openRecap } from '@/recap/open';
+import { DebugLogRow } from '@/app/DebugLogRow';
 import { DropRow } from '@/player/drop/DropRow';
 import { RELAY_LABEL, RelayStale, relayWords, useRelayOn } from '@/together/relay/RelaySwitch';
 import '@/proto/variants.css';
@@ -1103,7 +1105,9 @@ export function PrefsPanel() {
         </ul>
         <FolderButtons />
       </section>
+      <InstallKey />
       <p className="px-4 pb-4 text-[11px] text-lilac/70">Everything here stays in this browser. Nothing is uploaded.</p>
+      <DebugLogRow />
       <section>
         <h3 className="px-cap">About this app</h3>
         <p className="text-sm text-lilac">

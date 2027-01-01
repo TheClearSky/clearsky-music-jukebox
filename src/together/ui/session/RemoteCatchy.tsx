@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { formatDuration } from '@/lib/format';
-import { CatchyRow } from '@/player/drop/DropRow';
+import { CatchyRow, WhichPart } from '@/player/drop/DropRow';
 import { prefs } from '@/prefs/prefs';
+import { useTogether } from '../../session';
 import type { SessionLibrary } from '../../library/attach';
 import type { Catchy } from '../../protocol';
 
@@ -30,7 +31,8 @@ export function RemoteCatchy({ lib, may, run }: { lib: SessionLibrary; may: bool
     return () => clearInterval(t);
   }, [lib, now]);
   const set = (catchy: Catchy) => run(() => (setAsked(catchy), lib.setModes({ catchy })));
+  const host = useTogether().role === 'host';
   // (it comes on the way this device likes it)
   const mine = (): Catchy => (prefs.get().dropUntil === 'end' ? 'end' : prefs.get().dropBars);
-  return <CatchyRow on={now !== 'off'} leave={now === 'off' ? 'end' : now} turn={(on) => set(on ? mine() : 'off')} set={(l) => set(l as Catchy)} says={says} hint="Just the best parts, for everyone" dim={!may} />;
+  return <CatchyRow on={now !== 'off'} leave={now === 'off' ? 'end' : now} turn={(on) => set(on ? mine() : 'off')} set={(l) => set(l as Catchy)} how={host && <WhichPart all />} says={says} hint="Just the best parts, for everyone" dim={!may} />;
 }

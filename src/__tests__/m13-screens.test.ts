@@ -10,7 +10,7 @@ import { attachSessionLibrary, type SessionLibrary, type ShareOutcome } from '@/
 import { KeepError, keptFileName, originalFile } from '@/together/library/keep';
 import { createOwnerTarget, type EditAnswer } from '@/together/library/ownerTarget';
 import type { LibRow, LibSource } from '@/together/library/protocol';
-import { arrivedWords, matchRows, ownerWords, viewOf } from '@/together/library/sessionRows';
+import { arrivedWords, arrivingOf, hereWords, matchRows, ownerWords, viewOf } from '@/together/library/sessionRows';
 import { runShare, shareLine } from '@/together/library/shareFlow';
 import { createGovernor, rowWithSource, type GovernorDeps } from '@/together/library/sync';
 import type { Timeline } from '@/together/library/timeline';
@@ -158,6 +158,14 @@ describe('M13 WP-H session page rows', () => {
   });
   it('received words go when whole', () => {
     expect([null, 0, 0.456, 1].map(arrivedWords)).toEqual(['', ' · getting it', ' · 45 % here', '']);
+  });
+  it('a lighter copy that is here is not called the song', () => {
+    const st = (held: number) => ({ held, blocks: 10, complete: held === 10 });
+    expect(arrivingOf(null, [st(10), null])).toEqual({ share: 1, light: true });
+    expect(arrivingOf(st(3), [st(1), null])).toEqual({ share: 0.3, light: false });
+    expect(arrivingOf(st(10), [st(10)])).toEqual({ share: 1, light: false });
+    expect(arrivingOf(null, [undefined])).toBeNull();
+    expect([{ share: 1, light: true }, { share: 1, light: false }, { share: 0.5, light: true }, null].map(hereWords)).toEqual([' · lighter copy here', ' · here', ' · 50 % here', '']);
   });
 });
 

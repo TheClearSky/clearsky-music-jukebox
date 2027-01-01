@@ -11,4 +11,4 @@
 .dm-say { flex-basis: 100%; font-size: 12.5px; line-height: 1.4; }
 /* on the paper card: ink */
 .mk:is(.mk-paper, .mk-card, .mk-strap, .ms-queue-a) .pb-qcard:not(.snd-card) .dm { color: #0b0a08; }
-.mk:is(.mk-paper, .mk-card, .mk-strap, .ms-queue-a) .pb-qcard:not(.snd-card) .dm-bars button[aria-pressed='true'] { background: #0b0a08; color: #f4e2a6; }
+.mk:is(.mk-paper, .mk-card, .mk-strap, .ms-queue-a) .pb-qcard:not(.snd-card) .dm-bars button[aria-pressed='true'] { background: #0b0a08; color: #f4f1e8; }
