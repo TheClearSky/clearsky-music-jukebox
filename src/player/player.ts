@@ -869,7 +869,10 @@ async function load(id: string | null, autoplay: boolean, startSec = 0, chain?: 
     if (my !== loadSeq) return; // a newer load took over: only its outcome counts
     naming = false; // no new file came: the element's own clock counts again
     if (isMissingFile(e)) return skipOver(id, autoplay, chain, t.title);
-    if (e instanceof SessionUnplayable) return skipUnplayable(id, autoplay, t.title, e.why);
+    if (e instanceof SessionUnplayable) {
+      if (fileSeq !== my) dropSource(ensureAudio()); // (the song before must not play on under this title)
+      return skipUnplayable(id, autoplay, t.title, e.why);
+    }
     if (e instanceof DOMException && e.name === 'AbortError') return; // play() cut short by a pause: not an error
     if (e instanceof DOMException && e.name === 'NotSupportedError') return; // the element's own `error` event handles it
     if (e instanceof FolderClosed && byItself && !st) return skipFolder(e, t);
@@ -1485,7 +1488,8 @@ bindSessionPlayer({
     const c = ctx as (AudioContext & { outputLatency?: number }) | null;
     const latency = c ? (Number(c.outputLatency) || 0) + (Number(c.baseLatency) || 0) : 0;
     return {
-      sid: state.session?.sid ?? null,
+      // (a song whose file never came is not in the element)
+      sid: fileSeq === loadSeq ? (state.session?.sid ?? null) : null,
       t: el ? el.currentTime : 0,
       paused: el ? el.paused : true,
       ended: el ? el.ended : false,

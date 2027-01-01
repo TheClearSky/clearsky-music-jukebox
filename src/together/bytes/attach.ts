@@ -138,7 +138,7 @@ export async function attachSessionBytes(room: PeerRoom, log: Log, opts: { /** t
   offs.push(
     room.onPeer((e) => {
       if (e.type === 'active' && e.direct && e.memberId) openFor(e.peerId, e.memberId);
-      if (e.type === 'gone') hub.removePeer(e.peerId);
+      if (e.type === 'gone') hub.quietPeer(e.peerId);
     }),
   );
   const scanTimer = setInterval(scan, 2000);

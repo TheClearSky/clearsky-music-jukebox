@@ -3,7 +3,7 @@ import type { Track } from '@/library/model';
 import { getRecords, toCandidate } from '@/lyrics/cache';
 import { chooseLyrics } from '@/lyrics/sources';
 import type { SongWords } from './analyse';
-import { enoughLines } from './parts/words';
+import { enoughLines } from './parts/lyrics';
 
 /** The song's timed lyrics as far as this device has them already (never asks anybody); null: none, or too few to help.
  *  Lyrics the app wrote down itself are left out: their times are too rough. */

@@ -62,12 +62,12 @@ test('the hook has a note on the section bar, only when the app is sure; a press
   const p = one.page;
   await songs(p, TITLES.slice(0, 2).map((t, i) => tone(DIR, t, 280 + i * 40, 60)));
   await p.evaluate(async (src) => {
-    const [{ libraryDb, libraryStore }, { ANALYSIS_VERSION }] = await Promise.all([import(/* @vite-ignore */ src + 'library/store.ts'), import(/* @vite-ignore */ src + 'analysis/model.ts')]);
+    const [{ libraryDb, libraryStore }, { ANALYSIS_VERSION, PARTS_BY }] = await Promise.all([import(/* @vite-ignore */ src + 'library/store.ts'), import(/* @vite-ignore */ src + 'analysis/model.ts')]);
     const d = await libraryDb();
     for (const t of libraryStore.get().tracks) {
       const sure = t.title === 'Amber Quay';
       const sections = [['intro', 0, 10], ['verse', 10, 30], ['chorus', 30, 50], ['outro', 50, 60]].map(([label, start, end]) => ({ label, start, end, conf: 0.9, energy: 0.5 }));
-      await d.put('analysis', { version: ANALYSIS_VERSION, trackKey: t.trackKey, durationSec: 60, analysedAt: 1, ms: 1, bpm: 120, bpmConf: 0.9, beats: [], downbeats: [], sections, drops: [], hook: { start: 34, end: 42, conf: sure ? 0.8 : 0.3 }, parts: { by: 1, words: false } });
+      await d.put('analysis', { version: ANALYSIS_VERSION, trackKey: t.trackKey, durationSec: 60, analysedAt: 1, ms: 1, bpm: 120, bpmConf: 0.9, beats: [], downbeats: [], sections, drops: [], hook: { start: 34, end: 42, conf: sure ? 0.8 : 0.3 }, parts: { by: PARTS_BY, words: false } });
     }
   }, SRC);
   await row(p, 'Amber Quay').click();

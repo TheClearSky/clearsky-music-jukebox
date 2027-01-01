@@ -492,7 +492,7 @@ export function Seek({ times = true, className }: { times?: boolean; className?:
   return (
     <div className={`flex items-center gap-2 text-[11px] tabular-nums text-lilac ${className ?? ''}`}>
       {times && <span className="w-9 text-right">{formatDuration(p.position * 1000)}</span>}
-      <input type="range" aria-label="Seek" title={no} min={0} max={dur} step={0.5} value={pos} onChange={(e) => (late ? setDrag(Number(e.target.value)) : player.seek(Number(e.target.value)))} onPointerUp={commit} onKeyUp={commit} onBlur={commit} className={`px-seek flex-1${no ? ' is-dim' : ''}`} style={{ ['--pct' as string]: `${pct}%` }} />
+      <input type="range" aria-label="Seek" aria-valuetext={`${formatDuration(pos * 1000)} of ${formatDuration(dur * 1000)}`} title={no} min={0} max={dur} step={0.5} value={pos} onChange={(e) => (late ? setDrag(Number(e.target.value)) : player.seek(Number(e.target.value)))} onPointerUp={commit} onKeyUp={commit} onBlur={commit} className={`px-seek flex-1${no ? ' is-dim' : ''}`} style={{ ['--pct' as string]: `${pct}%` }} />
       {times && <span className="w-9">{formatDuration(dur * 1000)}</span>}
     </div>
   );

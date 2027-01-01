@@ -90,6 +90,10 @@ the licence of the model they were converted from (MIT for Whisper, Apache-2.0 f
 redistributing modified copies. Each file is pinned to a fixed revision. The models run with [transformers.js](https://github.com/huggingface/transformers.js) (Apache-2.0) and ONNX
 Runtime Web (MIT), bundled with the app.
 
+The small networks that find the parts of a song (5 MB, used by Catchy mode) come with the app and run on your device.
+They are our own; the one that hears the music was taught with the help of
+[MusicFM](https://github.com/minzwon/musicfm) (MIT), which is not part of the app.
+
 ## Browser support
 
 Linking a folder uses the File System Access API: **Chrome and Edge on desktop** (and Chrome on Android). Other

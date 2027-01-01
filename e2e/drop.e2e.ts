@@ -26,12 +26,12 @@ test('drop mode: starts before the drop, crosses on the beat (measured in the re
   await songs(p, [clicks(D, 'Amber Clicks', 120, 900, 70), clicks(D, 'Brass Clicks', B, 3200, 70), clicks(D, 'Copper Clicks', 120, 900, 70)]);
   // What the analysis would find: 4/4 bars from 0, drops at 14 s / 7 bars.
   await p.evaluate(async ([src, B]) => {
-    const { libraryStore, libraryDb } = await import(/* @vite-ignore */ `${src}library/store.ts`), { prefs } = await import(/* @vite-ignore */ `${src}prefs/prefs.ts`), { ANALYSIS_VERSION } = await import(/* @vite-ignore */ `${src}analysis/model.ts`);
+    const { libraryStore, libraryDb } = await import(/* @vite-ignore */ `${src}library/store.ts`), { prefs } = await import(/* @vite-ignore */ `${src}prefs/prefs.ts`), { ANALYSIS_VERSION, PARTS_BY } = await import(/* @vite-ignore */ `${src}analysis/model.ts`);
     const d = await libraryDb();
     for (const t of libraryStore.get().tracks) {
       const bpm = t.title.startsWith('Brass') ? +B : 120, bar = 240 / bpm;
       const beats = Array.from({ length: Math.floor((70 / bar) * 4) }, (_, i) => (i * bar) / 4);
-      await d.put('analysis', { version: ANALYSIS_VERSION, trackKey: t.trackKey, durationSec: 70, analysedAt: 1, ms: 1, bpm, bpmConf: 0.95, beats, downbeats: beats.filter((_: number, i: number) => i % 4 === 0), downbeatConf: 0.9, curveHz: 1, energy: [], bass: [], sections: [{ start: 0, end: 70, label: 'verse', group: 'A', loud: 0 }], hook: null, drops: [{ time: 7 * bar, conf: 1, buildStart: null }], chorusEntry: null, entry: { time: 7 * bar, kind: 'drop', conf: 1 }, catchy: { all: [(t.title.startsWith('Brass') ? 13 : 7) * bar, 60], indian: [(t.title.startsWith('Brass') ? 13 : 7) * bar, 60], ends: { all: null, indian: null } }, parts: { by: 1, words: false } });
+      await d.put('analysis', { version: ANALYSIS_VERSION, trackKey: t.trackKey, durationSec: 70, analysedAt: 1, ms: 1, bpm, bpmConf: 0.95, beats, downbeats: beats.filter((_: number, i: number) => i % 4 === 0), downbeatConf: 0.9, curveHz: 1, energy: [], bass: [], sections: [{ start: 0, end: 70, label: 'verse', group: 'A', loud: 0 }], hook: null, drops: [{ time: 7 * bar, conf: 1, buildStart: null }], chorusEntry: null, entry: { time: 7 * bar, kind: 'drop', conf: 1 }, catchy: { all: [(t.title.startsWith('Brass') ? 13 : 7) * bar, 60], indian: [(t.title.startsWith('Brass') ? 13 : 7) * bar, 60], ends: { all: null, indian: null } }, parts: { by: PARTS_BY, words: false } });
     }
     prefs.set({ dropMode: true, dropUntil: 'bars', dropBars: 8 });
   }, [SRC, B] as const);
@@ -117,7 +117,7 @@ test('Catchy mode: a song analysed before there was a scorer starts from its old
   const { page: p, errors } = await device(browser);
   await songs(p, [clicks(D, 'Dusty Clicks', 120, 900, 100), clicks(D, 'Early Clicks', 120, 900, 100), clicks(D, 'Faint Clicks', 120, 900, 100), clicks(D, 'Grand Clicks', 120, 900, 100)]);
   await p.evaluate(async (src) => {
-    const { libraryStore, libraryDb } = await import(/* @vite-ignore */ `${src}library/store.ts`), { prefs } = await import(/* @vite-ignore */ `${src}prefs/prefs.ts`), { ANALYSIS_VERSION } = await import(/* @vite-ignore */ `${src}analysis/model.ts`);
+    const { libraryStore, libraryDb } = await import(/* @vite-ignore */ `${src}library/store.ts`), { prefs } = await import(/* @vite-ignore */ `${src}prefs/prefs.ts`), { ANALYSIS_VERSION, PARTS_BY } = await import(/* @vite-ignore */ `${src}analysis/model.ts`);
     const d = await libraryDb(), downbeats = Array.from({ length: 50 }, (_, i) => i * 2);
     for (const t of libraryStore.get().tracks) await d.put('analysis', { version: ANALYSIS_VERSION, trackKey: t.trackKey, durationSec: 100, analysedAt: 1, ms: 1, bpm: 120, bpmConf: 0.95, beats: downbeats, downbeats, downbeatConf: 0.9, curveHz: 1, energy: [], bass: [], sections: [{ start: 0, end: 100, label: 'verse', group: 'A', loud: 0 }], hook: null, drops: [], chorusEntry: 40, entry: { time: 40, kind: 'chorus', conf: 1 } });
     prefs.set({ dropMode: true, dropUntil: 'bars', dropBars: 32 });
@@ -142,10 +142,10 @@ test('Catchy mode, the whole part: a song starts with the lines before its catch
   const { page: p, errors } = await device(browser);
   await songs(p, [clicks(D, 'Hollow Clicks', 120, 900, 100), clicks(D, 'Ivory Clicks', 120, 900, 100)]);
   await p.evaluate(async (src) => {
-    const { libraryStore, libraryDb } = await import(/* @vite-ignore */ `${src}library/store.ts`), { ANALYSIS_VERSION } = await import(/* @vite-ignore */ `${src}analysis/model.ts`), { prefs } = await import(/* @vite-ignore */ `${src}prefs/prefs.ts`);
+    const { libraryStore, libraryDb } = await import(/* @vite-ignore */ `${src}library/store.ts`), { ANALYSIS_VERSION, PARTS_BY } = await import(/* @vite-ignore */ `${src}analysis/model.ts`), { prefs } = await import(/* @vite-ignore */ `${src}prefs/prefs.ts`);
     const d = await libraryDb(), beats = Array.from({ length: 200 }, (_, i) => i / 2), sec = (start: number, end: number, label: string) => ({ start, end, label, group: label[0].toUpperCase(), loud: 0 });
     // The catchy part is at 60 to 80 s; the lines before it begin at 30 s.
-    for (const t of libraryStore.get().tracks) await d.put('analysis', { version: ANALYSIS_VERSION, trackKey: t.trackKey, durationSec: 100, analysedAt: 1, ms: 1, bpm: 120, bpmConf: 0.95, beats, downbeats: beats.filter((_: number, i: number) => i % 4 === 0), downbeatConf: 0.9, curveHz: 1, energy: [], bass: [], sections: [sec(0, 30, 'intro'), sec(30, 60, 'verse'), sec(60, 80, 'chorus'), sec(80, 100, 'outro')], hook: null, drops: [], chorusEntry: 60, entry: { time: 60, kind: 'chorus', conf: 1 }, catchy: { all: [60, 20], indian: [60, 20], ends: { all: 80, indian: 80 } }, parts: { by: 1, words: false } });
+    for (const t of libraryStore.get().tracks) await d.put('analysis', { version: ANALYSIS_VERSION, trackKey: t.trackKey, durationSec: 100, analysedAt: 1, ms: 1, bpm: 120, bpmConf: 0.95, beats, downbeats: beats.filter((_: number, i: number) => i % 4 === 0), downbeatConf: 0.9, curveHz: 1, energy: [], bass: [], sections: [sec(0, 30, 'intro'), sec(30, 60, 'verse'), sec(60, 80, 'chorus'), sec(80, 100, 'outro')], hook: null, drops: [], chorusEntry: 60, entry: { time: 60, kind: 'chorus', conf: 1 }, catchy: { all: [60, 20], indian: [60, 20], ends: { all: 80, indian: 80 } }, parts: { by: PARTS_BY, words: false } });
     prefs.set({ dropMode: true, dropUntil: 'bars', dropBars: 8 });
   }, SRC);
   const now = () => p.evaluate(async (src) => { const s = (await import(/* @vite-ignore */ `${src}player/player.ts`)).playerStore.get(); return { t: s.track?.title as string, at: s.position as number }; }, SRC);

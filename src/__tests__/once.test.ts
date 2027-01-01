@@ -58,3 +58,16 @@ describe('once.ts: each request counts once, the newest press of a kind wins', (
     expect(['play', 'pause', 'toggle', 'seek', 'shuffle', 'repeat', 'next', 'prev', 'add', 'qout'].map(kindOf)).toEqual(['play', 'play', 'play', 'seek', 'shuffle', 'repeat', undefined, undefined, undefined, undefined]);
   });
 });
+
+describe('a Next and a Pause of one page that overtake each other', () => {
+  it('the host can ask which one was pressed last; a Next counts as a Play for an older Pause', () => {
+    const o = createOnce();
+    expect(o.newest('ga', 'pagea1', 'play')).toBe(-1);
+    o.take('ga', 'pagea1', 5, 'play'); // the Pause, pressed after Next 4, came first
+    expect(o.newest('ga', 'pagea1', 'play')).toBe(5);
+    o.note('ga', 'pagea1', 7, 'play'); // Next 7
+    expect(o.take('ga', 'pagea1', 6, 'play')).toBe(false); // the Pause from before it, late
+    expect(o.take('ga', 'pagea1', 8, 'play')).toBe(true);
+    expect(o.newest('ga', undefined, 'play')).toBe(-1);
+  });
+});

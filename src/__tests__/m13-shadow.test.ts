@@ -11,17 +11,18 @@ const row = (sid: string): LibRow => ({ key: `k-${sid}`, title: sid, artist: 'So
 const SIDS = ['song0001', 'song0002', 'song0003'];
 const queue = (i: number, more: Partial<QueueMsg> = {}): QueueMsg => ({ t: 'ql', v: 1, epoch: 'ep01', rev: 4, ord: SIDS, i, next: SIDS.slice(i + 1).map((sid) => ({ sid, ti: sid, ar: '', ms: DUR * 1000, ow: 'host' })), more: 0, ...more });
 
-function phone(o: { here?: string[]; speed?: (sid: string) => number | null; q?: QueueMsg; knobs?: Record<string, unknown> } = {}) {
+function phone(o: { here?: string[]; speed?: (sid: string) => number | null; q?: QueueMsg; knobs?: Record<string, unknown>; more?: Partial<FollowerDeps> } = {}) {
   const c = { now: 1_000_000, heard: 1_000_000 };
-  const f = { sid: null as string | null, t: 0, paused: true, loads: [] as string[], seeks: 0 };
+  const f = { fail: false, fade: null as number | null, sid: null as string | null, t: 0, paused: true, loads: [] as string[], seeks: 0 };
   const timers: { at: number; fn: () => void }[] = [];
   const said: Omit<StMsg, 't' | 'v'>[] = [];
   const p = {
-    syncLoad: async (t: SessionTrack, s: number) => ((f.sid = t.sid), (f.t = s), (f.paused = true), f.loads.push(t.sid), true),
+    syncLoad: async (t: SessionTrack, s: number) => f.fail ? (f.loads.push(t.sid), false) : ((f.sid = t.sid), (f.t = s), (f.paused = true), f.loads.push(t.sid), true),
     syncPlay: async () => ((f.paused = false), true),
     syncPause: () => void (f.paused = true),
     syncSeek: (s: number) => void ((f.t = s), f.seeks++),
     setNudge: () => {},
+    syncFade: (sec: number | null) => void (f.fade = sec),
     syncIdle: () => void (f.paused = true),
     enterSession: async () => {},
     inSession: () => true,
@@ -36,6 +37,7 @@ function phone(o: { here?: string[]; speed?: (sid: string) => number | null; q?:
     report: (s) => void said.push(s), rtt: () => 40, latencyMs: () => 0, knobs: o.knobs ?? {}, log: () => {}, canFollow: () => true,
     held: (sid, pos) => ({ ahead: here.includes(sid) ? DUR - pos : 10, toEnd: here.includes(sid) }),
     shadow: { quietMs: () => c.now - c.heard, coming: (tl) => comingSids(tl, q), rowOf: (sid) => row(sid), speedOf: (r) => (o.speed ? o.speed(r.src[0].sid) : 1), changed: () => {} },
+    ...o.more,
   };
   const fol = createFollower(deps);
   const hear = (tl: Timeline) => ((c.heard = c.now), fol.apply(tl));
@@ -180,5 +182,39 @@ describe('what comes next, as the host last said', () => {
     expect(comingSids(tl, queue(0, { rev: 3 }))).toEqual(['song0002']);
     expect(comingSids({ ...tl, nx: 'song0003' }, queue(0))).toEqual(['song0003']);
     expect(comingSids({ ...tl, nx: undefined }, queue(2))).toEqual([]);
+  });
+});
+
+describe('2027-01-01, found by simulating thousands of sessions', () => {
+  it('Catchy mode, the host is away at the end of the part: on with the next song at its own place, not silence', async () => {
+    const w = phone();
+    w.hear(w.tl('song0001', { pos: 40, out: 50, ns: 20 }));
+    await w.run(12_500);
+    expect(w.f).toMatchObject({ sid: 'song0002', paused: false });
+    expect(w.f.t).toBeGreaterThan(19);
+  });
+  it('the same with a next song that is not here: the sound comes back after the fade', async () => {
+    const w = phone({ here: ['song0001'] });
+    w.hear(w.tl('song0001', { pos: 40, out: 50, ns: 20 }));
+    await w.run(10_000);
+    expect(w.f.fade).not.toBeNull();
+    await w.run(4000);
+    expect(w.f).toMatchObject({ sid: 'song0001', paused: false, fade: null });
+  });
+  it('a song that could not be had while nobody could be asked is asked for again once somebody can, and plays at its place', async () => {
+    let reach = false;
+    const w = phone({ more: { retry: () => true, canFetch: () => reach, held: () => ({ ahead: 0, toEnd: false }) } }), t = w.tl('song0001', { pos: 0 });
+    w.f.fail = true;
+    w.hear(t);
+    await w.run(12_000, t);
+    const tries = w.f.loads.length;
+    expect(w.said.at(-1)?.state).toBe('unplayable');
+    await w.run(6000, t);
+    expect(w.f.loads).toHaveLength(tries); // (nobody to ask: no tries)
+    reach = true;
+    w.f.fail = false;
+    await w.run(7000, t);
+    expect(w.f).toMatchObject({ sid: 'song0001', paused: false });
+    expect(w.f.t).toBeGreaterThan(20);
   });
 });

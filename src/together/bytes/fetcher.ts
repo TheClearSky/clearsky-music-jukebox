@@ -63,6 +63,8 @@ type Run = {
   parked?: boolean;
   startedAt: number;
   firstAt?: number;
+  /** When it was last asked for again. */
+  askedAt?: number;
 };
 /** A block this close to where the running fetch is comes by itself. */
 const NEAR_BYTES = 128 * 1024;
@@ -116,6 +118,8 @@ export class ByteFetcher {
   private readonly stallMs: number;
   /** When the channel to each member last opened. */
   private readonly upAt = new Map<string, number>();
+  /** When the last frame came on each channel. */
+  private readonly cameAt = new Map<string, number>();
   private readonly metaRetryMs: number;
   private readonly haveEveryMs: number;
   private haveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -267,6 +271,11 @@ export class ByteFetcher {
     else this.routes.set(sid, { source, wire });
     const dl = this.downloads.get(sid);
     if (dl && !dl.failed && (dl.source !== source || dl.wire !== wire || dl.lostAt !== null)) this.switchTo(dl, source, wire);
+  }
+  /** Its source has a channel open to this device. */
+  reachable(sid: string): boolean {
+    const dl = this.downloads.get(sid);
+    return !!dl && this.link.isOpen(this.routes.get(sid)?.source ?? dl.source);
   }
   /** The song comes from another device than its owner now. */
   routed(sid: string): boolean {
@@ -473,7 +482,7 @@ export class ByteFetcher {
     dl.run = null;
     // Up to the owner's high-water mark of this run is already on the wire: keep assembling it (a seek's bisection
     // reads then often find their block already here), unless the run went wrong.
-    if (why === 'seek' || why === 'yield') {
+    if (why === 'seek' || why === 'yield' || why === 'stall') {
       r.draining = true;
       r.lastProgress = performance.now();
     } else this.runs.delete(r.req);
@@ -600,6 +609,7 @@ export class ByteFetcher {
 
   /** A binary frame (from any channel: frames carry the request id). */
   onFrame(f: Frame, key?: string) {
+    if (key !== undefined) this.cameAt.set(key, performance.now());
     const hit = this.runOf(f.req, key);
     if (!hit) return; // an old run's frames still in flight
     const { dl, run } = hit;
@@ -750,8 +760,12 @@ export class ByteFetcher {
 
   private startWatchdog() {
     if (this.watchdog) return;
+    let last = performance.now();
     this.watchdog = setInterval(() => {
       const t = performance.now();
+      // (the page stood still: what came meanwhile is only now being handed over, nothing has stalled)
+      if (t - last > 3000) for (const { run } of this.runs.values()) run.lastProgress = Math.max(run.lastProgress, t - 1000);
+      last = t;
       for (const [req, { run }] of this.runs) if (run.draining && t - run.lastProgress > (run.parked ? PARK_MS : 5000)) {
         if (run.parked) this.link.sendOn(run.key, { t: 'cancel', v: 1, req });
         this.runs.delete(req);
@@ -759,7 +773,18 @@ export class ByteFetcher {
       for (const dl of this.downloads.values()) {
         const r = dl.run;
         if (dl.lostAt !== null && t - dl.lostAt > Math.min(LOST_RETRY_MAX_MS, (this.opts.lostRetryMs ?? 3000) * 2 ** Math.max(0, dl.lostN - 1))) dl.lostAt = null;
-        if (r && t - r.lastProgress > this.stallMs) {
+        if (r && !this.link.isOpen(r.member)) r.lastProgress = t; // (a quiet link: what was asked comes when it is back, or the channel closes)
+        // The channel loses nothing and keeps the order: a request waits behind other bytes (a slow line, a song that goes first), or
+        // the owner never got it. Asked for again under its own number it costs nothing; a new one throws away what is on its way.
+        const idle = r ? t - r.lastProgress : 0;
+        const waits = !!r && idle <= 3 * this.stallMs && (!r.firstAt || t - (this.cameAt.get(r.key) ?? -Infinity) < this.stallMs);
+        if (r && idle > this.stallMs && waits) {
+          if (!r.firstAt && t - (r.askedAt ?? -Infinity) > this.stallMs) {
+            r.askedAt = t;
+            const m = dl.manifest!;
+            this.link.sendOn(r.key, { t: 'get', v: 1, req: r.req, sid: dl.wire, start: r.next, end: Math.min(m.size, r.endBlock * m.block), prio: r.prio });
+          }
+        } else if (r && idle > this.stallMs) {
           this.log('bytes: stalled, restarting', { sid: dl.sid.slice(0, 6) });
           const from = blockOf(r.next, dl.manifest!.block);
           this.cancelRun(dl, 'stall');

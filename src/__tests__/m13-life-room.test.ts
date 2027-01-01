@@ -44,6 +44,8 @@ class Net {
   onSend: ((from: string, d: { t?: string; state?: string }, channel: string, to: string | readonly string[] | undefined) => void) | null = null;
   /** How many copies of a message arrive (default 1; 2 = the relay hands it over twice, ANALYSIS.md D3). */
   copies: ((d: { t?: string }) => number) | null = null;
+  /** No device has a link of its own. */
+  relayOnly = false;
   touch = () => this.rooms.forEach((r) => [...r.subs].forEach((l) => l()));
 }
 class Room {
@@ -60,6 +62,10 @@ class Room {
   getSnapshot() {
     const ids = [...this.net.members];
     return { code: 'ROOM1', me: { memberId: this.id }, status: { kind: this.status }, room: { owner: 'host', members: Object.fromEntries(ids.map((id) => [id, { id, name: `Name ${id}` }])) }, online: new Set(ids.filter((x) => !this.net.off.has(x))) };
+  }
+  /** The ways to a member: a link of its own, or only the relays. */
+  routeTo(id: string) {
+    return this.net.relayOnly ? [`bus:${id}`] : [`link:${id}`, `bus:${id}`];
   }
   /** (No clock sync here: a guest's view of the host's time is unknown.) */
   clock() {
@@ -786,4 +792,87 @@ describe('hundreds of large songs were shared: a reload comes back without their
     await until(() => h2.bytes.offered.size === 2);
     expect([...h2.bytes.offered.keys()].sort()).toEqual([...took].sort());
   });
+});
+
+describe('2027-01-01: what the host says does not fill a slow line', () => {
+  beforeEach(() => void (g.localStorage = { ...store(), getItem: (k: string) => (k === KNOBS_KEY ? '{"syncGateMs":0}' : null) }));
+  afterEach(() => void delete g.localStorage);
+  type Said = { t: string; size: number; all: boolean; m: Record<string, unknown> };
+  async function room(songs: number) {
+    const net = new Net(), h = await dev(net, 'host', store()), a = await dev(net, 'ga', store());
+    const sids = (await h.x.share(Array.from({ length: songs }, (_, i) => share(`Harbour ${i}`, i + 2)))).took;
+    await wait();
+    const said: Said[] = [];
+    net.onSend = (from, d, _ch, to) => void (from === 'host' && said.push({ t: d.t ?? '', size: JSON.stringify(d).length, all: to === undefined, m: d as Record<string, unknown> }));
+    return { net, h, a, sids, said, of: (t: string) => said.filter((x) => x.t === t) };
+  }
+  it('hundreds of queue changes in a row: the queue goes out in steps, and the last one arrives', async () => {
+    const w = await room(40);
+    w.h.x.enqueue(w.sids, 'end');
+    for (let i = 0; i < 300; i++) {
+      w.h.x.enqueue([w.sids[i % 40]], 'end');
+      if (i % 25 === 0) await wait(1);
+    }
+    await wait(100);
+    const sum = w.of('ql').reduce((n, x) => n + x.size, 0);
+    expect(sum).toBeGreaterThan(0);
+    expect(sum).toBeLessThan(90_000);
+    const last = w.h.x.queue()!;
+    await until(() => w.a.x.queue()?.rev === last.rev, 9000);
+    expect(w.a.x.queue()).toMatchObject({ rev: last.rev, more: last.more });
+  }, 20_000);
+  it('a member adds many songs one by one: everybody hears of them in steps, and has all of them in the end', async () => {
+    const w = await room(1);
+    for (let i = 0; i < 45; i++) await w.a.x.share([share(`Lantern ${i}`, i + 60)]);
+    await wait(1500);
+    expect(w.of('delta').length).toBeLessThanOrEqual(30);
+    expect(w.a.x.list().total).toBe(46);
+    expect(w.h.x.list().total).toBe(46);
+  }, 20_000);
+  it('the heartbeat goes over the relays only now and then while everybody has a link of its own, and always when not', async () => {
+    const w = await room(3);
+    w.h.x.enqueue(w.sids, 'end');
+    w.h.x.request('play');
+    // (a device reports every 2 s; the one here has no player that would)
+    const report = setInterval(() => {
+      const tl = w.of('tl').at(-1)?.m;
+      if (tl && !w.net.off.has('ga')) w.net.rooms.get('host')!.handlers.get('jb.lib.t')!.forEach((f) => f({ t: 'st', v: 1, epoch: tl.epoch, seq: tl.seq, state: 'playing', rtt: 20, drift: 0 }, { memberId: 'ga', peerId: 'ga', name: 'ga', viaRelay: false }));
+    }, 500);
+    await wait(1200);
+    await wait(600);
+    w.said.length = 0;
+    await wait(6100);
+    const direct = w.of('tl');
+    expect(direct.length).toBeGreaterThanOrEqual(5); // (a word every second, as before)
+    expect(direct.filter((x) => x.all).length).toBeLessThanOrEqual(3);
+    w.net.off.add('ga'); // (its line is dead, and the link still looks fine)
+    await wait(3200);
+    w.said.length = 0;
+    await wait(3100);
+    expect(w.of('tl').length).toBeGreaterThanOrEqual(2);
+    expect(w.of('tl').every((x) => x.all)).toBe(true);
+    w.net.off.delete('ga');
+    w.net.relayOnly = true;
+    w.said.length = 0;
+    await wait(3100);
+    clearInterval(report);
+    expect(w.of('tl').length).toBeGreaterThanOrEqual(2);
+    expect(w.of('tl').every((x) => x.all)).toBe(true);
+  }, 20_000);
+  it('Next, then Pause; the Pause comes first: the music stays paused, on the next song', async () => {
+    const w = await room(3);
+    w.h.x.enqueue(w.sids, 'end');
+    w.h.x.request('play');
+    await wait(900);
+    const press = (m: object) => w.net.rooms.get('host')!.handlers.get('jb.lib.t')!.forEach((f) => f({ t: 'ctl', v: 1, e: 'pagea1', ...m }, { memberId: 'ga', peerId: 'ga', name: 'ga', viaRelay: false }));
+    const line = () => w.of('tl').at(-1)!.m as { phase: string; i: number };
+    const at = line().i;
+    press({ id: 9, op: 'pause' });
+    await wait(700);
+    expect(line().phase).toBe('pause');
+    press({ id: 8, op: 'next' });
+    await wait(900);
+    expect(line()).toMatchObject({ phase: 'pause' });
+    expect(line().i).not.toBe(at);
+  }, 20_000);
 });

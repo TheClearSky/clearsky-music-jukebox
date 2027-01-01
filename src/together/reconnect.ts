@@ -37,6 +37,8 @@ export function createReconnector(deps: {
   /** Silent for longer than this = away. */
   awayMs?: number;
   later?: (cb: () => void, ms: number) => void;
+  /** The library is building a path right now: a restart would throw it away. */
+  building?: () => boolean;
 }) {
   const now = deps.now ?? Date.now;
   const minGap = deps.minGapMs ?? 20_000;
@@ -110,6 +112,7 @@ export function createReconnector(deps: {
       }
       if (!notDirect) (badSince = null), (hold = holdMs);
       if (!notDirect || armedUntil === 0) return null;
+      if (deps.building?.()) return ((armedUntil = Math.max(armedUntil, t + armMs)), null);
       if (badSince === null) {
         badSince = t;
         if (hold > 0) later(() => void (badSince !== null && this.check(true)), hold + 50);

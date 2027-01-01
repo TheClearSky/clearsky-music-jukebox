@@ -237,6 +237,7 @@ function net(names: Record<string, string>) {
   const pages: string[] = [];
   const room = (id: string) => ({
     me: id,
+    routeTo: () => ['bus:x'],
     getSnapshot: () => ({ me: { memberId: id }, status: { kind: 'in-room' }, room: { owner: 'host', members }, online: new Set(Object.keys(names)) }),
     clock: () => ({ rtt: 20, offset: 0, now: () => Date.now() }),
     subscribe: (l: () => void) => (rooms.get(id)!.subs.add(l), () => void rooms.get(id)!.subs.delete(l)),

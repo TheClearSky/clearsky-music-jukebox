@@ -4,7 +4,7 @@
  */
 export const ANALYSIS_VERSION = 1;
 /** Which way of finding a song's parts (parts/) made a stored analysis. An older one serves until it is made again. */
-export const PARTS_BY = 1;
+export const PARTS_BY = 2;
 
 export const SECTION_LABELS = ['intro', 'verse', 'prechorus', 'chorus', 'instrumental', 'bridge', 'build', 'drop', 'outro'] as const;
 export type SectionLabel = (typeof SECTION_LABELS)[number];

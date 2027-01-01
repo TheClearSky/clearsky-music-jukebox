@@ -20,6 +20,7 @@ import { kindOf } from './once';
 import { ownLyrics } from './ownLyrics';
 import { effectivePowers, hasException, isLibPower, isPower, POWERS, type LibPower } from './powers';
 import type { AckMessage, ControlMessage, NowMessage, RulesMessage } from './protocol';
+import { roomNow } from './heard';
 import { RULES_REPEAT_MS } from './newest';
 import { answerKey } from './resend';
 import { sessionLib } from './sessionLib';
@@ -116,7 +117,7 @@ function onHostPlayer(l: HostLive) {
   const queue = queueMark(l);
   const last = l.lastSent;
   if (!last) return (sendNow(l), void sendLyrics(l));
-  const predicted = last.playing ? last.pos + ((Date.now() - last.at) / 1000) * last.rate : last.pos;
+  const predicted = last.playing ? last.pos + ((roomNow() - last.at) / 1000) * last.rate : last.pos;
   const pos = h?.pos ?? 0;
   if (id !== last.id) {
     sendNow(l);
@@ -150,7 +151,7 @@ function buildNow(l: HostLive): NowMessage {
       : null,
     playing: t?.playing ?? false,
     position: t?.pos ?? 0,
-    at: Date.now(),
+    at: roomNow(),
     rate: t?.rate ?? 1,
     upNext,
     sections: t && l.sections?.id === t.key ? l.sections.list : [],
