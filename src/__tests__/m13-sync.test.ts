@@ -196,7 +196,7 @@ describe('M13 WP-E: the drift controller (watch-together R12, ported)', () => {
 });
 
 /* ───────────────────────── governor + followers on a fake clock ───────────────────────── */
-type Fake = { sid: string | null; t: number; paused: boolean; ready: boolean; seeking: boolean; nudge: number; plays: number; loads: string[]; inSession: boolean; idled: number; rate: number; loadOk: boolean; loadMs: number; /** its own music plays */ own: boolean };
+type Fake = { sid: string | null; t: number; paused: boolean; ready: boolean; seeking: boolean; nudge: number; plays: number; loads: string[]; inSession: boolean; idled: number; rate: number; loadOk: boolean; loadMs: number; /** its own music plays */ own: boolean; /** its screen is off */ hidden?: boolean };
 function fakePlayer(clock: { now: number }, timers: Timer[]) {
   const f: Fake = { sid: null, t: 0, paused: true, ready: true, seeking: false, nudge: 1, plays: 0, loads: [], inSession: false, idled: 0, rate: 1, loadOk: true, loadMs: 0, own: false };
   const p = {
@@ -257,6 +257,7 @@ function world(guests: string[], opts: { rtt?: number; gateMs?: number; held?: (
       knobs: {},
       log: () => {},
       canFollow: () => true,
+      hidden: () => !!fp.f.hidden,
       ...(opts.held ? { held: (_sid: string, pos: number) => opts.held!(id, pos) } : {}),
     };
     devices.set(id, { ...fp, fol: createFollower(deps) });
@@ -574,5 +575,70 @@ describe('2027-01-01: one slow device does not hold up the room again and again'
     w.gov.request('pause');
     expect(w.gov.timeline()).toMatchObject({ phase: 'pause' });
     expect(w.gov.timeline().at - w.clock.now).toBeLessThanOrEqual(500);
+  });
+});
+
+describe('2027-01-01: "the session sounds too noisy": a phone whose sound runs too fast in the background', () => {
+  it('is not pulled about: few jumps, no stretching, never far off; in step again once its sound is right', async () => {
+    const w = world(['guest-a']);
+    w.gov.setQueue([rowWithSource(w.rows, 'song0001')!], 0);
+    await w.run(2000);
+    const g = w.devices.get('guest-a')!, h = w.devices.get('host')!;
+    g.f.rate = 1.22; // (its log: 15-26 % too fast while the screen was off)
+    await w.run(20_000); // (the first jumps show that correcting does not help)
+    const before = g.fol.stats().seeks;
+    let stretched = 0, off = 0;
+    for (let i = 0; i < 240; i++) {
+      await w.run(250);
+      if (g.f.nudge !== 1) stretched++;
+      off = Math.max(off, Math.abs(g.f.t - h.f.t));
+    }
+    expect(stretched).toBe(0);
+    expect(g.fol.stats().seeks - before).toBeLessThanOrEqual(6); // (it was about one every 4 s)
+    expect(off).toBeLessThan(4);
+    g.f.rate = 1;
+    await w.run(75_000);
+    expect(Math.abs(g.f.t - h.f.t)).toBeLessThan(0.06);
+  });
+  const dark = async (rate: number) => {
+    const w = world(['guest-a']);
+    w.gov.setQueue(w.rows.slice(0, 2), 0);
+    await w.run(2000);
+    const g = w.devices.get('guest-a')!, h = w.devices.get('host')!, off = () => Math.abs(g.f.t - h.f.t);
+    g.f.hidden = true;
+    g.f.rate = rate;
+    await w.run(33_000);
+    return { w, g, h, off, inStep: async (most: number) => { for (let s = 0; s < most; s += 0.25) { if (off() < 0.06) return true; await w.run(250); } return false; } };
+  };
+  it('the screen is on again and its sound right: in step at once, not after the quiet minute', async () => {
+    const { g, inStep } = await dark(1.22);
+    g.f.hidden = false;
+    g.f.rate = 1;
+    expect(await inStep(25)).toBe(true);
+  });
+  it('a jump or a new song of the host starts afresh: a device that comes late to it catches up as always', async () => {
+    for (const what of ['seek', 'next'] as const) {
+      const { w, g, inStep } = await dark(1.22);
+      g.f.rate = 1;
+      w.gov.request(what, what === 'seek' ? 100 : (undefined as never));
+      await w.run(3000);
+      g.f.t -= 2.5; // (it waited for bytes)
+      expect(await inStep(5)).toBe(true);
+    }
+  });
+  it.each([1.05, 1.08])('sound only a little too fast (%s), screen off: slowing it down does not help, so it is left alone too', async (rate) => {
+    const { w, g, off } = await dark(rate);
+    let slowed = 0, far = 0;
+    const before = g.fol.stats().seeks;
+    for (let i = 0; i < 400; i++) (await w.run(250), g.f.nudge !== 1 && slowed++, (far = Math.max(far, off())));
+    expect(slowed / 400).toBeLessThan(0.25); // (it was nearly all the time)
+    expect(g.fol.stats().seeks - before).toBeLessThanOrEqual(5);
+    expect(far).toBeLessThan(4);
+  });
+  it('...a right clock that is merely ahead is brought back as always, also with the screen off', async () => {
+    const { g, inStep } = await dark(1);
+    g.f.t += 0.9;
+    expect(await inStep(28)).toBe(true);
+    expect(g.fol.stats().seeks).toBe(0);
   });
 });

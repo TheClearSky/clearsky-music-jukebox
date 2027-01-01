@@ -168,6 +168,16 @@ export function attachRemotePlay(o: {
       }
       if (!bytes) return refuse(t, 'fetch');
       if (!canPlayHere(canPlay, t.mime, t.codec)) return refuse(t, 'format');
+      // (a slow line: the owner's lighter copy, when it is ready; its own hashes vouch for each block of it)
+      const copy = () => bytes!.lightFor?.({ sid: t.sid, owner: t.owner, size: t.size, ms: t.durationMs });
+      const play = async (id: string) => {
+        bytes!.light?.lock(t.sid);
+        const src = await bytes!.mediaUrl(id);
+        kinds.set(t.sid, src.kind);
+        return src;
+      };
+      const ready = await copy();
+      if (ready) return (verified.set(t.sid, 'light'), play(ready));
       let timer: ReturnType<typeof setTimeout> | undefined;
       const m = await Promise.race([
         bytes.open(t.sid, t.owner),
@@ -181,8 +191,10 @@ export function attachRemotePlay(o: {
         return refuse(t, c.why);
       }
       verified.set(t.sid, 'manifest');
-      const src = await bytes.mediaUrl(t.sid);
-      kinds.set(t.sid, src.kind);
+      // (asked for just now, and the owner has one already, after a reload for example: its answer came before the manifest)
+      const late = await copy();
+      if (late) return (verified.set(t.sid, 'light'), play(late));
+      const src = await play(t.sid);
       void checkWhole(t);
       return src;
     },

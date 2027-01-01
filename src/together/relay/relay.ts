@@ -1,4 +1,5 @@
 import type { RelayServer, RelaySetting, RelaySettings } from '@theclearsky/easy-peer-room';
+import { togetherLog } from '../debugLog';
 
 /**
  * The user's own relay server (TURN) for Listen together (2026-12-22, for networks behind carrier-grade NAT,
@@ -48,6 +49,7 @@ const hasSaved = () => {
 export const relayOn = () => !isOff() && (ticked || hasSaved());
 /** Off keeps the saved relay and does not use it. */
 export function setRelayOn(on: boolean) {
+  togetherLog.add('app', 'relay server switched', { on, saved: hasSaved() });
   ticked = on;
   offHere = !on;
   try {

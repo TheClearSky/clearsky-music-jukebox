@@ -45,12 +45,12 @@ export const slimAnalysis = (a: SongAnalysis): NonNullable<InfoAnswer['a']> => (
   drops: a.drops.slice(0, 16).map((d) => ({ time: r2(d.time), conf: r2(d.conf), buildStart: d.buildStart === null ? null : r2(d.buildStart) })),
   chorus: a.chorusEntry === null ? null : r2(a.chorusEntry),
   entry: { time: r2(a.entry.time), kind: a.entry.kind === 'hook' ? 'chorus' : a.entry.kind, conf: r2(a.entry.conf) },
-  ...(a.catchy === undefined ? {} : { cat: a.catchy && { at: r2(a.catchy.all[0]), end: a.catchy.ends?.all == null ? null : r2(a.catchy.ends.all) }, bars: a.downbeats.slice(0, 250).map(r2) }),
+  ...(a.catchy === undefined ? {} : { cat: a.catchy && { at: r2(a.catchy.all[0]), end: a.catchy.ends?.all == null ? null : r2(a.catchy.ends.all), ...(a.catchy.first ? { f: a.catchy.first.map(r2) as [number, number] } : {}) }, bars: a.downbeats.slice(0, 250).map(r2) }),
 });
 const fullAnalysis = (key: string, a: NonNullable<InfoAnswer['a']>): SongAnalysis => ({
   version: ANALYSIS_VERSION, trackKey: key, durationSec: a.dur, analysedAt: 0, ms: 0, bpm: a.bpm, bpmConf: 0, beats: [], downbeats: a.bars ?? [], downbeatConf: 0, curveHz: 1, energy: [], bass: [],
   sections: a.sections.map(({ as, ...s }) => ({ ...s, label: as ?? s.label })), hook: a.hook, drops: a.drops, chorusEntry: a.chorus, entry: a.entry,
-  ...(a.cat === undefined ? {} : { catchy: a.cat && { all: [a.cat.at], ends: { all: a.cat.end } } }),
+  ...(a.cat === undefined ? {} : { catchy: a.cat && { all: [a.cat.at], ends: { all: a.cat.end }, ...(a.cat.f ? { first: a.cat.f } : {}) } }),
 });
 
 /** What another device sent, as the Lyrics view shows it. Null: it has none. */

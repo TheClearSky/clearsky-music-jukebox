@@ -11,6 +11,8 @@ export type QueueDeps<R = SongAnalysis> = {
   /** Read + decode + analyse; 'skip' when the song cannot be read without asking (no permission, file gone). */
   analyse(trackKey: string, signal: AbortSignal): Promise<R | 'skip'>;
   save(a: R): Promise<void>;
+  /** Not now for this song (music plays): asked again after the next quiet moment. */
+  hold?: (key: string) => boolean;
   /** Resolves at a quiet moment (requestIdleCallback in the browser). */
   idle(): Promise<void>;
 };
@@ -62,6 +64,7 @@ export function createJobQueue<R>(deps: QueueDeps<R>): AnalysisQueue<R> {
       while (pending.length && !st.paused) {
         await deps.idle();
         if (st.paused || !pending.length) break;
+        if (deps.hold?.(pending[0])) continue; // (not now: what is put in front meanwhile goes first)
         const key = pending.shift()!;
         set({ current: key });
         if (await deps.isDone(key)) {

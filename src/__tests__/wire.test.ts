@@ -20,6 +20,7 @@ const KNOWN: Record<number, string> = {
   11: 'd823f98f605b29c2', // a song's manifest says where each second is
   12: 'cec0f758acfc9bc4', // a section's newer name goes along (`as`)
   13: '480017f7d61a6d96', // 2027-01-01: Catchy mode of the remote mix (`ca`, `out`, `ns`, `catchy`), a song's catchy part and bars, everyone's debug log
+  15: 'bc9b81498e5ed93c', // 2027-01-01: the chat (`jb.talk`), lighter copies of songs (`lite`, `lited`, `pace`), the first time of a catchy part (`cat.f`)
   14: '480017f7d61a6d96', // (the same messages; what both sides work out themselves changed)
 };
 const fingerprint = () => {

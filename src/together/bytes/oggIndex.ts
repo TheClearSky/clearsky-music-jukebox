@@ -125,6 +125,8 @@ export function goodIndex(x: OggIndex, size: number): boolean {
   return x.at > 0 && bytes === size && x.total > 0 && over >= 0 && over <= 5760;
 }
 
+/** How long it is. */
+export const secondsOf = (x: OggIndex) => (x.total - (x.head[10] | (x.head[11] << 8))) / RATE;
 /** Seconds of sound that are here when every byte before `to` is. */
 export function secondsTo(x: OggIndex, to: number): number {
   let at = x.at, t = 0;

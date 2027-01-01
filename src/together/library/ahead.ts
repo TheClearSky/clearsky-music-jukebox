@@ -98,6 +98,8 @@ export function planAhead(x: {
   have: (sid: string) => AheadHave;
   /** The user asked the browser to save data: only the next two, and what somebody is about to play. */
   save?: boolean;
+  /** A slow line: only the next two and what somebody is about to play, but the next one still whole. */
+  few?: boolean;
   /** false: the next song whole only near the end of the playing one. */
   whole?: boolean;
 }): AheadItem | null {
@@ -106,7 +108,7 @@ export function planAhead(x: {
   const known = new Map<string, AheadHave>();
   const have = (sid: string) => known.get(sid) ?? (known.set(sid, x.have(sid)), known.get(sid)!);
   // (a song that cannot come at all does not take one of the ten places; one that is here does)
-  const next = [...new Set(x.next)].filter((s) => s !== nowSid && !(have(s).over && !have(s).here)).slice(0, x.save ? AHEAD_FIRST : AHEAD_SONGS);
+  const next = [...new Set(x.next)].filter((s) => s !== nowSid && !(have(s).over && !have(s).here)).slice(0, x.save || x.few ? AHEAD_FIRST : AHEAD_SONGS);
   const soon = [...new Set(x.soon)].filter((s) => s !== nowSid).slice(0, SOON_MAX);
   const start = (sid: string, max: number, prio: 1 | 3): AheadItem | null => {
     const h = have(sid);
@@ -126,7 +128,7 @@ export function planAhead(x: {
     if (it) return it;
   }
   if (first && !first.over && x.now?.toEnd && x.whole !== false && first.size > 0 && first.size <= NEXT_MAX_BYTES) return { sid: next[0], bytes: null, prio: 3 };
-  for (const sid of new Set(x.seen ?? [])) {
+  for (const sid of new Set(x.few ? [] : (x.seen ?? []))) {
     if (sid === nowSid) continue;
     const it = start(sid, HEAD_BYTES, 3);
     if (it && it.bytes! - have(sid).here <= (x.budget ?? Infinity)) return it;

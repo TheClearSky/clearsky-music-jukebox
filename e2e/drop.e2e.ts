@@ -157,6 +157,8 @@ test('Catchy mode, the whole part: a song starts with the lines before its catch
   await expect(whole).toHaveAttribute('aria-pressed', 'true');
   await p.keyboard.press('Escape');
   await row(p, 'Hollow Clicks').click();
+  // (a slow computer still has the song before for a moment, and that one is past 29 s too)
+  await expect.poll(async () => (await now()).t, { timeout: 15_000 }).toBe('Hollow Clicks');
   await expect.poll(async () => (await now()).at, { timeout: 15_000 }).toBeGreaterThan(29);
   expect((await now()).at).toBeLessThan(36);
   await p.evaluate(async (src) => (await import(/* @vite-ignore */ `${src}player/player.ts`)).player.seek(74), SRC);

@@ -18,6 +18,10 @@
 .ss-share .cv-add-go:disabled { background: transparent; color: inherit; box-shadow: inset 0 0 0 1px currentColor; cursor: default; }
 .ss-share .cv-add-row { min-height: 44px; }
 
+/* the three choices wrap on a narrow phone; its words keep their distance */
+.ss-quality .tg-note { margin-top: 8px; }
+.ss-quality .tg-pp-preset[aria-pressed='true'] { color: #f6f2e8; }
+
 /* the timing slider takes the popover's width (the volume one is a short key beside Next) */
 .tg-vol.ss-timing { width: 100%; margin: 10px 0 4px; }
 

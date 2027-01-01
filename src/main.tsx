@@ -13,6 +13,9 @@ import { routes } from './routes';
 import './index.css';
 // M14 leftovers: touch targets + short-screen room (two switches in app/phoneFit.ts)
 import './app/phoneFit';
+import './app/install';
+import { startOffline } from './app/installWorker';
+import { toast } from './proto/kit';
 
 // Hash routing: GitHub Pages has no SPA fallback, so a deep link must live in the #fragment.
 const router = createHashRouter(routes);
@@ -22,3 +25,6 @@ createRoot(document.getElementById('root')!).render(
     <RouterProvider router={router} />
   </StrictMode>,
 );
+
+// Opens without internet after one visit (public/session-sw.js). Not in the dev server.
+if (import.meta.env.PROD) startOffline(toast);

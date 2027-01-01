@@ -5,6 +5,8 @@ import { localKey } from '@/library/localKey';
 import { library, libraryStore } from '@/library/store';
 import { toast } from '@/proto/kit';
 import { readLatencyMs, writeLatencyMs } from '../../bytes/flag';
+import { QUALITIES, QUALITY_WORDS } from '../../light/level';
+import { lightStore, useLight } from '../../light/store';
 import type { AddAsk } from '../../library/attach';
 import { SHARE_WHY } from '../../library/shareFlow';
 import { useSessionLib } from '../../sessionLib';
@@ -12,6 +14,7 @@ import { POPOVER_EVENT } from '@/proto/menuSkin';
 import { Avatar } from '../parts';
 import { mb } from './seed';
 import { openSession } from './shell';
+import '../remote.css';
 import './session.css';
 
 /**
@@ -72,6 +75,7 @@ export function SessionFoot() {
         </p>
       ))}
       <DataUsed />
+      <SoundQuality />
       <Timing />
     </>
   );
@@ -109,8 +113,26 @@ function AddCard({ a }: { a: AddAsk }) {
   );
 }
 
+/** What this device takes of the others' songs: as they are, or lighter on a slow connection (light/). */
+function SoundQuality() {
+  const { quality } = useLight();
+  return (
+    <Disclosure title="Sound quality in sessions" className="tg-more ss-quality">
+      <div className="tg-pp-presets" role="group" aria-label="Sound quality in sessions">
+        {QUALITIES.map((q) => (
+          <button key={q} type="button" className="tg-pp-preset" aria-pressed={quality === q} onClick={() => lightStore.choose(q)}>
+            {QUALITY_WORDS[q].name}
+          </button>
+        ))}
+      </div>
+      <p className="tg-note">{QUALITY_WORDS[quality].hint} For songs from other devices, from the next song on.</p>
+    </Disclosure>
+  );
+}
+
 function DataUsed() {
   const lib = useSessionLib();
+  const { playing } = useLight();
   const [, tick] = useState(0);
   useEffect(() => {
     const t = setInterval(() => tick((x) => x + 1), 2000);
@@ -119,7 +141,7 @@ function DataUsed() {
   const d = lib?.traffic();
   return d ? (
     <p className="tg-note">
-      Song data this session: {mb(d.in)} in · {mb(d.out)} out
+      Song data this session: {mb(d.in)} in · {mb(d.out)} out{playing ? ' · Lighter sound' : ''}
     </p>
   ) : null;
 }

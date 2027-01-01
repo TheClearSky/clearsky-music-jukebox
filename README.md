@@ -41,12 +41,12 @@
 | 🌌 **A stage for the song** | A 3D Now Playing stage (turntable, orrery, constellation) that moves with the music: kicks, snares, hi-hats and swells each drive their own motion, coloured from the cover art. |
 | 🎚️ **Sound** | A ten-band equalizer, presets (Slow+reverb, Big hall, Lo-fi radio…), echo, reverb, speed and pitch with a keep-pitch lock. |
 | 🧩 **Advanced Effects** | Wire your own effects: 22 of them (delays, reverbs, crushers, wobbles, pitch), 8 ready-made ones to start from, saved by name. Or describe a sound (“underwater”, “robot in a church”) and it is wired for you, on your device. Heard at once, by everyone in a session, and in downloads. The editor is [react-blender-nodes](https://github.com/TheClearSky/react-blender-nodes). |
-| ⚡ **Catchy mode** | Just the best parts: every song starts with the lines that lead up to its catchy part, plays the whole part (or just 8, 16 or 32 bars of it), and blends into the next one: the old song thins out while the new one is already whole, on the beat when their tempos match. In a session it is one switch for everyone, and songs fade instead of blending. |
+| ⚡ **Catchy mode** | Just the best parts: every song starts with the lines that lead up to its catchy part, plays the whole part (or just 8, 16 or 32 bars of it), and blends into the next one: the old song thins out while the new one is already whole, on the beat when their tempos match. Choose the strongest time of that part, or the first time the song gets there. In a session it is one switch for everyone (the host chooses which time), and songs fade instead of blending. |
 | 💬 **Ask the jukebox** | Type what you want, in English or Hinglish: play, queue, jump to the chorus, change the sound. Ask “what effects are there?” for every option, or type / for all commands. Works without a model download; switch it on in Settings. |
 | 🎆 **Your year** | Your year in music as a set of cards: minutes, top songs and artists, streaks, the hours you listen. Counted on your device. |
 | 👥 **Several artists** | Songs with more than one artist list each one, and each name opens its own page. |
 | 📻 **Songs like this** | "More like this" and an endless Song radio from any song, from the audio itself: tempo, loudness, brightness and timbre measured on your device. Optionally an AI model that hears mood and instruments, and search by description ("rainy night piano"). |
-| 🎧 **Listen together** | Start a session, send the link, and listen at the same moment on several devices, browser to browser. Everyone adds songs from their own device to one shared queue, the remote mix, and you can import the queue you were playing; each song plays with the effects of whoever added it. The host decides who may pause, skip, queue or add songs, or change a song's effects. |
+| 🎧 **Listen together** | Start a session, send the link, and listen at the same moment on several devices, browser to browser. Everyone adds songs from their own device to one shared queue, the remote mix, and you can import the queue you were playing; each song plays with the effects of whoever added it. The host decides who may pause, skip, queue or add songs, or change a song's effects. A small chat lets everyone in the session write to each other. On a slow line, songs come as lighter copies, and as the original again when the line is better (or as you choose under “Sound quality in sessions”). MP3 files can sit a few hundredths of a second apart between two browsers after a jump. |
 
 ## Privacy
 
@@ -55,7 +55,7 @@ IndexedDB and local storage on your device. There is no backend to send it to, a
 turn on or start one of these:
 
 - **Listen together** (only after you press Start or Join): the music the host plays and the songs you share go straight
-  to the people you let in, browser to browser and encrypted; names, song titles, covers and the queue go with them.
+  to the people you let in, browser to browser and encrypted; names, song titles, covers, the queue and what you write in the chat go with them (the chat is gone when the session ends).
   Public relay servers help the browsers find each other and carry small encrypted messages, never your music. The
   devices of a session also give each other their debug logs (how the connection and the player did, the kind of browser;
   no song names, no full addresses), so “Copy debug log” has everyone's. What you
@@ -98,6 +98,14 @@ They are our own; the one that hears the music was taught with the help of
 
 Linking a folder uses the File System Access API: **Chrome and Edge on desktop** (and Chrome on Android). Other
 browsers can open files directly.
+
+## Install it, and use it without internet
+
+On Android, and on a PC in Chrome or Edge, Settings shows an “Install app” key when the browser offers it. On iPhone and iPad:
+tap Share, then Add to Home Screen. After one visit the app also opens without internet, Now Playing included: about
+1.7 MB in all, most of it fetched quietly a few seconds after the first start. The heavy parts (the engine of the optional models, the
+song-parts networks, the effects editor) are kept once you have used them. A new version is picked up the next time you
+open the app; it never reloads a page that is open.
 
 ## Develop
 

@@ -58,7 +58,7 @@ export type SongAnalysis = {
   entry: { time: number; kind: 'drop' | 'chorus' | 'start' | 'hook'; conf: number; /** Where that part ends, and where the lines that lead up to it begin (only from catchy/pick.ts). */ end?: number; from?: number };
   /** The catchy part, seconds: where it starts (`all`) and ends (null: not before the song does). null: too short to have one;
    * missing: an analysis from before it was looked for. (`indian`, more than one place: from older versions.) */
-  catchy?: { all: number[]; indian?: number[]; ends?: { all: number | null; indian?: number | null } } | null;
+  catchy?: { all: number[]; indian?: number[]; ends?: { all: number | null; indian?: number | null }; /** The first time of it that is nearly as good, start and end (missing: analysed before this was kept). */ first?: [number, number] } | null;
   /** What found the sections, drops, hook and catchy part (missing: the first rules), and whether timed lyrics helped. */
   parts?: { by: number; words: boolean };
 };

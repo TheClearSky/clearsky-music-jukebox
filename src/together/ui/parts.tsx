@@ -541,7 +541,7 @@ export function ConnectionActions({ s }: { s: TogetherState }) {
  * M12 WP2: copy the debug log, everyone's in one (no song names, no full IP addresses). When the clipboard is not allowed, the text is
  * shown in a box, already selected, to copy by hand.
  */
-export function CopyLogButton({ small = false }: { small?: boolean }) {
+export function CopyLogButton({ small = false, look }: { small?: boolean; look?: string }) {
   const [text, setText] = useState<string | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -567,7 +567,7 @@ export function CopyLogButton({ small = false }: { small?: boolean }) {
   };
   return (
     <>
-      <button type="button" className={small ? 'tg-link-btn tg-log-link' : 'tg-btn'} title="Everyone's in this session: how it went, no song names" onClick={() => void go()}>
+      <button type="button" className={look ?? (small ? 'tg-link-btn tg-log-link' : 'tg-btn')} title="How it went, in a session everyone's: no song names" onClick={() => void go()}>
         Copy debug log
       </button>
       {text !== null && (

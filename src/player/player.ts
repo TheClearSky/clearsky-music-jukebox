@@ -4,6 +4,7 @@ import { createFx, probeFx, probePitch, type Fx } from './fx';
 import { createBlend, type Deck, type Source } from './drop/blend';
 import { prefs } from '@/prefs/prefs';
 import { sound, type Sound } from './sound';
+import { watchPlaying } from '@/analysis/heavy';
 import { audioLog } from './audioLog';
 import { createClockWatch, createRateOwner, rateTarget, type RateOwner } from './rate';
 import { folderPermission } from '@theclearsky/easy-folder-management-ui';
@@ -174,9 +175,22 @@ function checkAudio(why: string) {
 }
 const ctxInfo: { sampleRate: number; outputLatency: number | null } = { sampleRate: 0, outputLatency: null };
 
+watchPlaying(() => state.playing);
+
+/** The browser's own count of moments the sound was not ready in time (Chrome): a click or a gap. Into the log. */
+let drops = 0;
+function watchDrops() {
+  const c = ctx as (AudioContext & { playbackStats?: { underrunEvents: number }; playoutStats?: { fallbackFramesEvents: number } }) | null;
+  const n = c?.playbackStats?.underrunEvents ?? c?.playoutStats?.fallbackFramesEvents;
+  if (typeof n !== 'number') return;
+  if (n > drops) audioLog.add('sound dropped out', { times: n - drops, hidden: document.hidden, paused: audio?.paused ?? true });
+  drops = n;
+}
+
 /** Feed the clock watch and act on what it finds. */
 function watchClock() {
   if (!audio || demo) return;
+  watchDrops();
   const el = audio;
   const steady = clockSteady && !el.paused && !el.seeking && el.readyState >= 3;
   const v = clockWatch.feed({ wall: performance.now(), media: el.currentTime, ctx: ctx ? ctx.currentTime : null, rate: el.playbackRate, steady });
@@ -511,7 +525,9 @@ function deckOf(el: HTMLAudioElement): Deck | null {
 function ensureGraph(allowed = false) {
   if (ctx || !audio || (!allowed && untouchedHost())) return;
   try {
-    ctx = new AudioContext();
+    // 2027-01-01 "sounds too noisy" on a phone: with the smallest buffer (3 ms there) the sound broke up, and ran too
+    // fast, once the screen was off. So the large one (20 ms instead of 10 on a PC); its delay is part of the sync's own offset.
+    ctx = new AudioContext({ latencyHint: 'playback' });
     const c = ctx as AudioContext & { outputLatency?: number };
     ctxInfo.sampleRate = ctx.sampleRate;
     ctxInfo.outputLatency = typeof c.outputLatency === 'number' ? c.outputLatency : null;
@@ -990,8 +1006,9 @@ function readyNext() {
   const soon = [state.track, ...upcoming(state.queue, 20).map((id) => all.get(id))].filter((t): t is Track => !!t);
   void import('@/analysis/analysisService').then((m) => m.prepareCatchy(soon, rest)).catch(() => {});
 }
-let pickedBy = prefs.get().catchyPick;
-prefs.subscribe(() => prefs.get().catchyPick !== pickedBy && ((pickedBy = prefs.get().catchyPick), blend.forget()));
+const picks = () => `${prefs.get().catchyPick} ${prefs.get().catchyWhich}`;
+let pickedBy = picks();
+prefs.subscribe(() => picks() !== pickedBy && ((pickedBy = picks()), blend.forget()));
 dropClock();
 
 /* RL-3 / I4: a missing song is skipped (it goes to Skipped, never Removed) and playback continues. The note is shown

@@ -11,7 +11,7 @@ import { formatDuration, toast } from '@/proto/kit';
 import { adderOf } from '../../library/remotePlay';
 import { soonProps } from './menu';
 import { ByTag } from '../GuestTag';
-import { arrivedWords, byParts } from '../../library/sessionRows';
+import { byParts, hereWords } from '../../library/sessionRows';
 import { move } from '@/player/line';
 import type { QRow } from '../../library/timeline';
 import { allows, leastPower, POWER_INFO, type GuestAction } from '../../powers';
@@ -84,14 +84,14 @@ export default function RemoteQueue({ find = '' }: { /** Only the songs that mat
     return () => clearTimeout(t);
   }, [mine]);
   const shape = (x: Pick<QRow, 'sid' | 'ti' | 'ar' | 'ms' | 'ow' | 'by'>): QSong => {
-    const here = lib?.arrived(x.sid) ?? null;
+    const got = lib?.arriving(x.sid) ?? null, here = got?.share ?? null;
     return {
       id: x.sid,
       title: x.ti,
       artist: x.ar,
       coverId: coverOf(rowsOf.get(x.sid)?.key, sessionCover(x.sid)),
       lead: <ByTag parts={words(x.ow, x.by)} />,
-      tail: here === 1 ? ' · here' : arrivedWords(here === 0 ? null : here),
+      tail: here === 0 ? '' : hereWords(got),
       props: soonProps(x.sid),
       end: (
         <>
@@ -166,8 +166,8 @@ export default function RemoteQueue({ find = '' }: { /** Only the songs that mat
   const nowSid = lib?.nowNext().now ?? null;
   const nowRow = nowSid ? rowsOf.get(nowSid) : undefined;
   const nowSrc = nowRow?.src.find((y) => y.sid === nowSid);
-  const soonNow = nowSid || real.length ? { title: nowRow?.title ?? (nowSid ? '…' : 'Nothing is playing yet'), artist: (nowRow && [nowRow.artist, ...(nowRow.ft ?? [])].join(', ')) ?? (nowSid ? '' : 'Tap a song below to start'), coverId: coverOf(nowRow?.key, nowSid ? sessionCover(nowSid) : null), cover: null, by: nowSrc ? words(nowSrc.owner, nowSrc.by) : [], here: nowSid ? (lib?.arrived(nowSid) ?? null) : null } : null;
-  const now = session ? { title: session.title, artist: [session.artist, ...(session.featuring ?? [])].join(', '), coverId: coverOf(session.trackKey, sessionCover(session.sid)), cover: null, by: words(session.owner, adderOf(session)), here: lib?.arrived(session.sid) ?? null } : soonNow;
+  const soonNow = nowSid || real.length ? { title: nowRow?.title ?? (nowSid ? '…' : 'Nothing is playing yet'), artist: (nowRow && [nowRow.artist, ...(nowRow.ft ?? [])].join(', ')) ?? (nowSid ? '' : 'Tap a song below to start'), coverId: coverOf(nowRow?.key, nowSid ? sessionCover(nowSid) : null), cover: null, by: nowSrc ? words(nowSrc.owner, nowSrc.by) : [], here: nowSid ? (lib?.arriving(nowSid) ?? null) : null } : null;
+  const now = session ? { title: session.title, artist: [session.artist, ...(session.featuring ?? [])].join(', '), coverId: coverOf(session.trackKey, sessionCover(session.sid)), cover: null, by: words(session.owner, adderOf(session)), here: lib?.arriving(session.sid) ?? null } : soonNow;
   const waits = real.length + more;
   const people = lib?.people().length ?? 2;
   if (!now && !waits && !played.length && lib && !isHost && (lib.list().rev < 0 || lib.list().total > 0)) return <p className="px-4 py-3 text-sm text-lilac">Loading the remote mix…</p>;
@@ -212,7 +212,7 @@ export default function RemoteQueue({ find = '' }: { /** Only the songs that mat
         nowWords={now && (session || nowRow) ? { title: now.title, artist: now.artist } : null}
         now={
           now && (
-            <NowCard title={now.title} artist={now.artist} lead={<ByTag parts={now.by} />} tail={now.here === 1 ? ' · here' : arrivedWords(now.here)} coverId={now.coverId} src={now.cover} playing={!!session && playing} />
+            <NowCard title={now.title} artist={now.artist} lead={<ByTag parts={now.by} />} tail={hereWords(now.here)} coverId={now.coverId} src={now.cover} playing={!!session && playing} />
           )
         }
         hands={{

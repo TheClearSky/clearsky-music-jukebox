@@ -57,4 +57,14 @@ export function createAudioLog(max = MAX_LINES) {
 /** The one player log of this page. */
 export const audioLog = createAudioLog();
 
+/** An error nobody caught: its kind and where in the code, never its words (they may hold a file name). */
+export function errorPlace(e: unknown): { error: string; at: string } {
+  const at = e instanceof Error ? /([\w.-]+\.(?:js|tsx?))(?:\?[^:\s]*)?:(\d+):(\d+)/.exec(e.stack ?? '') : null;
+  return { error: e instanceof Error ? e.name : typeof e, at: at ? `${at[1]}:${at[2]}:${at[3]}` : '-' };
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('error', (e) => e.error && audioLog.add('page error', errorPlace(e.error)));
+  window.addEventListener('unhandledrejection', (e) => audioLog.add('page error (promise)', errorPlace(e.reason)));
+}
+
 if (typeof window !== 'undefined') (window as unknown as { __jukeboxAudioLog?: () => string }).__jukeboxAudioLog = () => audioLog.text();

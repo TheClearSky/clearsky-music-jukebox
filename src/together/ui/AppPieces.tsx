@@ -1,6 +1,7 @@
 import { TogetherEngine } from './parts';
 import { DeckLink } from './deckLink';
 import { SharedStrip, TogetherSeal, TogetherSealPopover } from './VariantSeal';
+import { TalkRoot } from './session/TalkRoot';
 import { GuestToasts, HostToasts } from './PowersPanel';
 
 /**
@@ -27,5 +28,10 @@ export function TogetherCardPieces() {
 export const TogetherCornerPieces = TogetherSeal;
 
 export function TogetherRootPieces() {
-  return <TogetherSealPopover />;
+  return (
+    <>
+      <TogetherSealPopover />
+      <TalkRoot />
+    </>
+  );
 }

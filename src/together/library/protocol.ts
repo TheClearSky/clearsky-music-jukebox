@@ -284,7 +284,7 @@ const SlimAnalysis = z.object({
   chorus: sec.nullable(),
   entry: z.object({ time: sec, kind: z.enum(['drop', 'chorus', 'start']), conf }),
   /** The catchy part (null: too short to have one; absent: not looked for), and the bar lines. */
-  cat: z.object({ at: sec, end: sec.nullable() }).nullable().optional(),
+  cat: z.object({ at: sec, end: sec.nullable(), /** The first time of it. */ f: z.tuple([sec, sec]).optional() }).nullable().optional(),
   bars: z.array(sec).max(250).optional(),
 });
 export const LibSndSchema = z

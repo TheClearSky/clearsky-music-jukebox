@@ -1,3 +1,4 @@
+import { pipeOpen } from '@/app/installWorker';
 import { headFor, parseRange } from './range';
 
 /**
@@ -52,6 +53,7 @@ export function serveToServiceWorker(provider: ByteProvider, log?: (event: strin
   const sw = swApi();
   if (!sw) return () => {};
   const open = new Set<MessagePort>();
+  const closePipe = pipeOpen(); // (a new version of the worker waits until the songs are done)
   const onMessage = (e: MessageEvent) => {
     const d = e.data as { t?: string; sid?: string; range?: string | null } | null;
     const port = e.ports?.[0];
@@ -65,6 +67,7 @@ export function serveToServiceWorker(provider: ByteProvider, log?: (event: strin
     sw.removeEventListener('message', onMessage);
     for (const p of open) p.close();
     open.clear();
+    closePipe();
   };
 }
 

@@ -43,17 +43,27 @@ export function chances(net: NumberFile, name: string, cols: Float32Array[]): Fl
 
 /** How much an end in the middle of a sung line counts against a choice. */
 const CUT_OFF = 2.5;
+/** "The first time": the earliest choice with at least this much of the best one's chance, over before the next begins (or nearly so). */
+const ENOUGH = 0.1, OVER = 4;
 /**
  * The choice with the most chance within 3 s of both its ends, and how sure that is. `sung`: how much somebody is mid-line at
  * a time (0 = not): of near choices, the one that lets the singer finish wins.
  */
-export function bestOf(c: Candidates, p: Float64Array, sung: (t: number) => number): { from: number; to: number; sure: number } | null {
+export function bestOf(c: Candidates, p: Float64Array, sung: (t: number) => number): { from: number; to: number; sure: number; first: { from: number; to: number } } | null {
   let best = -1, most = -Infinity, sure = 0;
+  const worth = new Float64Array(c.count);
   for (let r = 0; r < c.count; r++) {
     let s = 0;
     for (let q = 0; q < c.count; q++) if (Math.abs(c.a[r] - c.a[q]) <= SAME && Math.abs(c.b[r] - c.b[q]) <= SAME) s += p[q];
-    const v = Math.log(s + 1e-3 * p[r] + 1e-9) - CUT_OFF * sung(c.b[r]);
+    const v = (worth[r] = Math.log(s + 1e-3 * p[r] + 1e-9) - CUT_OFF * sung(c.b[r]));
     if (v > most) (most = v), (best = r), (sure = s);
   }
-  return best < 0 ? null : { from: c.from[best], to: c.to[best], sure };
+  if (best < 0) return null;
+  let first = best;
+  for (let next = best; next >= 0; ) {
+    first = next;
+    next = -1;
+    for (let r = 0; r < c.count; r++) if (c.b[r] <= c.a[first] + OVER && c.a[r] < c.a[first] && worth[r] >= most + Math.log(ENOUGH) && (next < 0 || worth[r] > worth[next])) next = r;
+  }
+  return { from: c.from[best], to: c.to[best], sure, first: { from: c.from[first], to: c.to[first] } };
 }

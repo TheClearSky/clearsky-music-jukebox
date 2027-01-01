@@ -1,4 +1,5 @@
 import { analysisQueue } from '@/analysis/analysisService';
+import { playingTurn } from '@/analysis/heavy';
 import { playerStore } from '@/player/player';
 
 /**
@@ -23,7 +24,7 @@ export async function heavyTurn(gapMs = 1500): Promise<void> {
     const busyM9 = analysisQueue().state().current !== null;
     const touched = performance.now() - lastTouch < 1500;
     const hiddenSilent = typeof document !== 'undefined' && document.hidden && !playerStore.get().playing;
-    if (!busyM9 && !touched && !hiddenSilent) break;
+    if (!busyM9 && !touched && !hiddenSilent && playingTurn()) break;
     await sleep(1000);
   }
   await idleCallback(8000);

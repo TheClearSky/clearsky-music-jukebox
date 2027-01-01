@@ -35,6 +35,8 @@ export const PrefsSchema = z.object({
   dropUntil: z.enum(['end', 'bars']).default('end'),
   /** How the catchy part is found: `old` = the drop, else the first chorus; the other two = what the model hears (one model for all songs; two names from older versions). */
   catchyPick: z.enum(['old', 'all', 'indian']).default('indian'),
+  /** Which time of it plays: the strongest, or the first that is nearly as good (analysis/catchy/pick.ts). In a session the host's choice counts for everybody. */
+  catchyWhich: z.enum(['best', 'first']).default('best'),
   /** Playlists leave out the songs that are not on this device. */
   hideMissing: z.boolean().default(false),
 });
