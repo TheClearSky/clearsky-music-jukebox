@@ -13,6 +13,8 @@ import { QueueSaveHeader, QueueSaveSlip, QueueSaveStrip, type QueueSaveLook } fr
 import { decks, useDecks } from './deck';
 import '@/together/ui/session/mix.css';
 import './bar.css';
+import { LineTime } from '@/sections/LineTime';
+import '@/sections/lineTime.css';
 
 const RemoteQueue = lazy(() => import('@/together/ui/session/RemoteQueue'));
 
@@ -88,6 +90,7 @@ function Bar({ look, onOpen, onQueue, queueOpen, onSound, soundOpen, addon: addo
       )}
       <Seek times={false} className="pb-seek" />
       {addon?.seek}
+      {look === 'glow' && <LineTime />}
       {addon?.top}
       <div className="pb-row">
         <span className="pb-nowwrap">

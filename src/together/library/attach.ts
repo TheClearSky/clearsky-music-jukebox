@@ -16,6 +16,7 @@ import { manifestDigest } from './verify';
 import { newSid } from '../bytes/protocol';
 import { hostEvents, hostRules } from '../hostRules';
 import type { Modes } from '../protocol';
+import { roomNow } from '../heard';
 import { createCounter, isNewer, RULES_REPEAT_MS } from '../newest';
 import { guestNotices } from '../remote';
 import { createResend } from '../resend';
@@ -202,10 +203,14 @@ export type LibraryOptions = {
 
 /** A change of the list that is missing: this long it may still come. */
 const GAP_WAIT_MS = 600;
+/** Songs that come in one after the other: this many times everybody is told at once, then this often (ms). */
+const SHARED_FREE = 15, SHARED_MS = 1000;
 const CONSENT_KEY = 'clearsky-music-jukebox-session-library-whole-v1';
 const WHOLE_TIMEOUT_MS = 6000;
 const ANSWER_TIMEOUT_MS = 10_000;
 const ASK_AGAIN_MS = 2500;
+/** A page of the list is about 17 000 characters (and comes over every relay when there is no direct link): a slow line needs its time. */
+const PAGE_TIMEOUT_MS = 45_000;
 /** Songs put out when the mix was replaced that the host remembers at most. */
 const OUT_MAX = 2000;
 /** With this many seconds here a device goes on without asking for more first. */
@@ -281,7 +286,7 @@ function searchOwnLibrary(q: string, shared: ReadonlySet<string>): { songs: Whol
 export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest', bytes: SessionBytes | null, log: Log, opts: LibraryOptions = {}): Promise<SessionLibrary> {
   const isHost = role === 'host';
   const knobs = readKnobs() as Record<string, unknown>;
-  const now = opts.now ?? Date.now;
+  const now = opts.now ?? roomNow;
   const ms = (x: unknown, d: number) => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? x : d);
   // ── WP-G: what a reload of this tab brings back (persist.ts) ──
   if (!opts.resume) wipePersisted();
@@ -430,11 +435,14 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     return !!h && sendVia(up, m, h);
   };
   /** Ask the host and wait for the answer with the same id. The same copy goes again every ASK_AGAIN_MS until then (one
-   *  lost on the way did nothing, ANALYSIS.md X8, X13); every request is safe to apply twice. */
+   *  lost on the way did nothing, ANALYSIS.md X8, X13), a page after twice as long each time: its answer is long, and a slow line filled up
+   *  with copies of it, none in time. Every request is safe to apply twice. */
   const ask = (m: LibUp & { id: number }, ms = ANSWER_TIMEOUT_MS): Promise<LibDown | null> =>
     new Promise((res) => {
-      const again = isHost ? undefined : setInterval(() => void toHost(m), ASK_AGAIN_MS);
-      const done = (a: LibDown | null) => (clearTimeout(t), clearInterval(again), waits.delete(m.id), res(a));
+      let again: ReturnType<typeof setTimeout> | undefined;
+      const later = (wait: number) => void (again = setTimeout(() => (void toHost(m), later(m.t === 'page' ? wait * 2 : wait)), wait));
+      if (!isHost) later(ASK_AGAIN_MS);
+      const done = (a: LibDown | null) => (clearTimeout(t), clearTimeout(again), waits.delete(m.id), res(a));
       const t = setTimeout(() => done(null), ms);
       waits.set(m.id, done);
       if (!toHost(m)) done(null);
@@ -532,6 +540,11 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
       // (as far as it was: until then the screens show the list before)
       for (let i = 0; i < 100 && !ended && (await loadMore()) && cache.rows.length < shown.rows.length; i++);
     })().finally(() => void (again = null)));
+  /** The list that is coming in stopped half way (a page got no answer, or a late one began it anew): on with it. The screens show the one
+   *  before until then, which looks complete, so nobody else asks. */
+  const goOnLoading = () => {
+    if (!ended && shown !== cache && cache.rev >= 0 && !loading && !again && canTell()) void loadMore();
+  };
   /** The next page of the list (true while more is left). */
   function loadMore(): Promise<boolean> {
     if (isHost) return Promise.resolve(false);
@@ -539,7 +552,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     if (cache.rev >= 0 && cache.rows.length >= cache.total) return Promise.resolve(false);
     const p = (async (): Promise<boolean> => {
       try {
-        const a = await ask({ t: 'page', v: 1, id: nextId(), rev: Math.max(0, cache.rev), from: cache.rows.length, count: LIB_PAGE });
+        const a = await ask({ t: 'page', v: 1, id: nextId(), rev: Math.max(0, cache.rev), from: cache.rows.length, count: LIB_PAGE }, PAGE_TIMEOUT_MS);
         if (!a || a.t !== 'rows') return false;
         // A newer revision mid-way (its page was not applied): start again from the top.
         if (pageIn !== a.id) {
@@ -961,6 +974,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
   const forwarded = new Map<number, { asker: string; askerId: number; q: string; member: string; timer: ReturnType<typeof setTimeout> }>();
   let fwdN = 0;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  let sharedFree = SHARED_FREE, sharedAt = performance.now();
 
   const p10Of = (member: string) => member === me() || hasP10(hostRules.get().rule, rule, p10Ex.get(member));
   const p11Of = (member: string) => member === me() || hasP11(p11Session, p11Ex.get(member));
@@ -992,8 +1006,17 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     }
     while (putOut.size > OUT_MAX) putOut.delete(putOut.values().next().value!);
   }
-  const soon = () => {
-    if (!flushTimer) flushTimer = setTimeout(flush, 60);
+  const soon = (ms = 60) => {
+    if (!flushTimer) flushTimer = setTimeout(flush, ms);
+  };
+  /** Hundreds of songs, a few at a time: everybody hears of them once a second, not once per song (each message goes over every relay too). */
+  const flushShared = () => {
+    const t = performance.now();
+    sharedFree = Math.min(SHARED_FREE, sharedFree + (t - sharedAt) / SHARED_MS);
+    sharedAt = t;
+    if (sharedFree < 1) return soon(SHARED_MS);
+    sharedFree--;
+    flush();
   };
 
   function headFor(m: string): HeadMsg {
@@ -1066,7 +1089,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
         res.took.push(...again);
         refused.push(...res.refused.filter((r) => !again.includes(r.sid)));
         log('library: shared', { took: res.took.length, refused: refused.length, entries: index.total, sources: index.sources });
-        flush();
+        flushShared();
         return toMember({ t: 'ack', v: 1, id: m.id, ok: res.took.length > 0 || refused.every((r) => r.why === 'dup'), took: res.took, refused }, who);
       }
       case 'only': {
@@ -1291,6 +1314,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     timers.push(
       setInterval(() => {
         void announce();
+        goOnLoading();
         takeBackStrays();
         const s = room.getSnapshot();
         const h = hostId();
@@ -1717,6 +1741,7 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     // (its own file, or its own copy of the song, is still being read again: a moment after a reload)
     waitFor: (sid, hash) => (mine.has(sid) ? !mine.get(sid)!.blob : !ownCopy(sid, hash) && !!ownCopy(sid, hash, (m) => m.state === 'pending' && !m.blob)),
     retry: (sid) => play.retry(sid),
+    canFetch: (sid) => !!bytes?.hub.fetcher.reachable(sid),
   };
   /** How fast a song goes by its adder's effects: the timeline needs it also while this device is on Local. */
   const speedOf = (row: LibRow): number | null => {

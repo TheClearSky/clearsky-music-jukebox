@@ -232,7 +232,7 @@ function fakePlayer(clock: { now: number }, timers: Timer[]) {
 }
 type Timer = { at: number; fn: () => void };
 
-function world(guests: string[], opts: { gateMs?: number; held?: (id: string, pos: number) => { ahead: number; toEnd: boolean } } = {}) {
+function world(guests: string[], opts: { rtt?: number; gateMs?: number; held?: (id: string, pos: number) => { ahead: number; toEnd: boolean } } = {}) {
   const clock = { now: 1_000_000 };
   const timers: Timer[] = [];
   const sent: Timeline[] = [];
@@ -252,7 +252,7 @@ function world(guests: string[], opts: { gateMs?: number; held?: (id: string, po
       },
       trackOf: (r) => ({ sid: r.src[0].sid }) as SessionTrack,
       report: (st) => gov.onSt(id, st),
-      rtt: () => (id === 'host' ? 0 : 40),
+      rtt: () => (id === 'host' ? 0 : (opts.rtt ?? 40)),
       latencyMs: () => 0,
       knobs: {},
       log: () => {},
@@ -545,3 +545,34 @@ describe('M13 WP-E: governor + followers (fake clock, fake players)', () => {
 });
 
 /* ───────────────────────── WP-D open item 6 ───────────────────────── */
+
+describe('2027-01-01: one slow device does not hold up the room again and again', () => {
+  it('waited for 8 s once; the next starts wait 2 s for it, until it is ready in time again', async () => {
+    const w = world(['guest-a', 'guest-b']);
+    w.devices.get('guest-a')!.f.ready = false;
+    const wait = async (go: () => void) => {
+      const from = w.clock.now;
+      go();
+      while (w.gov.timeline().phase !== 'play' && w.clock.now - from < 20_000) await w.run(50);
+      return w.clock.now - from;
+    };
+    expect(await wait(() => w.gov.setQueue(w.rows, 0))).toBeGreaterThan(7000);
+    await w.run(2000);
+    expect(await wait(() => w.gov.request('seek', 60))).toBeLessThan(3000);
+    w.devices.get('guest-a')!.f.ready = true;
+    await w.run(3000);
+    await wait(() => w.gov.request('seek', 90));
+    await w.run(2000);
+    w.devices.get('guest-a')!.f.ready = false;
+    expect(await wait(() => w.gov.request('seek', 20))).toBeGreaterThan(7000);
+  });
+  it('a pause is heard within half a second, however slow a line is', async () => {
+    const w = world(['guest-a'], { rtt: 2500 });
+    w.gov.setQueue(w.rows, 0);
+    await w.run(8000);
+    expect(w.gov.timeline().phase).toBe('play');
+    w.gov.request('pause');
+    expect(w.gov.timeline()).toMatchObject({ phase: 'pause' });
+    expect(w.gov.timeline().at - w.clock.now).toBeLessThanOrEqual(500);
+  });
+});

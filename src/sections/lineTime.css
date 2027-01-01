@@ -1,0 +1,10 @@
+/* The song's time under the progress line (picked 2027-01-01, "Riding time"). The bar keeps its height: what its top
+   padding gains, its bottom padding gives back, so the cards that stand on it stay where they are. */
+.lt { position: absolute; left: 0; right: 0; top: 10px; height: 11px; z-index: 3; pointer-events: none; font: 600 13px/11px 'Barlow Condensed', 'Arial Narrow', sans-serif; font-variant-numeric: tabular-nums; letter-spacing: .03em; color: #f4f1e8; white-space: nowrap; }
+.lt-now { position: absolute; top: 0; translate: -50% 0; }
+.lt-now.is-aim { top: -1px; padding: 1px 6px; border-radius: 3px; background: #f4e2a6; color: #0b0a08; }
+.lt-end { position: absolute; right: 12px; top: 0; }
+.pb-glow:has(> .lt) { padding-top: 20px; padding-bottom: 8px; }
+/* under a finger nobody can read it: it stands above the line, unless the sections already say the time there */
+.lt-now.is-touch { top: -46px; }
+.pb:has(> .sx-a) .lt-now.is-touch { display: none; }

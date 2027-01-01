@@ -422,3 +422,16 @@ describe('together M12: reconnect guard', () => {
     expect(calls).toBe(1);
   });
 });
+
+describe('2027-01-01: an automatic restart does not cut a path that is being built', () => {
+  it('it waits while the library builds one, and tries once when that came to nothing', async () => {
+    let calls = 0, t = 100_000, building = true;
+    const r = createReconnector({ restart: () => (calls++, Promise.resolve(true)), log: () => {}, now: () => t, later: () => {}, building: () => building });
+    r.arm();
+    for (; t < 125_000; t += 1000) await r.check(true);
+    expect(calls).toBe(0);
+    building = false;
+    for (; t < 150_000; t += 1000) await r.check(true);
+    expect(calls).toBe(1);
+  });
+});

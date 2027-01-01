@@ -11,7 +11,7 @@ import { ByteServer, type ServerOptions } from './server';
  * the server (requests for files this device owns) or the fetcher (answers and bytes for files it receives). Both
  * roles run on every device: any member can own a song.
  */
-type PeerIn = { key: string; member: string; chan: ChannelLike; off: () => void };
+type PeerIn = { key: string; member: string; chan: ChannelLike; off: () => void; /** Nothing was heard on this link for some seconds; its channel is still open. */ quiet?: boolean };
 
 export type HubOptions = ServerOptions & FetcherOptions & {
   cache: SessionCache;
@@ -58,7 +58,7 @@ export class ByteHub {
 
   /** The open channel to use for `member`. */
   channelOf(member: string): PeerIn | null {
-    const open = [...this.peers.values()].filter((p) => p.member === member && p.chan.readyState === 'open');
+    const open = [...this.peers.values()].filter((p) => p.member === member && !p.quiet && p.chan.readyState === 'open');
     if (!open.length) return null;
     const order = this.opts.order?.(member) ?? [];
     for (const k of order) {
@@ -83,7 +83,10 @@ export class ByteHub {
   /** A byte channel to `member` (key = the room's peer id). Safe to call again for the same key. */
   addPeer(key: string, member: string, chan: ChannelLike) {
     const old = this.peers.get(key);
-    if (old?.chan === chan) return;
+    if (old?.chan === chan) {
+      if (old.quiet) ((old.quiet = false), this.fetcher.onLinkUp(member));
+      return;
+    }
     if (old) this.removePeer(key);
     chan.binaryType = 'arraybuffer';
     const onMessage = (e: Event) => {
@@ -101,6 +104,7 @@ export class ByteHub {
     };
     const onOpen = () => {
       if (this.memberBps.has(member)) this.server.setPeerLimit(key, this.memberBps.get(member));
+      for (const p of [...this.peers.values()]) if (p.quiet && p.member === member) this.removePeer(p.key); // (this one took its place)
       this.server.attach(key, chan);
       this.fetcher.onLinkUp(member);
     };
@@ -115,6 +119,17 @@ export class ByteHub {
     };
     this.peers.set(key, { key, member, chan, off });
     if (chan.readyState === 'open') onOpen();
+  }
+
+  /**
+   * The link went quiet. Its channel may come back with everything that is on its way in it, so the requests on both
+   * sides stay as they are (forgotten on one side only, the owner went on sending a song nobody waited for). Nothing new is
+   * asked on it until `addPeer` says it is alive, or until the channel closes.
+   */
+  quietPeer(key: string) {
+    const p = this.peers.get(key);
+    if (p?.chan.readyState === 'open') p.quiet = true;
+    else this.removePeer(key);
   }
 
   removePeer(key: string) {

@@ -39,6 +39,13 @@ export function createOnce(saved?: unknown) {
       p.top[kind] = id;
       return true;
     },
+    /** The newest number of a kind that this guest page sent and that counted (-1: none). */
+    newest: (member: string, e: string | undefined, kind: string): number => (e ? (pages.get(`${member}|${e}`)?.top[kind] ?? -1) : -1),
+    /** A press of another kind that says the same as this one too (a Next plays): an older press of this kind that comes later is left out. */
+    note(member: string, e: string | undefined, id: number, kind: string) {
+      const p = e ? pages.get(`${member}|${e}`) : undefined;
+      if (p && (p.top[kind] ?? -1) < id) p.top[kind] = id;
+    },
     /** For a reload of the host page (it comes back with what was applied). */
     dump: (): OnceDump => [...pages].map(([k, p]) => [k, [...p.ids], { ...p.top }]),
   };

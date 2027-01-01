@@ -12,7 +12,7 @@ import { getSessionGovernor, getSessionPlayer } from '@/player/sessionTrack';
 import type { LibPower, Power } from './powers';
 import { sessionNotes } from './sessionNotes';
 import type { Handoff, HandOffFn, TabClaim } from './tabs';
-import { heard } from './heard';
+import { heard, roomNow } from './heard';
 import { watchLifecycle } from './lifecycle';
 import { createKeepAwake, othersHere } from './keepAwake';
 import { BUILD, PROTO, VER_CHANNEL, VerSchema, verAnswer, verDue, type VerHeard, versionNotes } from './wire';
@@ -113,6 +113,7 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
     inviteLink: (code) => inviteLinkFor(code, page()),
     // M12 WP2: the library's own diagnostics into the debug log (it masks public IPs; the log masks every IP again).
     logger: togetherLog.logger,
+    now: roomNow,
     ...(E2E_RELAYS ? { relays: E2E_RELAYS } : {}),
     // The user's own relay server (TURN), read every time the connections are made (relay/relay.ts).
     turnServers: relayServersFor(lib),
@@ -137,6 +138,12 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
     log: slog,
     silentMs: () => heard.silent(l.role === 'guest' ? (l.hostId ? [l.hostId] : []) : [...l.guestsSeen]),
     awayMs: role === 'guest' ? 3500 : 5000,
+    // (2026-12-31: both sides' restarts cut each other's new path, 12 s until there was one. An attempt needs 2-8 s; one that
+    // takes longer is not waited for.)
+    building: () => {
+      const id = state.view.peer?.id ?? (l.role === 'guest' ? l.hostId : null), s = id && libSync ? libSync.getLinkStatus(id) : null;
+      return !!s && s.state === 'trying' && Date.now() - s.at < 10_000;
+    },
     // The guest first; when its restart did not do it, this side's own try may be the stuck one (measured 2026-12-31: 10 s
     // of nothing, then a path 1 s after the host's restart). The library repairs a path by itself within 4 s, mostly.
     holdAwayMs: role === 'guest' ? 5000 : 8500,
@@ -736,15 +743,15 @@ export function backToSession() {
 /** The host's clock now (guest), or my clock (host / no clock yet). */
 export function hostNow(): number {
   const l = live;
-  if (l?.role === 'guest' && l.hostId) return l.room.clock(l.hostId).now() ?? Date.now();
-  return Date.now();
+  if (l?.role === 'guest' && l.hostId) return l.room.clock(l.hostId).now() ?? roomNow();
+  return roomNow();
 }
 
 /** Where the progress line of what everyone hears stands now (on the guest by the host's clock). */
 export function sharedPosition(): number {
   const n = state.now;
   if (!n) return 0;
-  if (state.role === 'host') return heardPosition(n, Date.now(), 0);
+  if (state.role === 'host') return heardPosition(n, roomNow(), 0);
   // The host unreachable: the line stops a little after the last word from it (heartbeats come every 4 s).
   const t = hostNow();
   return heardPosition(n, state.view.kind === 'live' ? t : Math.min(t, n.at + 4000), 0);

@@ -9,6 +9,8 @@
  *      without an end: a limit on the count can always be outlasted by an outage). A guest's powers are its own, so
  *      they are not in jb.now: the host repeats them every RULES_REPEAT_MS.
  */
+import { roomNow } from './heard';
+
 export const ASK_FIRST_MS = 4000;
 export const ASK_MAX_MS = 30_000;
 export const RULES_REPEAT_MS = 12_000;
@@ -16,7 +18,7 @@ export const RULES_REPEAT_MS = 12_000;
 export const isNewer = (n: number, held: number | undefined): boolean => held === undefined || n > held;
 
 /** The sender's numbers: always rising, also over a reload (one device, one clock). */
-export function createCounter(now: () => number = Date.now) {
+export function createCounter(now: () => number = roomNow) {
   let n = 0;
   return () => (n = Math.max(n + 1, now()));
 }

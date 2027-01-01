@@ -308,4 +308,14 @@ describe('M13 WP-D: the player plays songs it does not own', () => {
     expect(P.playerStore.get().queue).toEqual(st.queue);
     expect(el().src).toBe('blob:A.mp3');
   });
+
+  it('a song that cannot be had: the song before does not play on under its title (2027-01-01)', async () => {
+    provide();
+    await P.player.playSession([remote('s1')], 0);
+    expect(el().src).toContain('/session/s1');
+    failWith = 'fetch';
+    await P.player.playSession([remote('s2')], 0);
+    expect(el().src).not.toContain('/session/s1');
+    expect(T.getSessionPlayer()!.media().sid).not.toBe('s2'); // (it is not in the element)
+  });
 });

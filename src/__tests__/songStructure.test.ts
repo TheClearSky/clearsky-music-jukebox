@@ -25,7 +25,7 @@ function checkGrid(song: SynSong, a: ReturnType<typeof analysePcm>) {
 
 // Synthesised and analysed once; shared by the analyser and scorer tests.
 const EDM = edmSong();
-const EDM_A = analysePcm(EDM.pcm, EDM.sr, 'edm', { rules: true });
+const EDM_A = analysePcm(EDM.pcm, EDM.sr, 'edm');
 
 describe('song-structure analyser: EDM song (intro/verse/chorus/verse/chorus/build/drop/outro at 128 BPM)', () => {
   const song = EDM;
@@ -75,7 +75,7 @@ describe('song-structure analyser: EDM song (intro/verse/chorus/verse/chorus/bui
 
 describe('song-structure analyser: pop song without a drop (96 BPM, bass throughout)', () => {
   const song = popSong();
-  const a = analysePcm(song.pcm, song.sr, 'pop', { rules: true });
+  const a = analysePcm(song.pcm, song.sr, 'pop');
 
   it('finds the tempo, the beats and the bar phase', () => checkGrid(song, a));
 

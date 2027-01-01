@@ -7,6 +7,7 @@ import type { TabClaim } from './tabs';
 import type { SessionBytes } from './bytes/attach';
 import type { SessionLibrary } from './library/attach';
 import { createOnce } from './once';
+import { roomNow } from './heard';
 import { createAnswers, createResend } from './resend';
 import { createAsker, createCounter, createSeen } from './newest';
 import type { Way } from './relay/linkWay';
@@ -201,7 +202,7 @@ type GuestParts = {
 export type HostLive = LiveBase & HostParts;
 export type GuestLive = LiveBase & GuestParts;
 export type Live = HostLive | GuestLive;
-export const hostParts = (): HostParts => ({ role: 'host', once: createOnce(), seq: Date.now(), lastSent: null, sections: null, coverCache: new Map(), coverOf: null, cover: null, nextN: createCounter(), lyricsFor: null, lyricsSent: null, rulesSent: null, answers: createAnswers<AckMessage>() });
+export const hostParts = (): HostParts => ({ role: 'host', once: createOnce(), seq: roomNow(), lastSent: null, sections: null, coverCache: new Map(), coverOf: null, cover: null, nextN: createCounter(), lyricsFor: null, lyricsSent: null, rulesSent: null, answers: createAnswers<AckMessage>() });
 export const guestParts = (): GuestParts => ({ role: 'guest', covers: new Map(), rulesN: undefined, asker: createAsker(), answerNew: createSeen(), lyricsById: new Map(), ctlId: 0, resend: createResend(), helloFor: null, hostName: null, openedRemote: false });
 
 /** This page's one live session (session.ts sets it). */

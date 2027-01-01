@@ -541,3 +541,31 @@ describe('M13 WP-G rule 6: one active tab per session', () => {
     expect(await claimTab('ROOM1', async () => null, () => {}, 0, d)).not.toBeNull();
   });
 });
+
+describe('2027-01-01: the only owner is away for longer than a song waits', () => {
+  const stopped = async () => {
+    const w = world();
+    w.gov.setQueue([w.entry('song-a-2')], 0);
+    await w.run(10_000);
+    w.each((d) => Object.assign(d, { toEnd: false, ahead: 4 }));
+    w.gone.add('ga');
+    await w.run(HOLD_MS + 10_000);
+    expect(now(w).phase).toBe('idle');
+    return w;
+  };
+  it('the music stops, and goes on where it was when that device is back', async () => {
+    const w = await stopped();
+    w.gone.clear();
+    w.each((d) => Object.assign(d, { toEnd: true, ahead: 100 }));
+    await w.run(3000);
+    expect(now(w)).toMatchObject({ phase: 'play', i: 0 });
+    expect(now(w).pos).toBeGreaterThan(5);
+  });
+  it('not after more than five minutes', async () => {
+    const w = await stopped();
+    w.clock.now += 6 * 60_000;
+    w.gone.clear();
+    await w.run(3000);
+    expect(now(w).phase).toBe('idle');
+  });
+});

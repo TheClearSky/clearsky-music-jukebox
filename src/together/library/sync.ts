@@ -1,4 +1,4 @@
-import { heard } from '../heard';
+import { heard, roomNow } from '../heard';
 import type { PeerRoom } from '@theclearsky/easy-peer-room';
 import { getSessionPlayer, setSessionGovernor, type GovernorOp, type SessionPlayer, type SessionTrack } from '@/player/sessionTrack';
 import { readLatencyMs, writeLatencyMs } from '../bytes/flag';
@@ -52,6 +52,11 @@ export const TICK_MS = 250;
 /** ... and while a song is loading for everyone. */
 export const GATE_TICK_MS = 50;
 export const HEARTBEAT_MS = 1000;
+/** With a link of its own to everybody, every third heartbeat also goes over the relays (each of them hands a guest its own copy: 1.7 KB x 6 a
+ *  second, as much as a song). */
+const RELAY_BEAT = 3;
+/** ... and only while every device was heard this lately (they report every 2 s): a link that just died must not leave them without a word. */
+const HEARD_MS = 3000;
 export const REPORT_MS = 2000;
 /** A member's report older than this: it is not waited for at the gate. */
 export const ST_FRESH_MS = 6000;
@@ -63,6 +68,10 @@ const CATCH_UP_S = 30, CATCH_UP_MS = 15_000, CATCH_UP_AHEAD_S = 2;
 const SETTLE_MS = 400;
 /** Catchy mode: a song gets quiet over its last seconds before it gives way. */
 const FADE_S = 2.5;
+/** The host did not go on at the end of the catchy part (it is not heard, or no longer): the sound comes back after this long (s). */
+const FADED_MAX_S = 3;
+/** The queue message (see sayQueue): characters at once, and then a second. */
+const QUEUE_BURST = 60_000, QUEUE_RATE = 4000;
 const sidOf = (tl: Timeline | null) => tl?.row?.src[0]?.sid ?? null;
 /** A seek that lands further off than this (s) is re-aimed once (knob syncReaimAbove). */
 const REAIM_ABOVE_S = 0.2;
@@ -94,11 +103,15 @@ export type FollowerDeps = {
   waitFor?: (sid: string, hash?: string) => boolean;
   /** A song that failed because its owner was away may be tried again (true = yes, forget the failure). */
   retry?: (sid: string) => boolean;
+  /** A device that has its bytes can be asked for them now. */
+  canFetch?: (sid: string) => boolean;
   /** Members: go on alone while the host is not heard (shadow.ts). */
   shadow?: ShadowDeps;
 };
 export type FollowerStats = { nudges: number; seeks: number; reaims: number; catchUps: number; starts: number; pauses: number; late: number[]; lastDriftMs: number | null; maxAbsDriftMs: number };
 
+/** A song that could not be fetched is asked for again this often, while its owner can be reached. */
+const RETRY_MS = 5000;
 export function createFollower(d: FollowerDeps) {
   /** What this device plays by: the host's word (`said`), or its own guess while the host is not heard. */
   let cur: Timeline | null = null;
@@ -115,6 +128,7 @@ export function createFollower(d: FollowerDeps) {
   let routed = '';
   const fails = new Map<string, number>();
   const unplayable = new Set<string>();
+  let triedAt = -1e9;
   let pendingStart: { seq: number; cancel: () => void } | null = null;
   let pendingPause: { seq: number; cancel: () => void } | null = null;
   let nudging = false;
@@ -263,16 +277,19 @@ export function createFollower(d: FollowerDeps) {
     const m = d.player()?.media();
     const sid = sidOf(cur);
     const dur = m && m.sid === sid && m.duration > 0 ? m.duration : (cur.row?.ms ?? 0) / 1000;
-    if (!(dur > 0) || expectedPos(cur, now) < dur + (GAP_MS / 1000) * cur.rate) return;
+    // (Catchy mode: the host goes on at the end of the part, to the next song's own start)
+    const end = guessed === 0 && cur.out !== undefined ? Math.min(dur, cur.out) : dur;
+    if (!(dur > 0) || expectedPos(cur, now) < end + (GAP_MS / 1000) * cur.rate) return;
     const list = d.shadow!.coming(said);
     const again = said.rp === 'one' || (list.length === 1 && list[0] === sidOf(said));
     const next = again ? sid : list[guessed];
     const row = next ? d.shadow!.rowOf(next) : null;
     const speed = row && d.shadow!.speedOf(row);
-    if (!next || !row || !speed || !d.held?.(next, 0, row.ms / 1000).toEnd) return;
+    const from = guessed === 0 && !again ? (said.ns ?? 0) : 0;
+    if (!next || !row || !speed || !d.held?.(next, from, row.ms / 1000).toEnd) return;
     guessed++;
     d.log('sync: the host is not heard, on with the next song', { n: guessed, quietS: Math.round(q / 1000) });
-    guess({ ...said, row, via: undefined, wt: undefined, phase: 'play', pos: 0, at: now + LEAD_MS, rate: speed, nx: again ? said.nx : list[guessed] });
+    guess({ ...said, row, via: undefined, wt: undefined, out: undefined, ns: undefined, phase: 'play', pos: from, at: now + LEAD_MS, rate: speed, nx: again ? said.nx : list[guessed] });
   }
 
   function tick() {
@@ -299,7 +316,11 @@ export function createFollower(d: FollowerDeps) {
       return report('idle');
     }
     idleDone = false;
-    if (unplayable.has(sid)) return report('unplayable');
+    if (unplayable.has(sid)) {
+      // It did not come while nobody could be asked (an outage, a link that took long): once somebody can, it is tried again.
+      if (d.localNow() - triedAt > RETRY_MS && (d.canFetch?.(sid) || (heldNow(cur)?.ahead ?? 0) > 3)) (triedAt = d.localNow()), maybeRetry(sid);
+      if (unplayable.has(sid)) return report('unplayable');
+    }
     const hostNow = d.hostNow();
     if (loading === sid) return report('loading');
     if (m.sid !== sid && d.waitFor?.(sid, cur.row?.src[0]?.hash)) return report('loading');
@@ -354,7 +375,7 @@ export function createFollower(d: FollowerDeps) {
     }
     // ── phase play ──
     const rest = cur.out === undefined ? Infinity : (cur.out - expectedPos(cur, hostNow)) / rate;
-    fade(rest <= FADE_S && hostNow >= cur.at ? Math.max(0.2, rest) : null);
+    fade(rest <= FADE_S && rest > -FADED_MAX_S && hostNow >= cur.at ? Math.max(0.2, rest) : null);
     if (pendingStart) return report('waiting');
     if (m.paused && hostNow < cur.at - 15) {
       // The scheduled start: sit on the position now, start at `at` on the host's clock.
@@ -567,8 +588,14 @@ export type GovernorDeps = {
 };
 /** A device that loads for longer than this is said to wait. */
 const SLOW_MS = 700;
+/** A device that did not make the last start in time is waited for only this long, until it is ready in time again. */
+const LATE_GATE_MS = 2000;
+/** A pause is heard this soon at most; a device that gets it later goes back to the place. */
+const PAUSE_LEAD_MS = 500;
 /** How long a song waits for an owner that is only gone for a moment. */
 export const HOLD_MS = 25_000;
+/** Nothing plays any more because nobody has the songs: when one comes back within this time, the music goes on. */
+export const STARVED_MS = 5 * 60_000;
 export type GateRecord = { seq: number; reason: 'all' | 'timeout' | 'off'; waitedMs: number; waitingFor: number; leadMs: number; members: number };
 
 export function createGovernor(d: GovernorDeps) {
@@ -578,6 +605,7 @@ export function createGovernor(d: GovernorDeps) {
   let seq = 0;
   let tl: Timeline = { t: 'tl', v: 1, epoch: d.epoch, seq: 0, phase: 'idle', row: null, pos: 0, at: d.now(), rate: 1, i: 0, n: 0 };
   let gate: ReadyGate | null = null;
+  const late = new Set<string>();
   let intent: 'play' | 'pause' = 'play';
   /** Who queued a song (sid -> member): it plays with THEIR effects. Songs played straight from the mix are not here (the
    *  mix entry's adder counts). */
@@ -676,6 +704,9 @@ export function createGovernor(d: GovernorDeps) {
   let hold: { at: number } | null = null;
   /** A reload came back in the middle of a gate: start that gate again once the room is here. */
   let regate = false;
+  /** The song the mix stopped at because nobody had any of its songs (and where in it). */
+  let starved: { id: string; pos: number | null; at: number } | null = null;
+  let wanted: { id: string; pos: number | null } | null = null;
 
   const sidNow = () => tl.row?.src[0]?.sid ?? null;
   function publish(patch: Partial<Timeline>) {
@@ -795,7 +826,9 @@ export function createGovernor(d: GovernorDeps) {
     d.log('sync: skipped, the owner did not come back');
     life.skipped(tl.row!, 'playing');
     hold = null;
+    const was = { id: nowOf(line)?.id ?? src.sid, pos: tl.pos, at: now };
     api.request('next');
+    if (tl.phase === 'idle') starved = was;
   }
   /** Who the gate waits for: me + members whose fresh report says they follow. */
   function followers(): string[] {
@@ -820,11 +853,16 @@ export function createGovernor(d: GovernorDeps) {
     if (!p) {
       d.log('sync: skipped, its owner is not here', { index: i });
       d.life?.skipped(it.row, 'next');
-      if (skipped + 1 >= line.items.length) return toIdle(); // (nobody has any of them)
+      if (!skipped) wanted = { id: it.id, pos };
+      if (skipped + 1 >= line.items.length) {
+        toIdle(); // (nobody has any of them)
+        if (want === 'play' && wanted) starved = { ...wanted, at: d.now() };
+        return;
+      }
       return onward(want, skipped + 1);
     }
     const { row, via } = p;
-    lostAt = null;
+    lostAt = starved = null;
     pos ??= startAtOf(row);
     partSeen = partKey(row, partOf(row));
     since = 0;
@@ -846,7 +884,8 @@ export function createGovernor(d: GovernorDeps) {
     if (!g || !tl.row) return;
     gate = null;
     const now = d.now();
-    const rtts = followers().map((id) => sts.get(id)?.st.rtt ?? null);
+    if (reason === 'timeout') for (const id of g.waiting()) if (id !== d.me()) late.add(id);
+    const rtts = followers().filter((id) => !late.has(id)).map((id) => sts.get(id)?.st.rtt ?? null);
     const lead = leadMs(rtts, leadMin);
     const rec: GateRecord = { seq: g.seq, reason, waitedMs: Math.round(now - g.startedAt), waitingFor: g.waiting().length, leadMs: lead, members: rtts.length };
     gates.push(rec);
@@ -869,7 +908,7 @@ export function createGovernor(d: GovernorDeps) {
     if (m && m.sid === sidNow() && m.duration > 0 && (m.duration > said - 1.5 || sts.get(d.me())?.st.toEnd)) return m.duration;
     return said;
   };
-  const lead = () => leadMs(followers().map((id) => sts.get(id)?.st.rtt ?? null), leadMin);
+  const lead = () => leadMs(followers().filter((id) => !late.has(id)).map((id) => sts.get(id)?.st.rtt ?? null), leadMin);
 
   const api = {
     /**
@@ -1038,10 +1077,11 @@ export function createGovernor(d: GovernorDeps) {
           if (!tl.row) return ended() ? (nextRound(), startSong(0, null, 'play')) : startSong(line.index + 1, null, 'play');
           return startSong(line.index, tl.pos, 'play'); // a resume is a gate too (Q5 A)
         case 'pause': {
+          starved = null;
           if (gate) return void (intent = 'pause');
           if (hold) return (hold = null), publish({});
           if (tl.phase !== 'play') return;
-          const at = now + lead();
+          const at = now + Math.min(PAUSE_LEAD_MS, lead());
           return publish({ phase: 'pause', pos: expectedPos(tl, at), at });
         }
         case 'seek': {
@@ -1077,6 +1117,7 @@ export function createGovernor(d: GovernorDeps) {
       sts.set(member, { st, at: d.now() });
       if (st.state !== 'loading' && st.state !== 'buffering') slowSince.delete(member);
       else if (!slowSince.has(member)) slowSince.set(member, d.now());
+      if (st.seq === tl.seq && (st.state === 'ready' || (st.state === 'playing' && Math.abs(st.drift ?? 0) < 300 && (st.toEnd || (st.ahead ?? 0) > 20)))) late.delete(member);
       const g = gate;
       if (!g) return;
       if (st.state === 'ready') g.ready(member, st.seq);
@@ -1090,6 +1131,15 @@ export function createGovernor(d: GovernorDeps) {
         if (!d.life?.ready()) return;
         regate = false;
         return startSong(line.index, tl.pos, intent);
+      }
+      if (starved) {
+        if (tl.phase !== 'idle' || now - starved.at > STARVED_MS) starved = null;
+        else {
+          // (that song first, else the next one that can play)
+          const at = Math.max(0, line.items.findIndex((x) => x.id === starved!.id));
+          const i = [...line.items.keys()].map((k) => (at + k) % line.items.length).find((k) => d.life?.state(line.items[k].row.src[0].sid) === 'here');
+          if (i !== undefined) return (d.log('sync: a song is back, on with it'), startSong(i, line.items[i].id === starved.id ? starved.pos : null, 'play'));
+        }
       }
       const wt = String(waitsFor() ?? '');
       if (wt !== toldWait) ((toldWait = wt), api.heartbeat());
@@ -1105,7 +1155,7 @@ export function createGovernor(d: GovernorDeps) {
           if (frozen) d.log('sync: no word from a device, nobody waits for it', { member: id.slice(0, 6) });
           if (frozen || !inRoom.has(id)) gate.drop(id);
         }
-        const s = gate.status(now);
+        const s = gate.status(now) ?? (now - gate.startedAt >= LATE_GATE_MS && gate.waiting().every((id) => late.has(id)) ? 'timeout' : null);
         if (s) finishGate(s);
         return;
       }
@@ -1234,10 +1284,11 @@ export type SyncLife = {
   route: NonNullable<FollowerDeps['route']>;
   waitFor: NonNullable<FollowerDeps['waitFor']>;
   retry: NonNullable<FollowerDeps['retry']>;
+  canFetch?: FollowerDeps['canFetch'];
 };
 
 /** The epochs of one host in order: its page start (base 36, one width until the year 5188), then random. */
-export const newEpoch = (now = Date.now()) => `${now.toString(36).padStart(9, '0')}-${randomEpoch()}`;
+export const newEpoch = (now = roomNow()) => `${now.toString(36).padStart(9, '0')}-${randomEpoch()}`;
 /** A timeline of an earlier page of this host (a late copy, ANALYSIS.md X21) while the current page is heard from. After
  *  EPOCH_QUIET_MS without the current one any epoch counts (a host whose clock went back). */
 export const EPOCH_QUIET_MS = 3000;
@@ -1295,7 +1346,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     }
   };
   const localSchedule = (at: number, cb: (late: number) => void) => {
-    const t = setTimeout(() => cb(Math.max(0, Date.now() - at)), Math.max(0, at - Date.now()));
+    const t = setTimeout(() => cb(Math.max(0, roomNow() - at)), Math.max(0, at - roomNow()));
     return () => clearTimeout(t);
   };
 
@@ -1316,6 +1367,23 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
       telling = false;
       if (!ended) for (const cb of [...queueSubs]) cb();
     });
+  };
+  /** Host: the queue as the members were told it last. All of it goes out at each change, up to 24 000 characters, to everybody and over every
+   *  relay too: once per song while hundreds come in is megabytes, and a phone's line has no room for anything else. Some changes go at once
+   *  (QUEUE_BURST characters), then QUEUE_RATE characters a second; what is left out comes with the next one. */
+  let saidQueue: QueueMsg | null = null;
+  let queueTimer: ReturnType<typeof setTimeout> | null = null;
+  let queueRoom = QUEUE_BURST, queueAt = performance.now();
+  const sayQueue = () => {
+    if (queueTimer || ended) return;
+    const t = performance.now();
+    queueRoom = Math.min(QUEUE_BURST, queueRoom + ((t - queueAt) / 1000) * QUEUE_RATE);
+    queueAt = t;
+    const size = JSON.stringify(waiting).length;
+    if (queueRoom < size) return void (queueTimer = setTimeout(() => ((queueTimer = null), sayQueue()), Math.ceil(((size - queueRoom) / QUEUE_RATE) * 1000) + 5));
+    queueRoom -= size;
+    saidQueue = waiting;
+    send(waiting);
   };
   let askedQueue = 0;
   /** Songs somebody is about to play: the host collects them and says them to all; a member keeps its own too. */
@@ -1342,15 +1410,27 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     const mine = soon.list();
     if (h && lastSt) send({ t: 'st', v: 1, ...lastSt, ...(mine.length ? { soon: mine } : {}) }, h);
   };
+  /** Host: when each device last reported. */
+  const saidAt = new Map<string, number>();
+  let saidTl = '';
+  let beats = 0;
   const sayTl = (tl: Timeline) => {
     const all = soon.list();
-    return send({ ...tl, qr: waiting.rev, ...(all.length ? { soon: all } : {}) });
+    const m: SyncMsg = { ...tl, qr: (saidQueue ?? waiting).rev, ...(all.length ? { soon: all } : {}) };
+    const s = JSON.stringify(m);
+    if (s === saidTl && ++beats % RELAY_BEAT) {
+      const snap = room.getSnapshot();
+      const ids = Object.keys(snap.room?.members ?? {}).filter((id) => id !== o.me() && snap.online.has(id));
+      if (ids.length && ids.every((id) => roomNow() - (saidAt.get(id) ?? -Infinity) < HEARD_MS && room.routeTo(id).some((p) => !p.startsWith('bus:')))) return ids.map((id) => send(m, id)).every(Boolean);
+    }
+    saidTl = s;
+    return send(m);
   };
   /** Member: when the last timeline arrived. */
   let tlAt = 0;
   const follower = createFollower({
     player: getSessionPlayer,
-    hostNow: () => (isHost ? Date.now() : (clock()?.now() ?? null)),
+    hostNow: () => (isHost ? roomNow() : (clock()?.now() ?? null)),
     localNow: () => performance.now(),
     schedule: (at, cb) => {
       if (isHost) return localSchedule(at, cb);
@@ -1360,7 +1440,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
       } catch {
         // no clock sample yet: start now (the controller corrects)
       }
-      return localSchedule(Date.now(), cb);
+      return localSchedule(roomNow(), cb);
     },
     trackOf: (row) => sessionTrackOf(row, row.src[0], o.nameOf(row.src[0].owner) || 'Someone'),
     report(st) {
@@ -1378,21 +1458,21 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
       ? {}
       : {
           shadow: {
-            quietMs: () => (tlAt ? Date.now() - tlAt : null),
+            quietMs: () => (tlAt ? roomNow() - tlAt : null),
             coming: (tl: Timeline) => comingSids(tl, waiting),
             rowOf: (sid: string) => rowWithSource(o.rows(), sid),
             speedOf: (row: LibRow) => (o.speedOf ? o.speedOf(row) : 1),
             changed: () => told(),
           },
         }),
-    ...(o.life ? { held: o.life.held, route: o.life.route, waitFor: o.life.waitFor, retry: o.life.retry } : {}),
+    ...(o.life ? { held: o.life.held, route: o.life.route, waitFor: o.life.waitFor, retry: o.life.retry, canFetch: o.life.canFetch } : {}),
   });
 
   if (isHost) {
     const epoch = newEpoch();
     governor = createGovernor({
       repeat: 'all', // the remote mix starts over at its end, until somebody turns that off
-      now: () => Date.now(),
+      now: roomNow,
       me: o.me,
       members: () => {
         const s = room.getSnapshot();
@@ -1410,7 +1490,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
         const m = queueMsg(epoch, waiting.rev + 1, governor.queueView());
         if (JSON.stringify({ ...m, rev: 0, epoch: '' }) === JSON.stringify({ ...waiting, rev: 0, epoch: '' })) return;
         setWaiting(m);
-        send(m);
+        sayQueue();
       },
       media: () => getSessionPlayer()?.media() ?? null,
       speedOf: o.speedOf,
@@ -1444,11 +1524,12 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
         if (ended || from.memberId === o.me() || !room.getSnapshot().room?.members[from.memberId]) return;
         if (m.t === 'st') {
           heard.from(from.memberId);
+          saidAt.set(from.memberId, roomNow());
           if (m.soon?.length && allows(effectivePowers(hostRules.get().rule, hostRules.get().exceptions[from.memberId]), 'now') && soon.add(m.soon.filter((sid) => rowWithSource(o.rows(), sid)))) g.heartbeat();
           return g.onSt(from.memberId, m);
         }
         if (m.t === 'see') return seen.set(from.memberId, { sids: m.sids.filter((sid) => rowWithSource(o.rows(), sid)).slice(0, SEE_MAX), at: Date.now() }), saySeen();
-        if (m.t === 'qg') return void send({ ...waiting, epoch }, from.memberId);
+        if (m.t === 'qg') return void send({ ...(saidQueue ?? waiting), epoch }, from.memberId);
         if (m.t !== 'ctl') return;
         // (a copy the relay handed over again, also into this page after a reload, or a press a newer one already beat)
         const key = answerKey(from.memberId, m.e, m.id);
@@ -1469,6 +1550,12 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
         const ok = allows(effectivePowers(r.rule, r.exceptions[from.memberId]), action);
         log('sync: guest request', { op: m.op, ok });
         if (!ok) return void ack({ t: 'ack', v: 1, id: m.id, ok: false, why: 'not-allowed', need: leastPower(action) });
+        // (each copy travels by itself: a Next can come after the Pause that was pressed later, and must not start the music again; a Pause from
+        // before a Next must not stop the new song)
+        const starts = m.op === 'next' || m.op === 'qgo' || m.op === 'qnow' || m.op === 'list';
+        const phase = g.timeline().phase;
+        const stays = starts && once.newest(from.memberId, m.e, 'play') > m.id && (phase === 'pause' || (phase === 'gate' && g.wants() === 'pause'));
+        if (starts) once.note(from.memberId, m.e, m.id, 'play');
         if (LIST_OPS.has(m.op)) {
           const rows = (m.sids ?? []).map((sid) => rowWithSource(o.rows(), sid)).filter((x): x is LibRow => !!x);
           if (!rows.length) return void ack({ t: 'ack', v: 1, id: m.id, ok: false, why: 'nothing' });
@@ -1489,6 +1576,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
           if (meant && sidOf(g.timeline()) !== meant) log('sync: a press for the song before, left out', { op: m.op });
           else g.request(m.op, m.sec);
         }
+        if (stays) g.request('pause');
         ack({ t: 'ack', v: 1, id: m.id, ok: true });
       }),
     );
@@ -1505,13 +1593,13 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
           heard.from(from.memberId);
           const was = follower.current();
           const alone = follower.alone();
-          if (was && oldEpoch(m.epoch, was.epoch, Date.now() - tlAt)) return void log('sync: a timeline from the host’s earlier page, left out');
+          if (was && oldEpoch(m.epoch, was.epoch, roomNow() - tlAt)) return void log('sync: a timeline from the host’s earlier page, left out');
           // Another queue than the one held (just joined, or a message was lost): ask for it.
           if (m.qr !== undefined && (m.qr !== waiting.rev || (m.qr > 0 && m.epoch !== waiting.epoch)) && Date.now() - askedQueue > 2000) {
             askedQueue = Date.now();
             send({ t: 'qg', v: 1 }, from.memberId);
           }
-          tlAt = Date.now();
+          tlAt = roomNow();
           hostSoon = m.soon ?? [];
           follower.apply(m);
           if (was?.sh !== m.sh || was?.rp !== m.rp || was?.ca !== m.ca) setWaiting({ ...waiting }); // (the screens draw shuffle and repeat)
@@ -1633,7 +1721,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     line() {
       const tl = governor?.timeline() ?? follower.current();
       if (!tl?.row || tl.phase === 'idle') return null;
-      const now = isHost ? Date.now() : (clock()?.now() ?? Date.now());
+      const now = isHost ? roomNow() : (clock()?.now() ?? roomNow());
       const end = tl.row.ms > 0 ? tl.row.ms / 1000 : Infinity;
       return { row: tl.row, playing: tl.phase === 'play' || (tl.phase === 'gate' && governor?.wants() === 'play'), position: Math.max(0, Math.min(end, expectedPos(tl, now))), rate: tl.rate, out: tl.out };
     },
@@ -1665,7 +1753,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     },
     alone() {
       const tl = follower.current();
-      if (isHost || !tlAt || Date.now() - tlAt < QUIET_MS || !follower.following() || !tl?.row || knobs.syncShadow === false) return null;
+      if (isHost || !tlAt || roomNow() - tlAt < QUIET_MS || !follower.following() || !tl?.row || knobs.syncShadow === false) return null;
       const m = getSessionPlayer()?.media();
       if (tl.phase === 'pause') return follower.alone() ? { state: 'paused', rest: true, song: 0 } : null;
       if (tl.phase !== 'play') return null;
@@ -1694,6 +1782,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
       if (ended) return;
       ended = true;
       resend.end();
+      if (queueTimer) clearTimeout(queueTimer);
       for (const t of timers) clearInterval(t);
       for (const off of offs) off();
       follower.end();

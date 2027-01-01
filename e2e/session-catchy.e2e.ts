@@ -23,10 +23,10 @@ test('Catchy mode in a session: a guest sets it for everyone, it stays on from s
   const [H, G] = [host.page, guest.page];
   await songs(H, ['Amber Tone', 'Brass Tone', 'Copper Tone'].map((t, i) => tone(DIR, t, 300 + i * 80, 100)));
   await H.evaluate(async (src) => {
-    const { libraryStore, libraryDb } = await import(/* @vite-ignore */ src + 'library/store.ts'), { ANALYSIS_VERSION } = await import(/* @vite-ignore */ src + 'analysis/model.ts');
+    const { libraryStore, libraryDb } = await import(/* @vite-ignore */ src + 'library/store.ts'), { ANALYSIS_VERSION, PARTS_BY } = await import(/* @vite-ignore */ src + 'analysis/model.ts');
     const d = await libraryDb();
     const beats = Array.from({ length: 200 }, (_, i) => i / 2);
-    for (const t of libraryStore.get().tracks) await d.put('analysis', { version: ANALYSIS_VERSION, trackKey: t.trackKey, durationSec: 100, analysedAt: 1, ms: 1, bpm: 120, bpmConf: 0.95, beats, downbeats: beats.filter((_, i) => i % 4 === 0), downbeatConf: 0.9, curveHz: 1, energy: [], bass: [], sections: [{ start: 0, end: 40, label: 'verse', group: 'A', loud: 0 }, { start: 40, end: 100, label: 'chorus', group: 'B', loud: 0 }], hook: null, drops: [], chorusEntry: 40, entry: { time: 40, kind: 'chorus', conf: 1 }, catchy: { all: [60], ends: { all: 76 } }, parts: { by: 1, words: true } });
+    for (const t of libraryStore.get().tracks) await d.put('analysis', { version: ANALYSIS_VERSION, trackKey: t.trackKey, durationSec: 100, analysedAt: 1, ms: 1, bpm: 120, bpmConf: 0.95, beats, downbeats: beats.filter((_, i) => i % 4 === 0), downbeatConf: 0.9, curveHz: 1, energy: [], bass: [], sections: [{ start: 0, end: 40, label: 'verse', group: 'A', loud: 0 }, { start: 40, end: 60, label: 'verse', group: 'A', loud: 0 }, { start: 60, end: 68, label: 'chorus', group: 'B', loud: 0 }, { start: 68, end: 76, label: 'chorus', group: 'B', loud: 0 }, { start: 76, end: 100, label: 'verse', group: 'A', loud: 0 }], hook: null, drops: [], chorusEntry: 40, entry: { time: 40, kind: 'chorus', conf: 1 }, catchy: { all: [60], ends: { all: 68 } }, parts: { by: PARTS_BY, words: true } });
   }, SRC);
   await join(G, await start(H, 'Desk'), 'Pocket', H);
   await H.evaluate(async (src) => {
@@ -42,7 +42,7 @@ test('Catchy mode in a session: a guest sets it for everyone, it stays on from s
   await expect.poll(() => mode(H)).toBe('end');
   await expect(H.locator('.pb-qcard').getByRole('switch', { name: /Catchy mode/ })).toBeChecked();
   await expect(G.locator('.pb-qcard .dm-say')).toContainText(/comes in \d/, { timeout: 15_000 });
-  expect((await line(G))!.out).toBe(76);
+  expect((await line(G))!.out).toBe(76); // (both halves of the chorus, 60 to 76)
   await H.screenshot({ path: joinPath(import.meta.dirname, '.out', 'session-catchy-host.png') });
   await G.screenshot({ path: joinPath(import.meta.dirname, '.out', 'session-catchy-guest.png') });
 

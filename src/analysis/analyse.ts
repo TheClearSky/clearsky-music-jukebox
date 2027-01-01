@@ -3,8 +3,11 @@ import { insideLine } from './catchy/voice';
 import { bpmOf, downbeatEvidence, downbeats, estimateTempo, onsetEnvelope, refineBeatTimes, trackBeats } from './beats';
 import { frameFeatures, toWorkingRate, WORK_SR, type FrameFeatures } from './features';
 import { ANALYSIS_VERSION, PARTS_BY, type SongAnalysis } from './model';
+import { bands, heardPerBar } from './parts/bands';
+import type { Ears } from './parts/ears';
+import { hear } from './parts/hearing';
+import { enoughLines, type TimedLine } from './parts/lyrics';
 import { songParts } from './parts/parts';
-import { enoughLines, type TimedLine } from './parts/words';
 import { analyseStructure, describeSegments, LETTERS, makeBars, quantile, type Bars, type StructureResult } from './structure';
 
 /**
@@ -20,10 +23,11 @@ export type AnalysisDebug = StructureResult['debug'] & { tempoSalience: number; 
 /** What the app may already know about the song: its timed lyrics and its title. They make the parts more often right. */
 export type SongWords = { lines: TimedLine[]; title: string };
 /** `features`: the song's frame features when the caller already computed them from the same PCM (M5's sound profile
- * shares one STFT with this analysis); the result is identical either way. `rules`: only the simple rules of structure.ts (tests). */
-export function analysePcm(pcm: Float32Array, sampleRate: number, trackKey = '', opts: { debug?: boolean; features?: FrameFeatures; words?: SongWords | null; rules?: boolean } = {}): SongAnalysis & { debug?: AnalysisDebug } {
+ * shares one STFT with this analysis); the result is identical either way. `ears`: the song model; without it only the simple
+ * rules of structure.ts name the parts (tests, scripts). */
+export function analysePcm(pcm: Float32Array, sampleRate: number, trackKey = '', opts: { debug?: boolean; features?: FrameFeatures; words?: SongWords | null; ears?: Ears } = {}): SongAnalysis & { debug?: AnalysisDebug } {
   const t0 = performance.now();
-  const f = opts.features ?? frameFeatures(toWorkingRate(pcm, sampleRate), WORK_SR);
+  const x = toWorkingRate(pcm, sampleRate), f = opts.features ?? frameFeatures(x, WORK_SR);
   const env = onsetEnvelope(f);
   const { period, salience } = estimateTempo(env, f.fps);
   let frames = trackBeats(env, period);
@@ -73,7 +77,7 @@ export function analysePcm(pcm: Float32Array, sampleRate: number, trackKey = '',
     chorusEntry: st.chorusEntry === null ? null : r3(st.chorusEntry),
     entry: { ...entry, time: r3(entry.time) },
   };
-  if (!opts.rules) hearParts(out, f, st, bars, opts.words ?? null);
+  if (opts.ears) hearParts(out, f, st, bars, opts.words ?? null, x, opts.ears);
   out.ms = Math.round(performance.now() - t0);
   if (opts.debug) out.debug = { ...st.debug, tempoSalience: r2(salience), beatStability: r2(stability), pulse: r2(pulse), halved: half, downbeatSwitches: db.switches };
   return out;
@@ -84,13 +88,14 @@ const SHORT = 75, FEW_BARS = 16;
 /** The bars a song's own lead-up may lie before its drop. */
 const NEAR = 1;
 /** Replaces what the simple rules found (they are one of the things the model looks at) with what the model hears. */
-function hearParts(a: SongAnalysis, f: FrameFeatures, st: StructureResult, bars: Bars, words: SongWords | null): void {
+function hearParts(a: SongAnalysis, f: FrameFeatures, st: StructureResult, bars: Bars, words: SongWords | null, pcm: Float32Array, ears: Ears): void {
   const known = words && enoughLines(words.lines) ? words : null;
   a.parts = { by: PARTS_BY, words: !!known };
   a.catchy = null;
   const start = Array.from(bars.start, r3), n = start.length;
   if (a.durationSec <= SHORT || n < FEW_BARS) return;
-  const h = songParts({ bars: st.bars, start, durationSec: a.durationSec, x: barInputs(st.bars, { ...a, start, barSec: bars.barSec }), novelty: st.debug.novelty, inside: insideLine(f), lines: known?.lines, title: known?.title });
+  const heard = heardPerBar(hear(ears.net, bands(pcm), ears.times), start, a.durationSec);
+  const h = songParts(ears, { bars: st.bars, heard, start, durationSec: a.durationSec, x: barInputs(st.bars, { ...a, start, barSec: bars.barSec }), novelty: st.debug.novelty, inside: insideLine(f), lines: known?.lines, title: known?.title });
   const at = (bar: number) => (bar <= 0 ? 0 : bar >= n ? a.durationSec : start[bar]), { group, loud } = describeSegments(st.ssm, st.bars, h.sections.map((s) => ({ a: s.from, b: s.to })));
   a.sections = h.sections.map((s, i) => ({ start: at(s.from), end: at(s.to), label: s.label, group: LETTERS[group[i] % 26], loud: Math.round(loud[i] * 10) / 10 }));
   a.drops = h.drops.map((d) => {
