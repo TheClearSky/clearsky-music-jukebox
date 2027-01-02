@@ -191,6 +191,38 @@ describe('M13 WP-D: the player plays songs it does not own', () => {
     expect((await import('@/library/search')).trackId(T.viewTrack(remote('q1')))).toBe(T.sessionTrackId('q1'));
   });
 
+  it('2027-01-03 an Android phone in a session: the song goes straight to the phone, with volume and fades; an effect brings Web Audio, as does any other device', async () => {
+    const g = globalThis as unknown as { AudioContext: new () => object; navigator: { userAgent?: string } }, Real = g.AudioContext;
+    let made = 0;
+    g.AudioContext = class extends Real { constructor() { super(); made++; } };
+    g.navigator.userAgent = 'Mozilla/5.0 (Linux; Android 10; K) Chrome/159.0.0.0 Mobile Safari/537.36';
+    const sound: { value: unknown } = { value: { on: true, speed: 1, keepPitch: true, preset: 'flat', reverb: 0 } };
+    try {
+      T.setSessionProvider({ async source(t) { return { url: `/s/${t.sid}`, kind: 'sw', revoke: () => {} }; }, async sound(t): Promise<OwnerSound> { return { sid: t.sid, owner: t.owner, name: t.ownerName, ver: 1, sound: sound.value as never }; } });
+      T.setSessionGovernor({ request: () => {} });
+      expect(await T.getSessionPlayer()!.syncLoad(remote('s1'), 0)).toBe(true);
+      expect(await T.getSessionPlayer()!.syncPlay()).toBe(true);
+      await flush();
+      expect([made, el().paused]).toEqual([0, false]);
+      P.player.setVolume(0.5);
+      expect(el().volume).toBeCloseTo(0.5);
+      T.getSessionPlayer()!.syncFade!(0);
+      expect(el().volume).toBe(0);
+      T.getSessionPlayer()!.syncFade!(null);
+      P.player.night(0.5, 0);
+      expect(el().volume).toBeCloseTo(0.25);
+      P.player.night(1, 0);
+      sound.value = { on: true, speed: 1, keepPitch: true, preset: 'hall', reverb: 0.4 };
+      expect(await T.getSessionPlayer()!.syncLoad(remote('s2'), 0)).toBe(true);
+      await T.getSessionPlayer()!.syncPlay();
+      await flush();
+      expect(made).toBeGreaterThan(0); // (this fake has no filters: it is tried again)
+    } finally {
+      T.setSessionGovernor(null);
+      g.AudioContext = Real;
+      delete g.navigator.userAgent;
+    }
+  });
   it("the owner's sound plays instead of this device's own (fx + speed), live updates apply, own sound comes back after", async () => {
     provide();
     await P.player.playList(['A', 'B', 'C'].map(id), 1, 'songs', { label: 'My list' });

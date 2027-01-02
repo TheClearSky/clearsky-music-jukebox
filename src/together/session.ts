@@ -237,7 +237,7 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
   l.offs.push(awake.end);
   l.timers.push(setInterval(awake.check, 1000));
   const alive = createPhoneAlive({ playing: () => live === l && playerStore.get().playing, log: slog });
-  l.offs.push(alive.end);
+  l.offs.push(alive.end, playerStore.subscribe(alive.check));
   l.timers.push(setInterval(alive.check, 1000));
   l.offs.push(
     room.onPeer((e) => {

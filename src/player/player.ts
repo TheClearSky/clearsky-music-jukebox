@@ -129,6 +129,10 @@ const addedPitch = createSum();
 const ducking = createFader(), nightly = createFader();
 let deckInsert: Insert | null = null;
 let songLeave: ((t: Track) => SongLeave | null) | null = null;
+let keepApart: ((a: Track, b: Track) => boolean) | null = null;
+/** Where each element was last sent: nothing from before that place is heard any more. `jumps`: how often the playing one was. */
+const sentTo = new WeakMap<HTMLAudioElement, number>();
+let jumps = 0;
 const holders = new Set<string>(), forcers = new Set<string>();
 let stopAt: StopAfter | null = null;
 /** The chosen speaker ('' = the system's), the one that took the music, and the last try to change it. */
@@ -197,6 +201,7 @@ let lastCheck = 0;
 sound.subscribe(() => {
   const s = sound.get();
   fx?.apply(chainSound()); // while a session song plays, the owner's sound stays (the own change waits)
+  leavePlain();
   if (s.speed !== lastSound.speed || s.keepPitch !== lastSound.keepPitch || s.on !== lastSound.on) {
     const recent = performance.now() - lastInput.t < 1500 ? lastInput.type : 'no recent input';
     audioLog.add('speed setting changed', { from: lastSound.on ? lastSound.speed : 1, to: s.on ? s.speed : 1, keepPitch: s.keepPitch, on: s.on, preset: s.preset, input: recent });
@@ -430,7 +435,10 @@ function newElement(make?: HTMLVideoElement): HTMLAudioElement {
     tracker?.paused(Date.now(), false);
   });
   for (const ev of ['stalled', 'emptied'] as const) on(ev, () => audioLog.add(`element ${ev}`));
-  on('seeking', () => ((clockSteady = false), blend.moved()));
+  // (also while it is not the player's: the next song of a crossing is sent to its start)
+  el.addEventListener('seeking', () => void sentTo.set(el, el.currentTime));
+  el.addEventListener('emptied', () => void sentTo.delete(el));
+  on('seeking', () => (jumps++, (clockSteady = false), blend.moved()));
   on('seeked', () => {
     clockSteady = false;
     tracker?.seeked(Date.now(), audio!.currentTime * 1000);
@@ -525,7 +533,42 @@ function watchPage() {
 const heard = () => (state.muted ? 0 : state.volume);
 function applyGain() {
   if (gain) gain.gain.value = heard();
-  else if (audio) audio.volume = heard();
+  else if (audio) audio.volume = heard() * plain.night * plain.duck * plain.end;
+}
+
+/**
+ * 2027-01-03 "how does youtube keep working with the screen off": its sound goes straight to the browser's player. A song
+ * that goes through Web Audio ran 12 to 27 % too fast on an Android phone with its screen off, and had to jump back again
+ * and again. So a session's song on such a phone goes straight too, while nothing needs Web Audio (no effect, no other
+ * pitch, no filter). Bars and stage have no sound to look at then. The levels below stand in for the gains of the graph.
+ */
+const plain = { on: false, night: 1, duck: 1, end: 1 };
+const gliding: Partial<Record<'night' | 'duck' | 'end', ReturnType<typeof setInterval>>> = {};
+function glide(key: 'night' | 'duck' | 'end', to: number, sec: number) {
+  clearInterval(gliding[key]);
+  const from = plain[key], t0 = performance.now();
+  if (ctx || !Number.isFinite(to) || from === to) return void (ctx || !Number.isFinite(to) || (plain[key] = to));
+  const step = () => {
+    const x = sec > 0 ? Math.min(1, (performance.now() - t0) / 1000 / sec) : 1;
+    plain[key] = Math.max(0, Math.min(1, from + (to - from) * x));
+    applyGain();
+    if (x >= 1 || ctx) clearInterval(gliding[key]);
+  };
+  gliding[key] = setInterval(step, 50);
+  step();
+}
+const isAndroid = () => typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent ?? '');
+/** Nothing in these settings is for Web Audio (the element itself does the speed). */
+function flatSound(s: Sound): boolean {
+  const bare = (x: Sound) => JSON.stringify({ ...FLAT, ...x, on: true, preset: '', speed: 1, keepPitch: true, room: 0, echoTime: 0 });
+  return !s.on || bare(s) === bare(FLAT);
+}
+const straight = () => !ctx && isAndroid() && governed() && !deckInsert && !soundWaiters.size && flatSound(chainSound());
+/** Something came that needs Web Audio after all. */
+function leavePlain() {
+  if (!plain.on || straight()) return;
+  ensureGraph();
+  wakeContext('an effect');
 }
 
 /**
@@ -564,6 +607,12 @@ function deckOf(el: HTMLAudioElement): OpenDeck | null {
 
 function ensureGraph(allowed = false) {
   if (ctx || !audio || (!allowed && untouchedHost())) return;
+  if (straight() && !audio.muted) {
+    if (!plain.on) audioLog.add('the song goes straight to the phone (no Web Audio)');
+    plain.on = true;
+    return applyGain();
+  }
+  plain.on = false;
   try {
     // 2027-01-01 "sounds too noisy" on a phone: with the smallest buffer (3 ms there) the sound broke up, and ran too
     // fast, once the screen was off. So the large one (20 ms instead of 10 on a PC); its delay is part of the sync's own offset.
@@ -758,6 +807,7 @@ function setOwnerSound(o: OwnerSound | null) {
   const now = heardSound();
   if (now === before) return;
   fx?.apply(chainSound());
+  leavePlain();
   rateOwner.apply(o ? 'owner sound' : 'own sound');
   clockSteady = false;
   audioLog.add(o ? "playing the owner's sound" : 'own sound back', o ? { ver: o.ver, speed: o.sound.on ? o.sound.speed : 1, preset: o.sound.preset } : undefined);
@@ -997,6 +1047,7 @@ export const blend = createBlend({
   element: newElement,
   on: () => dropOn() && stopAt !== 'song' && !switching() && !state.session && fileSeq === loadSeq && !!tracker, // (no log row = the song is being changed)
   bars: (t) => songLeave?.(t) ?? (prefs.get().dropUntil === 'end' ? 'end' : prefs.get().dropBars),
+  apart: (a, b) => !!keepApart?.(a, b),
   current: () => state.track,
   duration: () => state.duration,
   upcoming() {
@@ -1483,13 +1534,14 @@ export const player = {
    *  player.setDeckInsert(make); })`. Gives the way to take it back. */
   whenSound(cb: (c: AudioContext) => void): () => void {
     if (ctx) tellSound(ctx, cb);
-    else soundWaiters.add(cb);
+    else (soundWaiters.add(cb), leavePlain());
     return () => void soundWaiters.delete(cb);
   },
   /** A filter between every song and the rest of the chain (karaoke), or null. Its delay is told with `addLatency`. One
    *  that throws leaves the song plain. */
   setDeckInsert(make: Insert | null) {
     deckInsert = make;
+    leavePlain();
     for (const d of decks.values()) d.insert(make);
   },
   /** Seconds of delay `owner` adds behind the element's clock (0: none): the session's sync and the lyrics count them in. */
@@ -1498,11 +1550,12 @@ export const player = {
   extraPitch(owner: string, halfTones: number) {
     addedPitch.set(owner, halfTones);
     fx?.apply(chainSound());
+    leavePlain();
   },
   /** The music by so many dB lower, reached in `ms` (0 dB: back). Needs Web Audio, as `night` does. */
-  duck: (db: number, ms: number) => ducking.set(10 ** (Math.min(0, db) / 20), ms / 1000),
+  duck: (db: number, ms: number) => (ducking.set(10 ** (Math.min(0, db) / 20), ms / 1000), glide('duck', 10 ** (Math.min(0, db) / 20), ms / 1000)),
   /** Sleep's own level, 0 to 1, reached in `sec` on the audio clock. Volume, bars and stage know nothing of it. */
-  night: (level: number, sec: number) => nightly.set(level, sec),
+  night: (level: number, sec: number) => (nightly.set(level, sec), glide('night', level, sec)),
   /** Where a voice joins the music, before the volume (null until the first play). */
   singerIn: (): AudioNode | null => gain,
   /** The speaker for the music ('' = the system's). false: refused, the one before stays. 'later': tried with the first
@@ -1520,8 +1573,11 @@ export const player = {
   heardTime(): number {
     const el = audio;
     if (demo || !el || !el.src || switching()) return state.position;
-    return el.paused ? el.currentTime : Math.max(0, el.currentTime - outputDelay() * el.playbackRate);
+    const at = el.currentTime, from = el.seeking ? at : (sentTo.get(el) ?? 0);
+    return el.paused ? at : Math.max(from <= at ? from : 0, at - outputDelay() * el.playbackRate);
   },
+  /** Changes with every seek of the playing song, also a short one. */
+  jumps: () => jumps,
   /** The song's place on the audio clock (rate 0: it stands), or null without sound. */
   clockPoint(el: HTMLAudioElement | null = audio): { ctxTime: number; songTime: number; rate: number } | null {
     return ctx && el ? { ctxTime: ctx.currentTime, songTime: el.currentTime, rate: el.paused ? 0 : el.playbackRate } : null;
@@ -1532,6 +1588,8 @@ export const player = {
   stopsAfter: () => stopAt,
   /** When each song leaves in a crossing (null from `leave`: as the listener's setting says), or null. */
   barsFor: (leave: ((t: Track) => SongLeave | null) | null) => void (songLeave = leave),
+  /** Of these two, each keeps its own tempo when they cross (they only change hands), or null. */
+  apartBy: (f: ((a: Track, b: Track) => boolean) | null) => void (keepApart = f),
   /** Songs play whole, whatever the switch and `forceBlend` say. */
   holdBlend: (owner: string, on = true) => blendBy(holders, owner, on),
   /** Songs cross although the listener's switch is off. */
@@ -1635,6 +1693,7 @@ bindSessionPlayer({
     rateOwner.setNudge(factor, 'sync');
   },
   syncFade(sec) {
+    if (!ctx) return glide('end', sec === null ? 1 : 0, sec ?? 0);
     const p = audio && deckOf(audio)?.vol.gain, t = ctx?.currentTime ?? 0;
     if (!p) return;
     p.cancelScheduledValues(0);

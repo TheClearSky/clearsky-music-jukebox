@@ -3,9 +3,9 @@
  * the screen off only while it plays. In a session every song ended in about a second of nothing: 12 s after the first such
  * gap the phone had no internet, and at the next one it stopped the sound itself.
  *
- * So on an Android phone in a session an inaudible sound (-66 dB, no frequency at all) plays next to the music, from the
- * first song on and through every gap. It has to start while the page may start sound, so not only when the screen goes off.
- * It ends QUIET_MS after the music did, and with the session.
+ * So on an Android phone in a session an inaudible sound (-66 dB, no frequency at all) plays in the gaps: from the moment a
+ * song stops to the next one, never next to a song (a first version did, and the phone's clock ran too fast). It ends
+ * ALIVE_QUIET_MS after the music did, and with the session.
  */
 export const ALIVE_QUIET_MS = 5 * 60_000;
 const SECONDS = 20, RATE = 8000, LEVEL = 16; // (of 32768; longer than 5 s, or Chrome takes it for a mere notification sound)
@@ -35,22 +35,22 @@ export function createPhoneAlive(d: { playing: () => boolean; log: (event: strin
   let s: ReturnType<NonNullable<typeof d.make>> | null = null;
   let last = -Infinity, triedAt = -Infinity, on = false;
   return {
-    /** Once a second. */
+    /** Once a second, and when the music starts or stops. */
     check() {
       if (!here) return;
       if (d.playing()) last = now();
-      const want = now() - last < ALIVE_QUIET_MS;
+      const want = !d.playing() && now() - last < ALIVE_QUIET_MS;
       if (!want) {
         if (on) (s?.pause(), (on = false), d.log('phone: quiet sound off'));
         return;
       }
       if (s && !s.paused) return;
-      if (now() - triedAt < 5000) return;
+      if (on && now() - triedAt < 5000) return;
       triedAt = now();
       if (on) d.log('phone: quiet sound was stopped, started again');
       try {
         s ??= (d.make ?? makeSound)();
-        s.play().then(() => on || ((on = true), d.log('phone: quiet sound on')), (e) => d.log('phone: quiet sound refused', { error: e instanceof Error ? e.name : String(e) }));
+        s.play().then(() => (d.playing() ? s?.pause() : on || ((on = true), d.log('phone: quiet sound on'))), (e) => d.log('phone: quiet sound refused', { error: e instanceof Error ? e.name : String(e) }));
       } catch (e) {
         d.log('phone: quiet sound failed', { error: e instanceof Error ? e.name : String(e) });
       }

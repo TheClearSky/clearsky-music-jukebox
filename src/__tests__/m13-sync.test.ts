@@ -234,7 +234,7 @@ function fakePlayer(clock: { now: number }, timers: Timer[]) {
 }
 type Timer = { at: number; fn: () => void };
 
-function world(guests: string[], opts: { /** as the app is: no change of speed */ steady?: boolean; rtt?: number; gateMs?: number; held?: (id: string, pos: number) => { ahead: number; toEnd: boolean } } = {}) {
+function world(guests: string[], opts: { /** as the app is: no change of speed */ steady?: boolean; phone?: boolean; rtt?: number; gateMs?: number; held?: (id: string, pos: number) => { ahead: number; toEnd: boolean } } = {}) {
   const clock = { now: 1_000_000 };
   const timers: Timer[] = [];
   const sent: Timeline[] = [];
@@ -260,6 +260,7 @@ function world(guests: string[], opts: { /** as the app is: no change of speed *
       log: () => {},
       canFollow: () => true,
       hidden: () => !!fp.f.hidden,
+      phone: () => !!opts.phone,
       ...(opts.held ? { held: (_sid: string, pos: number) => opts.held!(id, pos) } : {}),
     };
     devices.set(id, { ...fp, fol: createFollower(deps) });
@@ -652,6 +653,27 @@ describe('2027-01-01: "the session sounds too noisy": a phone whose sound runs t
     for (let i = 0; i < 160; i++) (await w.run(250), g.f.nudge !== last && (changes++, (last = g.f.nudge)));
     expect(off()).toBeLessThan(0.15);
     expect(changes).toBeLessThan(16);
+  });
+  it('2027-01-03 "i hear repeated audio": a phone that runs too fast is not brought back again and again, screen on or off; a press brings it in step', async () => {
+    for (const hidden of [true, false]) {
+    const w = world(['guest-a'], { steady: true, phone: true });
+    w.gov.setQueue(w.rows.slice(0, 2), 0);
+    await w.run(8000);
+    const g = w.devices.get('guest-a')!, h = w.devices.get('host')!, off = () => Math.abs(g.f.t - h.f.t);
+    const before = g.fol.stats().seeks;
+    g.f.hidden = hidden;
+    g.f.rate = 1.2;
+    await w.run(60_000);
+    expect(g.fol.stats().seeks - before).toBe(0);
+    g.f.rate = 1;
+    w.gov.request('seek', 20);
+    await w.run(5000);
+    expect(off()).toBeLessThan(0.3);
+    g.f.t += 0.4; // (a little off right after a start: no jump either)
+    const then = g.fol.stats().seeks;
+    await w.run(20_000);
+    expect(g.fol.stats().seeks - then).toBe(0);
+    }
   });
   it('2027-01-03: the screen comes on again a little out of step: brought back with a few steady speeds, not a new one at every look', async () => {
     const { w, g, h, off } = await dark(1);

@@ -98,6 +98,11 @@ const NUDGE_STEP = 0.01;
  * none within STEADY_REST_MS of the last. */
 const STEADY_OFF_S = 0.15, STEADY_OFF_DARK_S = 0.3;
 const STEADY_REST_MS = 10_000;
+/** 2027-01-03 "i hear repeated audio", "even with phone screen on": a phone ran ahead and was brought back every ten
+ *  seconds, and each time played a piece twice. A phone is left alone unless it is far off; a press or a new song (POCKET_NEW_MS)
+ *  brings it in step as ever. */
+const POCKET_BEHIND_S = 5, POCKET_AHEAD_S = 30;
+const POCKET_NEW_MS = 6000;
 /** 2027-01-03 "very horrifying sounds when reconnecting": a phone that woke up ran its song at about four times the speed for
  * 18 s. Over RACE_MS that much faster than it should: silent until it is right again (at most RACE_MAX_MS). */
 const RACE_MS = 1000;
@@ -129,6 +134,8 @@ export type FollowerDeps = {
   canFollow: () => boolean;
   /** The page is not on the screen. */
   hidden?: () => boolean;
+  /** A phone: small differences are left alone (POCKET_BEHIND_S). */
+  phone?: () => boolean;
   /** This device starts on Local (a reload). */
   local?: boolean;
   /* WP-G (all optional) */
@@ -391,6 +398,7 @@ export function createFollower(d: FollowerDeps) {
     guess({ ...said, row, via: undefined, wt: undefined, out: undefined, ns: undefined, phase: 'play', pos: from, at: now + LEAD_MS, rate: speed, nx: again ? said.nx : list[guessed] });
   }
 
+  let pocket = { seq: -1, at: 0 };
   function tick() {
     const hidden = d.hidden?.() ?? false;
     if (wasHidden && !hidden) calmOver(), cutsOver();
@@ -498,6 +506,14 @@ export function createFollower(d: FollowerDeps) {
       stats.lastDriftMs = Math.round(c.drift * 1000);
       if (m.ready && !m.seeking && !m.paused) stats.maxAbsDriftMs = Math.max(stats.maxAbsDriftMs, Math.abs(stats.lastDriftMs));
     }
+    if (cur.seq !== pocket.seq) pocket = { seq: cur.seq, at: local };
+    if (!stretch && d.phone?.() && !m.paused && 'drift' in c && local - pocket.at > POCKET_NEW_MS && c.drift > -POCKET_BEHIND_S && c.drift < POCKET_AHEAD_S) {
+      if (nudging) (p.setNudge(1), (nudging = false));
+      looksOver();
+      afterSeek = null;
+      reaiming = false;
+      return report('playing');
+    }
     if (afterSeek !== null && 'drift' in c && !m.paused && m.ready && !m.seeking && local - afterSeek > 600) {
       afterSeek = null;
       const reaimAbove = typeof d.knobs.syncReaimAbove === 'number' && d.knobs.syncReaimAbove >= 0 ? d.knobs.syncReaimAbove : REAIM_ABOVE_S;
@@ -531,7 +547,7 @@ export function createFollower(d: FollowerDeps) {
     if (!stretch && (c.kind === 'nudge' || c.kind === 'none')) {
       looks = m.ready && !m.seeking ? [...looks.slice(1 - DARK_LOOKS), c.drift] : [];
       const mid = [...looks].sort((a, b) => a - b)[looks.length >> 1] ?? 0;
-      const jump = !calm && looks.length >= DARK_LOOKS && Math.abs(mid) > (hidden ? STEADY_OFF_DARK_S : STEADY_OFF_S) && (lastSeekAt === undefined || local - lastSeekAt > STEADY_REST_MS);
+      const jump = !calm && !d.phone?.() && looks.length >= DARK_LOOKS && Math.abs(mid) > (hidden ? STEADY_OFF_DARK_S : STEADY_OFF_S) && (lastSeekAt === undefined || local - lastSeekAt > STEADY_REST_MS);
       const end = m.duration > 0 ? m.duration - END_MARGIN_S : Infinity;
       if (jump) looksOver();
       c = jump ? { kind: 'seek', drift: mid, to: Math.min(end, Math.max(0, expectedPos(cur, hostNow) + off * rate + lead.value * rate)), factor: 1 } : { kind: 'none', drift: c.drift, factor: 1 };
@@ -1595,6 +1611,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
     log,
     canFollow: () => isHost || knobs.syncFollow !== false,
     hidden: () => typeof document !== 'undefined' && document.visibilityState === 'hidden',
+    phone: () => typeof navigator !== 'undefined' && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent ?? ''),
     local: o.local,
     ...(isHost
       ? {}
