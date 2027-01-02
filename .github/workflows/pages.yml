@@ -26,12 +26,22 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run type-check
-      - run: npm run test:unit
-      - run: npm run build
+      - run: npm run build # (checks the types first)
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
+
+  # Beside the build, so that a fix is not held up by it.
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:unit
 
   deploy:
     # A pull request only builds; publishing the site waits for the merge.
