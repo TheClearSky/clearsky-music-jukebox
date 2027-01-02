@@ -129,10 +129,6 @@ const addedPitch = createSum();
 const ducking = createFader(), nightly = createFader();
 let deckInsert: Insert | null = null;
 let songLeave: ((t: Track) => SongLeave | null) | null = null;
-let keepApart: ((a: Track, b: Track) => boolean) | null = null;
-/** Where each element was last sent: nothing from before that place is heard any more. `jumps`: how often the playing one was. */
-const sentTo = new WeakMap<HTMLAudioElement, number>();
-let jumps = 0;
 const holders = new Set<string>(), forcers = new Set<string>();
 let stopAt: StopAfter | null = null;
 /** The chosen speaker ('' = the system's), the one that took the music, and the last try to change it. */
@@ -435,10 +431,7 @@ function newElement(make?: HTMLVideoElement): HTMLAudioElement {
     tracker?.paused(Date.now(), false);
   });
   for (const ev of ['stalled', 'emptied'] as const) on(ev, () => audioLog.add(`element ${ev}`));
-  // (also while it is not the player's: the next song of a crossing is sent to its start)
-  el.addEventListener('seeking', () => void sentTo.set(el, el.currentTime));
-  el.addEventListener('emptied', () => void sentTo.delete(el));
-  on('seeking', () => (jumps++, (clockSteady = false), blend.moved()));
+  on('seeking', () => ((clockSteady = false), blend.moved()));
   on('seeked', () => {
     clockSteady = false;
     tracker?.seeked(Date.now(), audio!.currentTime * 1000);
@@ -1047,7 +1040,6 @@ export const blend = createBlend({
   element: newElement,
   on: () => dropOn() && stopAt !== 'song' && !switching() && !state.session && fileSeq === loadSeq && !!tracker, // (no log row = the song is being changed)
   bars: (t) => songLeave?.(t) ?? (prefs.get().dropUntil === 'end' ? 'end' : prefs.get().dropBars),
-  apart: (a, b) => !!keepApart?.(a, b),
   current: () => state.track,
   duration: () => state.duration,
   upcoming() {
@@ -1573,11 +1565,8 @@ export const player = {
   heardTime(): number {
     const el = audio;
     if (demo || !el || !el.src || switching()) return state.position;
-    const at = el.currentTime, from = el.seeking ? at : (sentTo.get(el) ?? 0);
-    return el.paused ? at : Math.max(from <= at ? from : 0, at - outputDelay() * el.playbackRate);
+    return el.paused ? el.currentTime : Math.max(0, el.currentTime - outputDelay() * el.playbackRate);
   },
-  /** Changes with every seek of the playing song, also a short one. */
-  jumps: () => jumps,
   /** The song's place on the audio clock (rate 0: it stands), or null without sound. */
   clockPoint(el: HTMLAudioElement | null = audio): { ctxTime: number; songTime: number; rate: number } | null {
     return ctx && el ? { ctxTime: ctx.currentTime, songTime: el.currentTime, rate: el.paused ? 0 : el.playbackRate } : null;
@@ -1588,8 +1577,6 @@ export const player = {
   stopsAfter: () => stopAt,
   /** When each song leaves in a crossing (null from `leave`: as the listener's setting says), or null. */
   barsFor: (leave: ((t: Track) => SongLeave | null) | null) => void (songLeave = leave),
-  /** Of these two, each keeps its own tempo when they cross (they only change hands), or null. */
-  apartBy: (f: ((a: Track, b: Track) => boolean) | null) => void (keepApart = f),
   /** Songs play whole, whatever the switch and `forceBlend` say. */
   holdBlend: (owner: string, on = true) => blendBy(holders, owner, on),
   /** Songs cross although the listener's switch is off. */
