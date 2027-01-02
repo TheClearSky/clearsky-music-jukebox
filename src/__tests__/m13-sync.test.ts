@@ -234,7 +234,7 @@ function fakePlayer(clock: { now: number }, timers: Timer[]) {
 }
 type Timer = { at: number; fn: () => void };
 
-function world(guests: string[], opts: { rtt?: number; gateMs?: number; held?: (id: string, pos: number) => { ahead: number; toEnd: boolean } } = {}) {
+function world(guests: string[], opts: { /** as the app is: no change of speed */ steady?: boolean; rtt?: number; gateMs?: number; held?: (id: string, pos: number) => { ahead: number; toEnd: boolean } } = {}) {
   const clock = { now: 1_000_000 };
   const timers: Timer[] = [];
   const sent: Timeline[] = [];
@@ -256,7 +256,7 @@ function world(guests: string[], opts: { rtt?: number; gateMs?: number; held?: (
       report: (st) => gov.onSt(id, st),
       rtt: () => (id === 'host' ? 0 : (opts.rtt ?? 40)),
       latencyMs: () => 0,
-      knobs: {},
+      knobs: opts.steady ? {} : { syncStretch: true },
       log: () => {},
       canFollow: () => true,
       hidden: () => !!fp.f.hidden,
@@ -602,8 +602,8 @@ describe('2027-01-01: "the session sounds too noisy": a phone whose sound runs t
     await w.run(75_000);
     expect(Math.abs(g.f.t - h.f.t)).toBeLessThan(0.06);
   });
-  const dark = async (rate: number) => {
-    const w = world(['guest-a']);
+  const dark = async (rate: number, steady = false) => {
+    const w = world(['guest-a'], { steady });
     w.gov.setQueue(w.rows.slice(0, 2), 0);
     await w.run(2000);
     const g = w.devices.get('guest-a')!, h = w.devices.get('host')!, off = () => Math.abs(g.f.t - h.f.t);
@@ -696,6 +696,33 @@ describe('2027-01-01: "the session sounds too noisy": a phone whose sound runs t
     await w.run(3000);
     expect(g.f.paused).toBe(false);
     expect(off()).toBeLessThan(0.3);
+  });
+  it('2027-01-03 "fix all the speedup, no matter screen off or on": the speed is never changed; far off is one jump', async () => {
+    for (const hidden of [true, false]) {
+      const { w, g, h, off } = await dark(1, true);
+      g.f.hidden = hidden;
+      await w.run(11_000);
+      let seed = 7, touched = 0;
+      const chance = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+      const go = async (ms: number) => { for (let i = 0; i < ms / 250; i++) (await w.run(250), g.f.nudge !== 1 && touched++); };
+      g.f.wobble = () => -0.11 + 0.22 * chance();
+      const calmly = g.fol.stats().seeks;
+      await go(120_000);
+      expect(g.fol.stats().seeks - calmly).toBe(0);
+      g.f.wobble = undefined;
+      g.f.t = h.f.t - 0.6;
+      const before = g.fol.stats().seeks;
+      await go(20_000);
+      expect(off()).toBeLessThan(0.1);
+      expect(g.fol.stats().seeks - before).toBeLessThanOrEqual(2);
+      g.f.rate = 4; // wakes up racing
+      await go(18_000);
+      g.f.rate = 1;
+      await go(75_000);
+      expect(off()).toBeLessThan(0.16);
+      expect(g.f.silent).toBe(false);
+      expect(touched).toBe(0);
+    }
   });
   it('...a right clock that is merely ahead is brought back as always, also with the screen off', async () => {
     const { g, inStep } = await dark(1);

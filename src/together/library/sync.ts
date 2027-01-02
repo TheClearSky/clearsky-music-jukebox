@@ -93,6 +93,11 @@ const SLOWED_WITHIN_MS = 12_000;
 const DARK_LOOKS = 16;
 /** A running correction takes another speed only when it differs by this much: each new speed can be heard. */
 const NUDGE_STEP = 0.01;
+/** 2027-01-03: no song is sped up or slowed down in a session any more (the `syncStretch` knob brings it back): every change
+ * of speed could be heard on a phone. A little off is let be; the middle of the last looks this far off: one jump, and
+ * none within STEADY_REST_MS of the last. */
+const STEADY_OFF_S = 0.15, STEADY_OFF_DARK_S = 0.3;
+const STEADY_REST_MS = 10_000;
 /** 2027-01-03 "very horrifying sounds when reconnecting": a phone that woke up ran its song at about four times the speed for
  * 18 s. Over RACE_MS that much faster than it should: silent until it is right again (at most RACE_MAX_MS). */
 const RACE_MS = 1000;
@@ -485,6 +490,7 @@ export function createFollower(d: FollowerDeps) {
     }
     if (local < settleUntil) return report(m.paused ? 'loading' : 'playing');
     const calm = local < calmUntil;
+    const stretch = d.knobs.syncStretch === true;
     const tuning = { ...tuningFor(m.keepPitch, d.knobs), ...(calm ? CALM_TUNING : {}) };
     let c = decide({ tl: cur, hostNow, position: m.t, playing: !m.paused, duration: m.duration, nudging, lastSeekAt, localNow: local, offsetSec: off, seekLead: lead.value, tuning });
     if ('drift' in c) {
@@ -516,13 +522,20 @@ export function createFollower(d: FollowerDeps) {
       lead.observe(c.drift); // a seek's landing teaches the seek lead
       reaiming = false;
       // Landed inside the dead band: close the rest now, or this device would sit up to 50 ms off for the whole song.
-      if (!calm && !hidden && c.kind === 'none' && !nudging && Math.abs(c.drift) > tuning.settle) {
+      if (stretch && !calm && !hidden && c.kind === 'none' && !nudging && Math.abs(c.drift) > tuning.settle) {
         nudging = true; // the next tick nudges down to the settle point (hysteresis)
         stats.nudges++;
         return report('playing');
       }
     }
-    if (hidden && !calm && (c.kind === 'nudge' || c.kind === 'none') && m.ready && !m.seeking) c = darkAnswer(c.drift, tuning.maxNudge, tuning.nudgeDivisor, local);
+    if (!stretch && (c.kind === 'nudge' || c.kind === 'none')) {
+      looks = m.ready && !m.seeking ? [...looks.slice(1 - DARK_LOOKS), c.drift] : [];
+      const mid = [...looks].sort((a, b) => a - b)[looks.length >> 1] ?? 0;
+      const jump = !calm && looks.length >= DARK_LOOKS && Math.abs(mid) > (hidden ? STEADY_OFF_DARK_S : STEADY_OFF_S) && (lastSeekAt === undefined || local - lastSeekAt > STEADY_REST_MS);
+      const end = m.duration > 0 ? m.duration - END_MARGIN_S : Infinity;
+      if (jump) looksOver();
+      c = jump ? { kind: 'seek', drift: mid, to: Math.min(end, Math.max(0, expectedPos(cur, hostNow) + off * rate + lead.value * rate)), factor: 1 } : { kind: 'none', drift: c.drift, factor: 1 };
+    } else if (hidden && !calm && (c.kind === 'nudge' || c.kind === 'none') && m.ready && !m.seeking) c = darkAnswer(c.drift, tuning.maxNudge, tuning.nudgeDivisor, local);
     else if (c.kind !== 'nudge' && c.kind !== 'none') looksOver(); // (a jump: what was seen before says nothing now)
     if (c.kind !== 'nudge' || c.drift <= 0 || !hidden) slowed = null;
     switch (c.kind) {
