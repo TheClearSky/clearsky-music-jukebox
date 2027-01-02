@@ -419,7 +419,9 @@ function newElement(make?: HTMLVideoElement): HTMLAudioElement {
     // that moment let a session's music in between two own songs.
     if (audio!.ended && !governed()) return;
     set({ playing: false });
-    setPlaybackState('paused');
+    // (between two songs of a session: a phone told "paused" takes the page's internet away, phoneAlive.ts)
+    if (audio!.ended) songGap();
+    setPlaybackState(playbackNow());
     updatePositionState();
   });
   on('waiting', () => {
@@ -1596,6 +1598,7 @@ bindSessionPlayer({
     else await setAside('synced');
     sessionTracks.set(id, t);
     setSessionKeys([...sessionTracks.values()].map((x) => x.trackKey));
+    if (audio && !audio.paused) songGap();
     audio?.pause();
     set({ queue: playFrom(emptyQueue(), [id], 0, undefined, { label: 'the remote mix', origin: 'other' }), source: 'queue', playing: false });
     // The graph exists and its context runs BEFORE the scheduled start (a resume at that moment would delay it).
@@ -1621,7 +1624,9 @@ bindSessionPlayer({
     }
   },
   syncPause() {
+    gapOver();
     if (audio && !audio.paused) audio.pause();
+    else setPlaybackState(playbackNow());
   },
   syncSeek(sec) {
     if (audio && Number.isFinite(sec)) audio.currentTime = Math.max(0, Math.min(sec, Number.isFinite(audio.duration) ? audio.duration : sec));
@@ -1636,7 +1641,9 @@ bindSessionPlayer({
     p.setTargetAtTime(sec === null ? 1 : 0, t, sec === null ? 0.05 : Math.max(0.05, sec / 3));
   },
   syncIdle() {
+    gapOver();
     if (audio && !audio.paused) audio.pause();
+    else setPlaybackState(playbackNow());
     rateOwner.setNudge(1, 'sync idle');
     setOwnerSound(null);
   },
@@ -1757,9 +1764,24 @@ function updateMediaSession(t: Track) {
     audioLog.add('media session action', { action: 'seekforward' });
     player.seek((audio?.currentTime ?? 0) + (d.seekOffset ?? 10));
   });
-  setPlaybackState(audio && !audio.paused ? 'playing' : 'paused');
+  setPlaybackState(playbackNow());
   updatePositionState();
 }
+/** In a session the next song follows by itself: until then, or for GAP_MAX_MS, the phone is told that it plays. */
+const GAP_MAX_MS = 15_000;
+let gapUntil = 0;
+let gapTimer: ReturnType<typeof setTimeout> | undefined;
+function songGap() {
+  if (!governed()) return;
+  gapUntil = Date.now() + GAP_MAX_MS;
+  clearTimeout(gapTimer);
+  gapTimer = setTimeout(() => setPlaybackState(playbackNow()), GAP_MAX_MS + 50);
+}
+function gapOver() {
+  clearTimeout(gapTimer);
+  gapUntil = 0;
+}
+const playbackNow = (): MediaSessionPlaybackState => ((audio && !audio.paused) || Date.now() < gapUntil ? 'playing' : 'paused');
 /** M12 WP3: say playing / paused explicitly (the phone's media controls and lock screen read it; with Web Audio in the
  *  chain the browser cannot always tell by itself). */
 function setPlaybackState(v: MediaSessionPlaybackState) {

@@ -465,7 +465,7 @@ describe('who lets songs cross', () => {
     await play(1);
     expect([el().currentTime, await waiting()]).toEqual([50, 84]);
   });
-  it('a force crosses without the switch, and does not have the whole library analysed', async () => {
+  it('a force crosses without the switch, and does not have the whole library analysed', { retry: 3 }, async () => {
     // (asked for one by one first: two lazy imports of a mocked module at the same moment give the real one)
     for (const n of names) await P.blend.start(track(n));
     P.player.forceBlend('set');

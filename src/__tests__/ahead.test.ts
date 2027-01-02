@@ -4,7 +4,7 @@ import { BYTES_CHANNEL_ID } from '@/together/bytes/attach';
 import { SessionCache } from '@/together/bytes/cache';
 import type { ChannelLike } from '@/together/bytes/channel';
 import { ByteHub } from '@/together/bytes/hub';
-import { AHEAD_SONGS, createSoon, HEAD_BYTES, headBytes, MORE_S, NEAR_END_S, NEXT_MAX_BYTES, planAhead, SAFE_S, soundStart, SOON_MS, WHOLE_MAX_BYTES, type AheadHave } from '@/together/library/ahead';
+import { AHEAD_SONGS, createSoon, HEAD_BYTES, headBytes, MORE_S, NEAR_END_S, NEXT_MAX_BYTES, WHOLE_SONGS, planAhead, SAFE_S, soundStart, SOON_MS, WHOLE_MAX_BYTES, type AheadHave } from '@/together/library/ahead';
 import { createGovernor } from '@/together/library/sync';
 import type { LibRow } from '@/together/library/protocol';
 import type { Timeline } from '@/together/library/timeline';
@@ -45,9 +45,25 @@ describe('what to fetch ahead (planAhead)', () => {
     expect(planAhead({ now: here, ...q })).toEqual(whole);
     expect(planAhead({ now: here, ...q, have: have({ a: h, b: h }) })?.sid).toBe('c'); // (every start first)
     expect(planAhead({ now: here, ...q, seen: ['v'] })).toEqual(whole);
-    expect(planAhead({ now: here, ...q, have: have({ a: done, b: h, c: h }) })).toBeNull(); // (only the very next one)
+    expect(planAhead({ now: here, ...q, have: have({ a: done, b: h, c: h }) })).toEqual({ ...whole, sid: 'b' }); // (then the one after it)
+    expect(planAhead({ now: here, ...q, few: true, have: have({ a: done, b: h, c: h }) })).toBeNull(); // (a slow line: only the very next one)
     expect(planAhead({ now: here, ...q, have: have({ a: { ...h, size: NEXT_MAX_BYTES + 1 }, b: h, c: h }) })).toBeNull();
     for (const off of [{ save: true }, { whole: false }]) expect(planAhead({ now: here, ...q, ...off })).toBeNull();
+  });
+  it('2027-01-03 a phone without internet with its screen off: five songs are here whole, in their order, together up to 60 MB', () => {
+    for (const [size, most] of [[4 * MB, WHOLE_SONGS], [15 * MB, 4]] as const) {
+      const next = Array.from({ length: 30 }, (_, i) => `n${i}`);
+      const all: Record<string, Partial<AheadHave>> = Object.fromEntries(next.map((s) => [s, { ...h, size }]));
+      const got: string[] = [];
+      for (;;) {
+        const it = planAhead({ now: { ...now, left: 200, toEnd: true }, next, soon: [], have: have(all) });
+        if (!it || got.length > 40) break;
+        expect(it.bytes).toBeNull();
+        got.push(it.sid);
+        all[it.sid] = { size, here: size, over: true };
+      }
+      expect(got).toEqual(next.slice(0, most));
+    }
   });
   it('songs on a screen come last and have a budget; one with a huge cover is passed over there, not as the next song', () => {
     const x = { now: { ...now, left: 200 }, next: ['a'], soon: [], seen: ['v', 'w'] };

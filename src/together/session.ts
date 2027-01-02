@@ -17,6 +17,7 @@ import type { Handoff, HandOffFn, TabClaim } from './tabs';
 import { heard, roomNow } from './heard';
 import { watchLifecycle } from './lifecycle';
 import { createKeepAwake, othersHere } from './keepAwake';
+import { createPhoneAlive } from './phoneAlive';
 import { BUILD, PROTO, VER_CHANNEL, VerSchema, verAnswer, verDue, type VerHeard, versionNotes } from './wire';
 import { createReconnector, type ReconnectResult } from './reconnect';
 import { AckSchema, CHANNELS, ControlSchema, CoverSchema, HelloSchema, LyricsSchema, NowSchema } from './protocol';
@@ -235,6 +236,9 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
   const awake = createKeepAwake({ wanted: () => live === l && othersHere({ role: l.role, guestsOnline: state.guests.filter((g) => g.online).length, view: state.view.kind }), playing: () => playerStore.get().playing || !!state.now?.playing || !!l.parts?.awake(), log: slog });
   l.offs.push(awake.end);
   l.timers.push(setInterval(awake.check, 1000));
+  const alive = createPhoneAlive({ playing: () => live === l && playerStore.get().playing, log: slog });
+  l.offs.push(alive.end);
+  l.timers.push(setInterval(alive.check, 1000));
   l.offs.push(
     room.onPeer((e) => {
       // The host ended the room on purpose (`leave({ end: true })`); a dropped host may still come back.

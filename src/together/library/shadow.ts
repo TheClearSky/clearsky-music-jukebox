@@ -11,8 +11,8 @@ export const QUIET_MS = 3000;
 /** The host's own change of songs takes about this long (its devices get ready). */
 export const GAP_MS = 600;
 export const LEAD_MS = 300;
-/** Nobody listens to a room that is gone for ever. */
-export const ALONE_MAX_MS = 600_000;
+/** Nobody listens to a room that is gone for ever. (A phone under a pillow does for hours: it was 10 minutes.) */
+export const ALONE_MAX_MS = 6 * 3_600_000;
 /** Paused here while the host was away: so long after its return the sound waits for that press to reach it. */
 export const PRESS_MS = 4000;
 
