@@ -1,0 +1,9 @@
+[package]
+name = "ears-quick"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+ears-core = { path = "../core" }

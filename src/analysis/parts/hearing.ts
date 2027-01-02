@@ -2,25 +2,35 @@
  * The net that listens: 80 bands of sound, 50 times a second, in; 96 numbers about what is heard, 5 times a second, out.
  * Everything in it is one big multiplication of tables (`times`), so that only that one has to be fast.
  */
+import { ask } from '../quick/quick';
 import type { Times } from './times';
 export const BANDS = 80, MEL_HZ = 50, HEARD = 96, HEARD_HZ = 5;
 type Table = { shape: number[]; v: Float32Array };
 /** Every table of numbers by its name. */
-export type NumberFile = Map<string, Table>;
+export type NumberFile = { has(name: string): boolean; get(name: string): Table | undefined };
 
 /** The file: how long the list is, the list, then the numbers (8 bits with one scale per output, or 32-bit). */
 export function openNumbers(file: ArrayBuffer): NumberFile {
-  const long = new DataView(file).getUint32(0, true), list = JSON.parse(new TextDecoder().decode(new Uint8Array(file, 4, long))) as [string, number[], number, number][], from = 4 + long, out: NumberFile = new Map();
-  for (const [name, shape, bits, at] of list) {
-    const n = shape.reduce((a, b) => a * b, 1);
-    if (bits === 32) out.set(name, { shape, v: new Float32Array(file.slice(from + at, from + at + 4 * n)) });
-    else {
-      const rows = shape[0], w = n / rows, scale = new Float32Array(file.slice(from + at, from + at + 4 * rows)), q = new Int8Array(file, from + at + 4 * rows, n), v = new Float32Array(n);
-      for (let i = 0; i < n; i++) v[i] = q[i] * scale[(i / w) | 0];
-      out.set(name, { shape, v });
-    }
-  }
-  return out;
+  const long = new DataView(file).getUint32(0, true), list = new Map((JSON.parse(new TextDecoder().decode(new Uint8Array(file, 4, long))) as [string, number[], number, number][]).map((x) => [x[0], x])), from = 4 + long, open: Map<string, Table> = new Map();
+  return {
+    has: (name) => list.has(name),
+    // (most tables are only read by the quick program: here each is unpacked when it is first asked for)
+    get(name) {
+      const was = open.get(name), x = list.get(name);
+      if (was || !x) return was;
+      const [, shape, bits, at] = x, n = shape.reduce((a, b) => a * b, 1);
+      let v: Float32Array;
+      if (bits === 32) v = new Float32Array(file.slice(from + at, from + at + 4 * n));
+      else {
+        const rows = shape[0], w = n / rows, scale = new Float32Array(file.slice(from + at, from + at + 4 * rows)), q = new Int8Array(file, from + at + 4 * rows, n);
+        v = new Float32Array(n);
+        for (let i = 0; i < n; i++) v[i] = q[i] * scale[(i / w) | 0];
+      }
+      const t = { shape, v };
+      open.set(name, t);
+      return t;
+    },
+  };
 }
 
 /** x * (the share of a bell curve below x), from a table: the curve bends nowhere quickly. */
@@ -79,6 +89,8 @@ export function look(net: NumberFile, mel: Uint8Array, T: number, times: Times) 
 const PIECE = 1000, PAST = 8, ROWS = 1024;
 /** `mel`: rows of 80 numbers, 0-255. The answer has one row of 96 per ten rows. */
 export function hear(net: NumberFile, mel: Uint8Array, times: Times): Float32Array {
+  const fast = ask((q) => q.hear(mel));
+  if (fast) return fast;
   const T = Math.floor(mel.length / BANDS / 10) * 10, t = (k: string) => net.get(k)!;
   if (!T) return new Float32Array(0);
   const C = t('i.weight').shape[0], line = (v: Float32Array, rows: number, K: number, name: string) => {
@@ -92,12 +104,12 @@ export function hear(net: NumberFile, mel: Uint8Array, times: Times): Float32Arr
     h.set(own.subarray(skip * C, (skip + Math.min(PIECE, T - a) / 2) * C), (a / 2) * C);
   }
   const block = (name: string, d: number) => {
-    const w = t(`${name}.a.weight`).v, b = t(`${name}.a.bias`).v, y = new Float32Array(n * C);
+    const w = t(`${name}.a.weight`).v, b = t(`${name}.a.bias`).v, y = new Float32Array(n * C), turned = Float32Array.from({ length: 5 * C }, (_, k) => w[(k % C) * 5 + Math.floor(k / C)]);
     for (let i = 0; i < n; i++) {
       for (let c = 0; c < C; c++) y[i * C + c] = b[c];
       for (let q = 0; q < 5; q++) {
         const s = i + (q - 2) * d;
-        if (s >= 0 && s < n) for (let c = 0; c < C; c++) y[i * C + c] += h[s * C + c] * w[c * 5 + q];
+        if (s >= 0 && s < n) for (let c = 0, to = i * C, at = s * C, k = q * C; c < C; c++) y[to + c] += h[at + c] * turned[k + c];
       }
     }
     let m = 0, v = 0;

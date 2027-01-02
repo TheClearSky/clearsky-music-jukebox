@@ -1,0 +1,5 @@
+/* The key in the strip, beside Chat's (talk.css) and the same to look at. */
+.rx-strip { display: inline-flex; flex-shrink: 0; align-items: center; gap: 7px; margin-top: 10px; min-height: 40px; padding: 0 14px; background: #0b0a08; color: #f4f1e8; border-radius: 2px; font: 700 14px/1 var(--font-ui); }
+.rx-strip:focus-visible { outline: 2px solid #6fe3ff; outline-offset: -4px; }
+/* On a narrow screen both are icons; their names stay for screen readers. */
+@container (max-width: 559px) { .tk-strip:has(.rx-strip) :is(.tk-key, .rx-strip) { min-width: 44px; padding: 0 12px; justify-content: center; } .tk-strip:has(.rx-strip) :is(.tk-key, .rx-strip) > span { display: none; } .tk-strip:has(.rx-strip) { gap: 4px; } }

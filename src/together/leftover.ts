@@ -193,6 +193,10 @@ export function endMix(o: { removed?: boolean; /** Leave the screen that says it
   return true;
 }
 
+/** When the question has its answer and that is carried out; at once when there is none. It does not answer it. NEVER wait for
+ *  this inside `closeSession`: the answer waits for that. */
+export const answered = (): Promise<void> => held?.busy ?? Promise.resolve();
+
 /** Before another session starts: an open question counts as "no", and one being carried out is waited for. */
 export async function settleMix(): Promise<void> {
   const h = held;

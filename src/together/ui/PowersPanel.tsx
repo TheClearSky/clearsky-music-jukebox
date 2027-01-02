@@ -3,7 +3,7 @@ import { Fold } from '@/ui/Fold';
 import { fold } from '@/ui/motion';
 import { useEffect, useState } from 'react';
 import { toast } from '@/proto/kit';
-import { CAP_CHOICES, effectivePowers, fullCards, hasException, isLibPower, minimisedCards, LIB_POWERS, POWER_INFO, powerInfo, POWERS, PRESET_INFO, PRESET_POWERS, PRESETS, type Power, type PresetId } from '../powers';
+import { CAP_CHOICES, effectivePowers, fullCards, hasException, hasPeople, heldPowers, isPower, minimisedCards, LIB_POWERS, peoplePowers, POWER_INFO, powerInfo, POWERS, PRESET_INFO, PRESET_POWERS, PRESETS, type AnyPower, type Power, type PresetId } from '../powers';
 import { hostEvents, hostRules, useHostEvent, useHostRules } from '../hostRules';
 import { useSessionLib } from '../sessionLib';
 import { guestNotices, remoteApi, useGuestNotice } from '../remote';
@@ -42,36 +42,33 @@ function Presets() {
   );
 }
 
+function PowerCheck({ p, on, set }: { p: AnyPower; on: boolean; set: (on: boolean) => void }) {
+  return (
+    <label className="tg-pp-power">
+      <input type="checkbox" checked={on} onChange={(e) => set(e.target.checked)} />
+      <span className="tg-pp-box" aria-hidden>
+        {on && <Tick />}
+      </span>
+      <span>
+        {powerInfo(p).name}
+        <small>{powerInfo(p).hint}</small>
+      </span>
+    </label>
+  );
+}
+
 function PowerChecks() {
-  const r = useHostRules().rule;
+  const { rule: r, people } = useHostRules();
   const lib = useSessionLib(); // M13: two more powers while the session library is open (it keeps them)
   return (
     <div className="tg-pp-powers">
       {POWERS.map((p) => (
-        <label key={p} className="tg-pp-power">
-          <input type="checkbox" checked={r.powers.includes(p)} onChange={(e) => hostRules.setPower(p, e.target.checked)} />
-          <span className="tg-pp-box" aria-hidden>
-            {r.powers.includes(p) && <Tick />}
-          </span>
-          <span>
-            {POWER_INFO[p].name}
-            <small>{POWER_INFO[p].hint}</small>
-          </span>
-        </label>
+        <PowerCheck key={p} p={p} on={r.powers.includes(p)} set={(on) => hostRules.setPower(p, on)} />
       ))}
-      {lib &&
-        LIB_POWERS.map((p) => (
-          <label key={p} className="tg-pp-power">
-            <input type="checkbox" checked={lib.sessionMay(p)} onChange={(e) => lib.setSession(p, e.target.checked)} />
-            <span className="tg-pp-box" aria-hidden>
-              {lib.sessionMay(p) && <Tick />}
-            </span>
-            <span>
-              {powerInfo(p).name}
-              <small>{powerInfo(p).hint}</small>
-            </span>
-          </label>
-        ))}
+      {lib && LIB_POWERS.map((p) => <PowerCheck key={p} p={p} on={lib.sessionMay(p)} set={(on) => lib.setSession(p, on)} />)}
+      {peoplePowers().map((p) => (
+        <PowerCheck key={p} p={p} on={hasPeople(p, r.preset, people[p])} set={(on) => hostRules.setPeople(p, on)} />
+      ))}
     </div>
   );
 }
@@ -90,6 +87,26 @@ function Cap() {
   );
 }
 
+/** One power for one guest. */
+function Three({ p, name, v, session, set }: { p: AnyPower; name: string; v: boolean | undefined; session: boolean; set: (v: boolean | 'session') => void }) {
+  return (
+    <div className="tg-pp-exrow">
+      <span>{powerInfo(p).name}</span>
+      <span className="tg-pp-tri" role="group" aria-label={`${powerInfo(p).name} for ${name}`}>
+        <button type="button" aria-pressed={v === undefined} onClick={() => set('session')}>
+          Session ({session ? 'on' : 'off'})
+        </button>
+        <button type="button" aria-pressed={v === true} onClick={() => set(true)}>
+          Allow
+        </button>
+        <button type="button" aria-pressed={v === false} onClick={() => set(false)}>
+          Block
+        </button>
+      </span>
+    </div>
+  );
+}
+
 /** D4: one guest's exception: per power, follow the session rule, allow, or block. */
 function GuestException({ id, name }: { id: string; name: string }) {
   const r = useHostRules();
@@ -99,43 +116,13 @@ function GuestException({ id, name }: { id: string; name: string }) {
   const own = hasException(e) || LIB_POWERS.some((p) => libRule[p] !== undefined);
   return (
     <div className="tg-pp-ex" role="group" aria-label={`${name}’s own rule`}>
-      {POWERS.map((p) => {
-        const v = e[p];
-        const session = r.rule.powers.includes(p);
-        return (
-          <div key={p} className="tg-pp-exrow">
-            <span>{POWER_INFO[p].name}</span>
-            <span className="tg-pp-tri" role="group" aria-label={`${POWER_INFO[p].name} for ${name}`}>
-              <button type="button" aria-pressed={v === undefined} onClick={() => hostRules.setGuestPower(id, p, 'session')}>
-                Session ({session ? 'on' : 'off'})
-              </button>
-              <button type="button" aria-pressed={v === true} onClick={() => hostRules.setGuestPower(id, p, true)}>
-                Allow
-              </button>
-              <button type="button" aria-pressed={v === false} onClick={() => hostRules.setGuestPower(id, p, false)}>
-                Block
-              </button>
-            </span>
-          </div>
-        );
-      })}
-      {lib &&
-        LIB_POWERS.map((p) => (
-          <div key={p} className="tg-pp-exrow">
-            <span>{powerInfo(p).name}</span>
-            <span className="tg-pp-tri" role="group" aria-label={`${powerInfo(p).name} for ${name}`}>
-              <button type="button" aria-pressed={libRule[p] === undefined} onClick={() => lib.setGuest(id, p, 'session')}>
-                Session ({lib.sessionMay(p) ? 'on' : 'off'})
-              </button>
-              <button type="button" aria-pressed={libRule[p] === true} onClick={() => lib.setGuest(id, p, true)}>
-                Allow
-              </button>
-              <button type="button" aria-pressed={libRule[p] === false} onClick={() => lib.setGuest(id, p, false)}>
-                Block
-              </button>
-            </span>
-          </div>
-        ))}
+      {POWERS.map((p) => (
+        <Three key={p} p={p} name={name} v={e[p]} session={r.rule.powers.includes(p)} set={(v) => hostRules.setGuestPower(id, p, v)} />
+      ))}
+      {lib && LIB_POWERS.map((p) => <Three key={p} p={p} name={name} v={libRule[p]} session={lib.sessionMay(p)} set={(v) => lib.setGuest(id, p, v)} />)}
+      {peoplePowers().map((p) => (
+        <Three key={p} p={p} name={name} v={e[p]} session={hasPeople(p, r.rule.preset, r.people[p])} set={(v) => hostRules.setGuestPower(id, p, v)} />
+      ))}
       {own && (
         <button ref={fold} type="button" className="tg-link-btn" onClick={() => (hostRules.clearGuest(id), LIB_POWERS.forEach((p) => lib?.setGuest(id, p, 'session')))}>
           Back to the session rule for {name}
@@ -147,10 +134,9 @@ function GuestException({ id, name }: { id: string; name: string }) {
 
 function guestLine(id: string, lib: ReturnType<typeof useSessionLib>) {
   const r = hostRules.get();
-  const p = effectivePowers(r.rule, r.exceptions[id]);
   const ex = hasException(r.exceptions[id]) || (!!lib && LIB_POWERS.some((x) => lib.guestRule(id)[x] !== undefined));
-  const n = POWERS.filter((x) => p.has(x)).length + (lib ? LIB_POWERS.filter((x) => lib.guestMay(id, x)).length : 0);
-  return `${ex ? 'Own rule' : 'Session rule'} · ${n === 0 ? 'listen only' : `${n} of ${POWERS.length + (lib ? LIB_POWERS.length : 0)} powers`}`;
+  const n = heldPowers(r, r.exceptions[id]).size + (lib ? LIB_POWERS.filter((x) => lib.guestMay(id, x)).length : 0);
+  return `${ex ? 'Own rule' : 'Session rule'} · ${n === 0 ? 'listen only' : `${n} of ${POWERS.length + peoplePowers().length + (lib ? LIB_POWERS.length : 0)} powers`}`;
 }
 
 function Guests({ s }: { s: TogetherState }) {
@@ -321,7 +307,7 @@ export function PowerRequests() {
           <p className="tg-req-t">
             <b>{c.name}</b> asks for <b>{powerInfo(c.power).name}</b>
             {c.n > 1 ? ` (${c.n}×)` : ''}
-            <small>To {c.what}. Allowing it gives {c.name} this power for the session (an exception){isLibPower(c.power) ? '' : ' and does it now'}.</small>
+            <small>To {c.what}. Allowing it gives {c.name} this power for the session (an exception){isPower(c.power) ? ' and does it now' : ''}.</small>
           </p>
           <div className="tg-req-k">
             <button type="button" className="tg-btn is-main" onClick={() => allowPowerRequest(c.key)}>

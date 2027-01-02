@@ -47,6 +47,10 @@
 | 👥 **Several artists** | Songs with more than one artist list each one, and each name opens its own page. |
 | 📻 **Songs like this** | "More like this" and an endless Song radio from any song, from the audio itself: tempo, loudness, brightness and timbre measured on your device. Optionally an AI model that hears mood and instruments, and search by description ("rainy night piano"). |
 | 🎧 **Listen together** | Start a session, send the link, and listen at the same moment on several devices, browser to browser. Everyone adds songs from their own device to one shared queue, the remote mix, and you can import the queue you were playing; each song plays with the effects of whoever added it. The host decides who may pause, skip, queue or add songs, or change a song's effects. A small chat lets everyone in the session write to each other. On a slow line, songs come as lighter copies, and as the original again when the line is better (or as you choose under “Sound quality in sessions”). MP3 files can sit a few hundredths of a second apart between two browsers after a jump. |
+| 💜 **Reactions** | In a session, press a stamp (a heart, a star, a flame…) and it rises over everybody's screen; when several people press the same one, it becomes one large stamp. The host can switch them off, for everybody or for one guest, and each device can hide them. |
+| 🎙️ **Voice chat** | Talk to each other in a session, or just listen in: mute, push to talk, a volume for each person, your choice of microphone and speaker, and music that gets quieter while somebody talks. It is off until you join it, and only then does the browser ask for the microphone. The host can stop a voice. On a slow line the voices wait for the music, unless you want it the other way. |
+| 🏮 **The session's recap** | After a session: the songs in order, who brought what, the moments that got the most reactions, and one award for everybody. Save the songs as a playlist, or the whole as a picture (without the others' names, unless you ask for them). It can be switched off in Settings. |
+| 🌙 **Sleep timer** | In the Queue: stop after some minutes, after this song or after the queue. The sound fades out, your volume stays as it was, and the waiting songs can get calmer on the way. In a session only your device goes quiet (and leaves voice chat); the others keep listening. |
 
 ## Privacy
 
@@ -55,7 +59,14 @@ IndexedDB and local storage on your device. There is no backend to send it to, a
 turn on or start one of these:
 
 - **Listen together** (only after you press Start or Join): the music the host plays and the songs you share go straight
-  to the people you let in, browser to browser and encrypted; names, song titles, covers, the queue and what you write in the chat go with them (the chat is gone when the session ends).
+  to the people you let in, browser to browser and encrypted; names, song titles, covers, the queue and what you write in the chat go with them (the chat is gone when the session ends). Reactions
+  go the same way; who sent them is not stored.
+  **The microphone** is opened only after you press “Join and talk”, and closed when you leave, just listen, are removed, or the
+  session ends; after a reload nobody is back on the air without a press. Your voice goes straight to the people who are in
+  voice in your session, encrypted (through your relay server, if the connection needs one). The app does not record or store
+  it. The others see whether you are in voice and whether you are muted. Muted, nothing of it is sent; with push to talk,
+  silence is sent while you do not hold the key, and after two minutes without a press nothing. The recap keeps how long
+  the session talked, all together.
   Public relay servers help the browsers find each other and carry small encrypted messages, never your music. The
   devices of a session also give each other their debug logs (how the connection and the player did, the kind of browser;
   no song names, no full addresses), so “Copy debug log” has everyone's. What you
@@ -64,6 +75,8 @@ turn on or start one of these:
   sessions” deletes those).
   If you turn on a relay server of your own (for networks that block a direct link), the music may pass through that
   server, still encrypted; its address and password are kept in this browser only.
+  Each device writes the session's recap for itself, from what it saw: names, song titles, and how many reactions a moment got,
+  never what was written in the chat. It stays on that device for 30 days, the last five of them, and is sent nowhere.
 - **Online lyrics** (a switch in Settings): the song's title, artist, album and length go to lrclib.net.
 - **Optional models** (below): files are downloaded to your browser; nothing is sent back.
 
@@ -99,6 +112,8 @@ They are our own; the one that hears the music was taught with the help of
 Linking a folder uses the File System Access API: **Chrome and Edge on desktop** (and Chrome on Android). Other
 browsers can open files directly.
 
+Voice chat has been tested in Chromium only, with a made-up microphone; Safari, Firefox and phones have not been tried yet.
+
 ## Install it, and use it without internet
 
 On Android, and on a PC in Chrome or Edge, Settings shows an “Install app” key when the browser offers it. On iPhone and iPad:
@@ -118,6 +133,10 @@ npm run build        # type-check + production build + bundle checks
 ```
 
 Every pull request runs type-check, unit tests and the build; a merge to `main` deploys to GitHub Pages.
+
+Part of the song analysis is written in Rust (`native/`) and comes as a ready-made WebAssembly file, so nobody needs Rust to
+build the app. After a change there: `node scripts/quick.mjs`, with Rust 1.100.1. A browser that cannot run it does the same
+work in JavaScript, more slowly.
 
 ## Built with
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { analyse, initialAnalyser, type Features } from '@/stage/audioBands';
+import { analyse, initialAnalyser, middle9, swapSorted, type Features } from '@/stage/audioBands';
 import { aWeightingDb, loud01, loudnessWeightDb } from '@/stage/loudness';
 
 const SR = 48000, N = 1024; // fftSize 2048 -> 1024 bins, 23.4 Hz each
@@ -308,5 +308,32 @@ describe('music over voice', { timeout: 30_000 }, () => {
     const r = run([[ACAPPELLA, 25], [BAND, 12]]);
     expect(r.flips).toBe(2);
     expect(r.last).toBe('music');
+  });
+});
+
+describe('the two quick medians say what sorting says', () => {
+  let seed = 5;
+  // (few different values, so that equal ones meet too)
+  const roll = (n: number) => Math.floor(((seed = (seed * 16807) % 2147483647) / 2147483647) * n);
+  it('of nine frames', () => {
+    for (let r = 0; r < 3000; r++) {
+      const v = Float32Array.from({ length: 9 * 3 }, () => roll(r % 2 ? 6 : 1e6) / 7), nine = Array.from({ length: 9 }, (_, k) => v[k * 3 + 1]);
+      expect(middle9(v, 1, 3)).toBe(nine.sort((a, b) => a - b)[4]);
+    }
+  });
+  it('of a window that moves along', () => {
+    for (const range of [5, 1e6]) {
+      const v = Float32Array.from({ length: 2000 }, () => roll(range) / 7), row = v.slice(0, 17).sort();
+      for (let i = 17; i < v.length; i++) {
+        swapSorted(row, v[i - 17], v[i]);
+        expect([...row]).toEqual([...v.slice(i - 16, i + 1).sort()]);
+      }
+    }
+  });
+  it('a level that is no number does not stop the page', () => {
+    swapSorted(new Float32Array(17).fill(NaN), NaN, NaN);
+    const st = initialAnalyser();
+    analyse(st, new Float32Array(N).fill(-30), SR, 0, 16, { boostDb: NaN });
+    expect(st.layout).not.toBeNull();
   });
 });

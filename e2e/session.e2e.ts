@@ -215,7 +215,8 @@ test('Play next is a part of its own in the queue; songs are dragged inside it, 
   await expect(card).toContainText('Drag songs up here');
   const drag = async (title: string, onto: string, where: 'above' | 'below') => {
     const grip = card.locator('li[data-drag]', { hasText: title }).locator('.dr-grip');
-    // (while the card still rises it cannot be pressed: the browser's page transition)
+    // (the third song lies below the card's edge; and while the card still rises it cannot be pressed: the browser's page transition)
+    await grip.evaluate((el) => el.closest('li')!.scrollIntoView({ block: 'nearest' }));
     await expect.poll(() => grip.evaluate((el) => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })).toBe(true);
     const g = (await grip.boundingBox())!;
     const t = (await card.locator('li', { hasText: onto }).first().boundingBox())!;

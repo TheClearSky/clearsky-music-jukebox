@@ -8,6 +8,8 @@ export const BARS = [8, 16, 32] as const;
 export type Bars = (typeof BARS)[number];
 /** When a song leaves: at the end of its catchy part, or so many bars after the part starts. */
 export type Leave = 'end' | number;
+/** The same for one song of a planned set, which may also play whole. */
+export type SongLeave = Leave | 'song';
 /** No end is known (a song without one, an older analysis): this many bars. */
 const BARS_ELSE = 16;
 export const LEAD = 10;
@@ -29,8 +31,8 @@ export function barAt(m: SongMap, t: number): number {
 }
 
 /** Where the song starts. For the whole part: where the lines before its catchy part begin. For a number of bars: the bar line at or before 10 s ahead of the drop, or earlier when its crossing and one bar more take longer. (Later than the very start, when it can be: the unheard run needs room.) */
-export function startOf(m: SongMap | null, leave: Leave = BARS_ELSE): number {
-  if (!m || m.entry.kind === 'start') return 0;
+export function startOf(m: SongMap | null, leave: SongLeave = BARS_ELSE): number {
+  if (!m || leave === 'song' || m.entry.kind === 'start') return 0;
   const least = m.entry.time - Math.max(LEAD, crossing(m, m.entry.time) + barAt(m, m.entry.time));
   // (the whole part: with the lines that lead up to it)
   const want = leave === 'end' && m.entry.from !== undefined ? Math.min(least, m.entry.from) : least;
@@ -60,7 +62,7 @@ export function crossingInto(a: SongMap | null, out: number, b: SongMap | null, 
  * When the song gives way, for one that is at `now`: on the bar line where the catchy part ends, or N bars after its start, or (when that has passed, or there is no
  * drop and no chorus to count from) as late as a whole crossing still fits. null: too late, it just ends.
  */
-export function leaveAt(m: SongMap | null, bars: Leave, now: number, duration: number): number | null {
+export function leaveAt(m: SongMap | null, bars: SongLeave, now: number, duration: number): number | null {
   const end = (m?.durationSec || duration) - 0.5;
   if (!m || !m.downbeats.length) {
     const t = end - 5;
@@ -68,7 +70,7 @@ export function leaveAt(m: SongMap | null, bars: Leave, now: number, duration: n
   }
   const d = m.downbeats, fits = (t: number) => t + crossing(m, t) <= end;
   const late = d.filter(fits).at(-1) ?? null;
-  const after = m.entry.kind === 'start' ? undefined : bars === 'end' && m.entry.end !== undefined ? d[nearest(d, m.entry.end)] : d[nearest(d, m.entry.time) + (bars === 'end' ? BARS_ELSE : bars)];
+  const after = m.entry.kind === 'start' || bars === 'song' ? undefined : bars === 'end' && m.entry.end !== undefined ? d[nearest(d, m.entry.end)] : d[nearest(d, m.entry.time) + (bars === 'end' ? BARS_ELSE : bars)];
   if (after !== undefined && after > now && fits(after)) return after;
   return late !== null && late > now ? late : null;
 }

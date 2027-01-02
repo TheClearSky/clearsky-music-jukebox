@@ -19,6 +19,7 @@
  *
  * Extensible for M13 (the session library): powers are strings in the protocol, so P10 (add songs from your own
  * device) and P11 (change the sound) can join without a new message; an unknown power in a message is dropped.
+ * 2027-01-02: what people do with each other (talk, react, sing) is one table of its own, PEOPLE_INFO at the end.
  */
 
 export const POWERS = ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8', 'P9'] as const;
@@ -78,8 +79,8 @@ export function togglePower(rule: SessionRule, p: Power, on: boolean): SessionRu
 }
 
 /** A per-guest exception: per power, allow (true) or block (false); a power not named follows the session rule. */
-export type Exception = Partial<Record<Power, boolean>>;
-export const hasException = (e: Exception | undefined) => !!e && Object.keys(e).some((k) => isPower(k));
+export type Exception = Partial<Record<HeldPower, boolean>>;
+export const hasException = (e: Exception | undefined) => !!e && Object.keys(e).some((k) => isPower(k) || isPeoplePower(k));
 
 /** The powers a guest has: the session rule, then the guest's exception on top (the exception wins, D4). */
 export function effectivePowers(rule: SessionRule, exception?: Exception): Set<Power> {
@@ -89,7 +90,7 @@ export function effectivePowers(rule: SessionRule, exception?: Exception): Set<P
   return out;
 }
 /** Set one power of an exception: 'session' drops it (back to the session rule). */
-export function setException(e: Exception | undefined, p: Power, v: boolean | 'session'): Exception {
+export function setException(e: Exception | undefined, p: HeldPower, v: boolean | 'session'): Exception {
   const out: Exception = { ...(e ?? {}) };
   if (v === 'session') delete out[p];
   else out[p] = v;
@@ -128,12 +129,12 @@ export const ENABLES: Record<GuestAction, readonly Power[]> = {
   replace: ['P9'],
   clear: ['P9'],
 };
-export const allows = (powers: ReadonlySet<Power>, action: GuestAction) => ENABLES[action].some((p) => powers.has(p));
+export const allows = (powers: ReadonlySet<HeldPower>, action: GuestAction) => ENABLES[action].some((p) => powers.has(p));
 /** The least power that would enable `action` (what a dimmed control asks for). */
 export const leastPower = (action: GuestAction): Power => ENABLES[action][0];
 /** Guests with an add power may search the host's whole library (D1b). */
 export const ADD_POWERS: readonly Power[] = ['P3', 'P4', 'P5', 'P6'];
-export const canSearch = (powers: ReadonlySet<Power>) => ADD_POWERS.some((p) => powers.has(p));
+export const canSearch = (powers: ReadonlySet<HeldPower>) => ADD_POWERS.some((p) => powers.has(p));
 /** Actions that put songs into Added (the cap counts these). */
 export const ADDS: ReadonlySet<GuestAction> = new Set(['add', 'next', 'many']);
 
@@ -302,12 +303,12 @@ export const LIB_POWERS = [P10, P11] as const;
 /** 2026-12-20: "The person who added it decides effects ... the remote effects are read only": nobody edits another's
  *  sound. 2026-12-28: guests may, when the host allows it (off until then), so P11 is offered like the others. */
 export type LibPower = (typeof LIB_POWERS)[number];
-export type AnyPower = Power | LibPower;
+export type AnyPower = Power | LibPower | PeoplePower;
 export const isLibPower = (x: unknown): x is LibPower => x === P10 || x === P11;
-export const isAnyPower = (x: unknown): x is AnyPower => isPower(x) || isLibPower(x);
-export const powerInfo = (p: AnyPower): { name: string; hint: string } => (p === P10 ? P10_INFO : p === P11 ? P11_INFO : POWER_INFO[p]);
+export const isAnyPower = (x: unknown): x is AnyPower => isPower(x) || isLibPower(x) || isPeoplePower(x);
+export const powerInfo = (p: AnyPower): { name: string; hint: string } => (p === P10 ? P10_INFO : p === P11 ? P11_INFO : isPeoplePower(p) ? PEOPLE_INFO[p] : POWER_INFO[p]);
 /** The power's name inside a sentence ("has not allowed ..."), said to the guest itself. */
-export const powerWords = (p: AnyPower): string => (p === P10 ? 'adding songs from your device' : p === P11 ? 'changing the sound' : POWER_INFO[p].name.toLowerCase());
+export const powerWords = (p: AnyPower): string => (p === P10 ? 'adding songs from your device' : p === P11 ? 'changing the sound' : isPeoplePower(p) ? PEOPLE_INFO[p].words : POWER_INFO[p].name.toLowerCase());
 /** In no preset yet: the host only, until it allows it (session switch or per guest). */
 export const P11_PRESETS: readonly (PresetId | 'custom')[] = [];
 
@@ -334,3 +335,52 @@ export function soundEditDecision(ctx: SoundEditContext): SoundEditDecision {
   if (!ctx.ownerKnown) return { ok: false, reason: 'not-found' };
   return { ok: true };
 }
+
+/* ---------------- 2027-01-02: people powers (P12 talk, P13 react, P14 sing) ---------------- */
+/*
+ * What people do with each other, not with the music. Like P10 / P11 they stand NEXT TO P1-P9, never in POWERS or in a
+ * preset's list. Everybody has them unless the preset is named in `not`; the host's switch for everybody wins over that,
+ * and a guest's exception over both (D4). They travel in jb.rules like the others: an older app drops them.
+ * A power exists only while the part of the session that needs it is there (`powers` in its part file, parts/part.ts):
+ * before that it has no row, is not sent and cannot be asked for.
+ */
+export type PeopleInfo = {
+  name: string;
+  hint: string;
+  /** Inside a sentence ("has not allowed ..."). */
+  words: string;
+  /** Presets that come without it. */
+  not: readonly PresetId[];
+  /** The first PROTO whose host decides about it (wire.ts: it follows the order of the releases). */
+  since: number;
+  /** With a host older than that, which says nothing about it: may a guest? */
+  olderHost: boolean;
+};
+export const PEOPLE_INFO = {
+  P12: { name: 'Talk in voice', hint: 'Speak to everybody through their microphone. Listening needs no power', words: 'talking in voice', not: [], since: 17, olderHost: true },
+  P13: { name: 'Send reactions', hint: 'Send small pictures that everybody sees', words: 'sending reactions', not: [], since: 16, olderHost: true },
+  P14: { name: 'Sing', hint: 'Sing a song for everybody', words: 'singing', not: ['listen'], since: 18, olderHost: false },
+} as const satisfies Record<string, PeopleInfo>;
+export type PeoplePower = keyof typeof PEOPLE_INFO;
+/** The powers that come from the host's rule and its exceptions (P10 / P11: from the session library). */
+export type HeldPower = Power | PeoplePower;
+export const isPeoplePower = (x: unknown): x is PeoplePower => typeof x === 'string' && Object.hasOwn(PEOPLE_INFO, x);
+
+let here: readonly PeoplePower[] = [];
+/** The people powers this app has a feature for, in the table's order. */
+export const peoplePowers = (): readonly PeoplePower[] => here;
+/** Said once by the list of parts (parts/list.ts). */
+export const setPeoplePowers = (ps: readonly PeoplePower[]) => void (here = (Object.keys(PEOPLE_INFO) as PeoplePower[]).filter((p) => ps.includes(p)));
+
+/** The host's switches for everybody: a power not named follows the preset. */
+export type PeopleRule = Partial<Record<PeoplePower, boolean>>;
+export const presetHasPeople = (p: PeoplePower, preset: PresetId | 'custom'): boolean => !(PEOPLE_INFO[p].not as readonly string[]).includes(preset);
+export const hasPeople = (p: PeoplePower, preset: PresetId | 'custom', session?: boolean, exception?: boolean): boolean => exception ?? session ?? presetHasPeople(p, preset);
+/** Everything a guest holds by the host's rule: P1-P9 and the people powers that exist here. */
+export function heldPowers(r: { rule: SessionRule; people: PeopleRule }, exception?: Exception): Set<HeldPower> {
+  const out = new Set<HeldPower>(effectivePowers(r.rule, exception));
+  for (const p of here) if (hasPeople(p, r.rule.preset, r.people[p], exception?.[p])) out.add(p);
+  return out;
+}
+/** On the guest: may I? `held`: what the host said; `hostProto`: the version its app speaks (null: not said yet). */
+export const guestHasPeople = (p: PeoplePower, held: ReadonlySet<HeldPower>, hostProto: number | null): boolean => held.has(p) || (hostProto !== null && hostProto < PEOPLE_INFO[p].since && PEOPLE_INFO[p].olderHost);

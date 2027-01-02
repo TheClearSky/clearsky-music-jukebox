@@ -9,6 +9,9 @@ import { POPOVER_EVENT } from '@/proto/menuSkin';
 import { togetherLog } from '../debugLog';
 import { clockText } from '../model';
 import { TalkStripKey } from './session/TalkRoot';
+import { ReactStripKey } from './session/ReactRoot';
+import { VoiceStripKey } from './session/VoiceRoot';
+import { useVoiceHub } from '../voice/hub';
 import { guestMay, hostResumeAudio, reconnectNow, sendControl, sharedPosition, useThisTab, useTogether, type TogetherState } from '../session';
 import { HoverTip } from '@/proto/HoverTip';
 import { aloneWords, useSessionNotes } from '../sessionNotes';
@@ -52,6 +55,7 @@ export function TogetherSeal() {
   const v = s.view;
   const me = myName(s);
   const many = manyGuests(s);
+  const { talking } = useVoiceHub(), ring = (id: string) => (talking.has(id) ? ' is-talking' : '');
   let people: React.ReactNode;
   let word: string;
   if (s.role === 'none') {
@@ -68,11 +72,11 @@ export function TogetherSeal() {
   } else if (v.kind === 'live' || v.kind === 'reconnecting') {
     people = (
       <>
-        <Avatar id={`me:${me}`} name={me} size={22} />
+        <Avatar id={`me:${me}`} name={me} size={22} className={ring('me')} />
         {many ? (
-          many.guests.slice(0, 3).map((g) => <Avatar key={g.id} id={g.id} name={g.name} size={22} className={g.link === 'away' ? 'is-away' : ''} />)
+          many.guests.slice(0, 3).map((g) => <Avatar key={g.id} id={g.id} name={g.name} size={22} className={g.link === 'away' ? 'is-away' : ring(g.id)} />)
         ) : (
-          <Avatar id={v.peer?.id ?? 'peer'} name={v.peer?.name ?? '?'} size={22} className={v.kind === 'reconnecting' ? 'is-away' : ''} />
+          <Avatar id={v.peer?.id ?? 'peer'} name={v.peer?.name ?? '?'} size={22} className={v.kind === 'reconnecting' ? 'is-away' : ring(v.peer?.id ?? '')} />
         )}
       </>
     );
@@ -118,6 +122,8 @@ export function SharedStrip() {
         <div className="tk-strip">
           {strip}
           <TalkStripKey />
+          <VoiceStripKey />
+          <ReactStripKey />
         </div>
       )}
     </Fold>

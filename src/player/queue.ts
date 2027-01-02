@@ -14,8 +14,8 @@ import * as L from './line';
  */
 export type RepeatMode = 'off' | 'all' | 'one';
 /** Where the queue came from: "Update the mix" is offered only for 'filters' and 'playlist' (D1-C). 'radio' (M5): a song
- *  radio, topped up by `extendList`. */
-export type ListOrigin = 'all' | 'filters' | 'playlist' | 'search' | 'artist' | 'radio' | 'other';
+ *  radio, topped up by `extendList`. 'set': an order planned by Auto DJ. */
+export type ListOrigin = 'all' | 'filters' | 'playlist' | 'search' | 'artist' | 'radio' | 'set' | 'other';
 /** `id`: the library's trackId (folderId\0fileKey). `own`: added by hand and not heard yet; starting another list keeps it. */
 export type QueueItem = L.LineItem & { own?: true };
 export type { Spot } from './line';
@@ -230,6 +230,9 @@ export function next(q: QueueState, auto: boolean): QueueState {
   return { ...q, ended: true };
 }
 
+/** Something still plays after this song before the queue is through (the next round of Repeat all does not count). */
+export const waitsInRound = (q: QueueState): boolean => playable(q, q.items, q.index + 1) >= 0;
+
 /** Previous: after 3 s it restarts the song, else the song before it in the queue plays. */
 export function previous(q: QueueState, positionSec: number): { state: QueueState; restart: boolean } {
   const gone = new Set(q.missing);
@@ -299,6 +302,16 @@ export function promote(q: QueueState, id: string): QueueState {
 }
 export const clearUpNext = (q: QueueState): QueueState => removeSongs(q, L.waits(q).slice(0, L.nextLen(q)).map((x) => x.id));
 
+/** What waits behind Play next in another order, for this round only: each song keeps its own place (`at`). Songs that `ids`
+ *  does not name stay behind them as they were; ids that do not wait there are passed over. */
+export function reorderUpcoming(q: QueueState, ids: readonly string[]): QueueState {
+  const n = q.index + 1 + L.nextLen(q), rest = q.items.slice(n);
+  const by = new Map(rest.map((x) => [x.id, x]));
+  const first = uniq(ids).flatMap((id) => by.get(id) ?? []), named = new Set(first);
+  const order = [...first, ...rest.filter((x) => !named.has(x))];
+  return order.every((x, i) => x === rest[i]) ? q : { ...q, items: [...q.items.slice(0, n), ...order] };
+}
+
 /** Undo of an edit: the queue is what it was `before`, with the songs that started since counted as played. */
 export function undoEdit(q: QueueState, before: QueueState): QueueState {
   if (q.source !== before.source) return q; // (another list was started: that one stays)
@@ -354,7 +367,7 @@ export function mapIds(q: QueueState, to: (id: string) => string): QueueState {
 
 /* ---------------- saved state ---------------- */
 
-const ORIGINS: readonly ListOrigin[] = ['all', 'filters', 'playlist', 'search', 'artist', 'radio', 'other'];
+export const ORIGINS: readonly ListOrigin[] = ['all', 'filters', 'playlist', 'search', 'artist', 'radio', 'set', 'other'];
 const strs = (x: unknown): string[] => (Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string') : []);
 
 /** Load a saved queue of any version; anything malformed becomes an empty queue. The older versions kept what was heard,

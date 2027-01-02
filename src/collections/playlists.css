@@ -222,3 +222,7 @@
 .pl-year strong { font-size: 15px; }
 .pl-year small { font-size: 12.5px; line-height: 1.35; }
 .pl-year:hover { filter: brightness(1.06); }
+.pl-last .pl-year { margin-top: -8px; }
+.pl-last svg { flex-shrink: 0; }
+.pl-before { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: -8px 0 18px; font-size: 13px; color: #d8cdea; }
+.pl-before button { min-height: 40px; padding: 0 8px; font-weight: 700; text-decoration: underline; text-underline-offset: 4px; color: #f4e2a6; cursor: pointer; }

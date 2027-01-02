@@ -17,30 +17,37 @@ export async function decodeToMono(file: Blob): Promise<Float32Array> {
   return channels.length === 1 ? mono.slice() : mono;
 }
 
-export function analyseInWorker(pcm: Float32Array, trackKey: string, words: SongWords | null, signal?: AbortSignal): Promise<SongAnalysis> {
+/** A program that did not come is left alone for this long: every song has a worker of its own, and each would wait the same
+ *  8 seconds for it. (One that failed in the middle of a song is asked again with the next: that costs no wait.) */
+const AWAY_MS = 600_000;
+let awayUntil = 0;
+
+/** One song, one worker. */
+export function askWorker(song: Omit<AnalysisRequest, 'sampleRate' | 'plain'>, name: string, signal?: AbortSignal): Promise<Extract<AnalysisReply, { type: 'done' }>> {
   const worker = new Worker(new URL('./analysis.worker.ts', import.meta.url), { type: 'module', name: 'song-analysis' });
-  return new Promise<SongAnalysis>((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     const stop = () => {
       worker.terminate();
-      reject(new DOMException('Analysis cancelled', 'AbortError'));
+      reject(new DOMException(`${name} cancelled`, 'AbortError'));
     };
     if (signal?.aborted) return stop();
     signal?.addEventListener('abort', stop, { once: true });
+    const end = () => (signal?.removeEventListener('abort', stop), worker.terminate());
     worker.onmessage = (e: MessageEvent<AnalysisReply>) => {
-      signal?.removeEventListener('abort', stop);
-      worker.terminate();
-      if (e.data.type === 'done') resolve(e.data.analysis);
+      end();
+      if (e.data.came === false) awayUntil = Date.now() + AWAY_MS;
+      if (e.data.type === 'done') resolve(e.data);
       else reject(new Error(e.data.message));
     };
     worker.onerror = (e) => {
-      signal?.removeEventListener('abort', stop);
-      worker.terminate();
-      reject(new Error(e.message || 'The analyser stopped unexpectedly.'));
+      end();
+      reject(new Error(e.message || `${name} stopped unexpectedly.`));
     };
-    const req: AnalysisRequest = { pcm, sampleRate: WORK_SR, trackKey, words };
-    worker.postMessage(req, [pcm.buffer]);
+    const req: AnalysisRequest = { ...song, sampleRate: WORK_SR, plain: Date.now() < awayUntil };
+    worker.postMessage(req, [song.pcm.buffer]);
   });
 }
+export const analyseInWorker = (pcm: Float32Array, trackKey: string, words: SongWords | null, signal?: AbortSignal): Promise<SongAnalysis> => askWorker({ pcm, trackKey, words }, 'The analyser', signal).then((r) => r.analysis!);
 
 export async function analyseFile(file: Blob, trackKey: string, words: SongWords | null, signal?: AbortSignal): Promise<SongAnalysis> {
   const pcm = await decodeToMono(file);

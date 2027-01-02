@@ -1,4 +1,5 @@
 import { makeFft } from './fft';
+import { ask } from './quick/quick';
 
 /**
  * Frame features for the offline song analyser (M9, research note .claude/research/song-structure.md section 4).
@@ -49,7 +50,9 @@ export function downmix(channels: Float32Array[]): Float32Array {
 /** Resample to the working rate: box low-pass when going down, then linear interpolation. Good enough for analysis. */
 export function toWorkingRate(given: Float32Array, sr: number): Float32Array {
   // (a damaged file can decode to samples that are no numbers; one of them would spoil everything after it)
-  const pcm = given.every(Number.isFinite) ? given : given.map((v) => (Number.isFinite(v) ? v : 0));
+  let bad = false;
+  for (let i = 0; i < given.length; i++) if (given[i] - given[i] !== 0) bad = true;
+  const pcm = bad ? given.map((v) => (Number.isFinite(v) ? v : 0)) : given;
   if (sr === WORK_SR) return pcm;
   let src = pcm;
   const ratio = sr / WORK_SR;
@@ -78,6 +81,11 @@ const melToHz = (m: number) => 700 * (10 ** (m / 2595) - 1);
 export function frameFeatures(pcm: Float32Array, sr = WORK_SR): FrameFeatures {
   const bins = FFT_N / 2 + 1, hz = sr / FFT_N;
   const n = Math.max(1, Math.floor((pcm.length - FFT_N) / HOP) + 1);
+  const fast = sr === WORK_SR ? ask((q) => q.features(pcm, n)) : null;
+  if (fast) {
+    const [onset, lowOnset, energy, bass, high, chroma, mfcc] = fast;
+    return { sr, hop: HOP, n, fps: sr / HOP, t0: FFT_N / 2 / sr, durationSec: pcm.length / sr, onset, lowOnset, energy, bass, high, chroma, mfcc };
+  }
   const fft = makeFft(FFT_N);
   const win = new Float32Array(FFT_N);
   for (let i = 0; i < FFT_N; i++) win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / FFT_N);
@@ -119,7 +127,8 @@ export function frameFeatures(pcm: Float32Array, sr = WORK_SR): FrameFeatures {
   const db = (p: number) => Math.max(FLOOR_DB, 10 * Math.log10(p * norm + 1e-20));
   for (let i = 0; i < n; i++) {
     const off = i * HOP;
-    for (let j = 0; j < FFT_N; j++) frame[j] = (pcm[off + j] ?? 0) * win[j];
+    if (off + FFT_N <= pcm.length) for (let j = 0; j < FFT_N; j++) frame[j] = pcm[off + j] * win[j];
+    else for (let j = 0; j < FFT_N; j++) frame[j] = (pcm[off + j] ?? 0) * win[j];
     fft.power(frame, pow);
     let e = 0, b = 0, h = 0;
     for (let k = e0; k <= e1; k++) e += pow[k];
@@ -140,9 +149,9 @@ export function frameFeatures(pcm: Float32Array, sr = WORK_SR): FrameFeatures {
     }
     if (cs > 0) for (let c = 0; c < 12; c++) out.chroma[cbase + c] /= cs;
     for (let m = 0; m < MELS; m++) {
-      const { b: bb, w } = melBins[m];
+      const { b: bb, w } = melBins[m], k0 = bb[0];
       let s = 0;
-      for (let j = 0; j < bb.length; j++) s += pow[bb[j]] * w[j];
+      for (let j = 0; j < bb.length; j++) s += pow[k0 + j] * w[j];
       cur[m] = db(s);
     }
     // SuperFlux-style rise: over the max of the previous frame's neighbouring bands (a glide is not an onset).

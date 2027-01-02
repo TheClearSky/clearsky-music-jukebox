@@ -9,7 +9,7 @@ const SOURCE = readFileSync(new URL('../../public/session-sw.js', import.meta.ur
 const ORIGIN = 'https://music.example';
 const SCOPE = `${ORIGIN}/clearsky-music-jukebox/`;
 const KEEP = 'clearsky-music-jukebox-app-';
-type Build = { id: string; entry: string; shell: string[]; later: string[] };
+type Build = { id: string; entry: string; shell: string[]; later: string[]; doors?: string[][] };
 const release = (n: number): Build => ({ id: `2027010100000${n}-aaaaaaa${n}`, entry: `assets/index-entry00${n}.js`, shell: [`assets/index-entry00${n}.js`, 'assets/same-samesame.css', 'app.webmanifest'], later: [`assets/engine-engine0${n}.wasm`] });
 const files = (b: Build) => new Map<string, string>([['', `<script src="/clearsky-music-jukebox/${b.entry}">`], ...[...b.shell, ...b.later].map((n) => [n, `${n} of ${b.id}`] as [string, string])]);
 
@@ -75,6 +75,25 @@ const win = (b: Build, busy = false): Win => ({ url: `${SCOPE}#/`, answer: { ent
 afterEach(() => void vi.useRealTimers());
 
 describe('start without internet: the worker', () => {
+  it('a feature that was opened comes along whole with the next release, one that was not stays away', async () => {
+    const { w, worker } = world();
+    const tune = (h: string, more: string[] = []) => ['tune.door', 'tuneNet', ...more].map((n) => `assets/${n}-${h}.js`);
+    const a: Build = { ...one, later: [...one.later, ...tune('aaaaaaaa'), 'assets/dots.game-aaaaaaaa.js'], doors: [tune('aaaaaaaa'), ['assets/dots.game-aaaaaaaa.js']] };
+    // (the next release has a new part, and a part of the unused game that is called like a file of the page)
+    const game = ['assets/dots.game-bbbbbbbb.js', 'assets/same-bbbbbbbb.css'];
+    const b: Build = { ...two, later: [...two.later, ...tune('bbbbbbbb', ['tuneNew']), ...game], doors: [tune('bbbbbbbb', ['tuneNew']), game] };
+    w.site = files(a);
+    const old = worker(a);
+    await old.hello();
+    expect(w.asked.filter((n) => /tune|dots/.test(n))).toEqual([]);
+    await old.get(tune('aaaaaaaa')[0]);
+    w.site = files(b);
+    await worker(b).hello();
+    w.online = false;
+    for (const n of tune('bbbbbbbb', ['tuneNew'])) expect(await text(await worker(b).get(n))).toBe(`${n} of ${b.id}`);
+    expect(w.asked.filter((n) => game.includes(n))).toEqual([]);
+  });
+
   it('opens offline after one visit; heavy files only once they were used', async () => {
     const { w, worker } = world();
     w.site = files(one);

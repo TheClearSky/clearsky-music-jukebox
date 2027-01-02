@@ -1,4 +1,5 @@
 import { binWeights, dbOf, loud01 } from './loudness';
+import { hearNoise, initialNoise, type NoiseState } from './noise';
 import { initialVoiceMusic, updateVoiceMusic, type VoiceMode, type VoiceMusicState } from './voiceMusic';
 
 /**
@@ -52,6 +53,13 @@ export type Drive = {
   high: number;
   /** A sharp rise of the whole mix's perceived loudness (fast over slow loudness), 0..1: drops, swells, sforzandi. */
   surge: number;
+  /** The held instruments against their own last seconds, -1..1: a phrase swelling or falling away. */
+  phrase: number;
+  /** 0..1: this passage is far quieter than the song (songLevel.ts). */
+  quiet: number;
+  /** 0..1: how far the stage may help itself where the music gives it little (the breath, bigger small dips, stars without
+   *  hats). 0 = hits only: a loud song, and steady noise (songLevel.ts). */
+  lively: number;
   /** This frame's onset strength per layer (0 = none): for impulses that fire once. */
   hit: { low: number; mid: number; high: number };
   /** Beat tracker: period (ms), phase 0..1 (0 = on the beat), confidence 0..1 (0 = no steady beat). */
@@ -65,7 +73,7 @@ export const silentFeatures = (): Features => ({
   onset: false,
   bright: 0,
   accent: false,
-  drive: { pulse: 0, flow: 0, shimmer: 0, pace: 0, step: false, stepAmt: 0, voice: 0, low: 0, mid: 0, high: 0, surge: 0, hit: { low: 0, mid: 0, high: 0 }, beat: { period: 500, phase: 0, conf: 0 } },
+  drive: { pulse: 0, flow: 0, shimmer: 0, pace: 0, step: false, stepAmt: 0, voice: 0, low: 0, mid: 0, high: 0, surge: 0, phrase: 0, quiet: 0, lively: 0, hit: { low: 0, mid: 0, high: 0 }, beat: { period: 500, phase: 0, conf: 0 } },
   mode: 'music',
 });
 
@@ -154,6 +162,13 @@ export type AnalyserState = {
   /** The last threshold per layer (read by the tests). */
   odfThr: Float32Array;
   lastHit: Float64Array;
+  /** This frame's weighted power before the lift (dB): songLevel.ts reads it. */
+  rawDb: number;
+  /** Steady noise or music (noise.ts); `heard.noise` 0..1 is read by songLevel.ts. */
+  heard: NoiseState;
+  /** The held instruments over ~0.3 s and over ~4 s (phrase). */
+  phrFast: number;
+  phrSlow: number;
   /** Loudness: fast and slow (surge), and the song's slow-decaying peak (hit strength is relative to it). */
   loudFast: number;
   loudSlow: number;
@@ -172,7 +187,7 @@ export type AnalyserState = {
   f: Features;
 };
 
-const EMPTY = new Float32Array(0);
+const EMPTY = new Float32Array(0), win = new Float32Array(HPSS_F);
 export const initialAnalyser = (): AnalyserState => ({
   env: [0, 0, 0, 0, 0],
   lastAccent: -Infinity,
@@ -196,6 +211,10 @@ export const initialAnalyser = (): AnalyserState => ({
   odfPeak: new Float32Array(LAYERS),
   odfThr: new Float32Array(LAYERS),
   lastHit: new Float64Array(LAYERS).fill(-Infinity),
+  rawDb: -200,
+  heard: initialNoise(),
+  phrFast: 0,
+  phrSlow: 0,
   loudFast: 0,
   loudSlow: 0,
   loudPeak: 0.2,
@@ -273,6 +292,36 @@ function median(a: Float32Array, len: number): number {
   return a[len >> 1];
 }
 
+const TENTH = Math.LN10 / 10;
+/** The middle of nine (a fixed row of comparisons, no branches to guess wrong). */
+export function middle9(r: Float32Array, i: number, n: number): number {
+  let a = r[i], b = r[i + n], c = r[i + 2 * n], d = r[i + 3 * n], e = r[i + 4 * n], f = r[i + 5 * n], g = r[i + 6 * n], h = r[i + 7 * n], k = r[i + 8 * n], t = 0;
+  t = Math.min(b, c), c = Math.max(b, c), b = t;
+  t = Math.min(e, f), f = Math.max(e, f), e = t;
+  t = Math.min(h, k), k = Math.max(h, k), h = t;
+  t = Math.min(a, b), b = Math.max(a, b), a = t;
+  t = Math.min(d, e), e = Math.max(d, e), d = t;
+  t = Math.min(g, h), h = Math.max(g, h), g = t;
+  t = Math.min(b, c), c = Math.max(b, c), b = t;
+  t = Math.min(e, f), f = Math.max(e, f), e = t;
+  t = Math.min(h, k), k = Math.max(h, k), h = t;
+  d = Math.max(a, d), f = Math.min(f, k);
+  t = Math.min(e, h), h = Math.max(e, h), e = t;
+  g = Math.max(d, g), e = Math.max(b, e), c = Math.min(c, f), e = Math.min(e, h);
+  t = Math.min(e, c), c = Math.max(e, c), e = t;
+  e = Math.max(g, e);
+  return Math.min(e, c);
+}
+/** One number of a sorted row goes, another comes, and the row stays sorted. */
+export function swapSorted(row: Float32Array, gone: number, come: number): void {
+  const last = row.length - 1;
+  let k = 0;
+  while (k < last && row[k] !== gone) k++;
+  if (come > gone) for (; k < last && row[k + 1] < come; k++) row[k] = row[k + 1];
+  else for (; k > 0 && row[k - 1] > come; k--) row[k] = row[k - 1];
+  row[k] = come;
+}
+
 /**
  * Polyphony: the share of spectral peaks in 90-2500 Hz that the best single harmonic series does NOT explain. A voice
  * alone is one pitch at a time, so nearly all its peaks sit on one comb (~0); a piano or guitar under it adds peaks of
@@ -313,11 +362,23 @@ export function analyse(
   sampleRate: number,
   now: number,
   dtMs: number,
-  opts: { attackMs?: number; releaseMs?: number; minAccentMs?: number; side?: Float32Array | null } = {},
+  opts: {
+    attackMs?: number;
+    releaseMs?: number;
+    minAccentMs?: number;
+    side?: Float32Array | null;
+    /** dB added to both spectra (songLevel.ts). */
+    boostDb?: number;
+    /** 0..1: a passage far under the song's own loudness. */
+    quiet?: number;
+    /** See Drive.lively (default 0). */
+    lively?: number;
+  } = {},
 ): { state: AnalyserState; f: Features } {
   const attack = opts.attackMs ?? 30;
   const release = opts.releaseMs ?? 250;
   const minAccent = opts.minAccentMs ?? 1000;
+  const boost = opts.boostDb ?? 0;
   const n = db.length;
   if (!st.layout || st.layout.n !== n || st.layout.sr !== sampleRate) {
     st.layout = layoutFor(n, sampleRate);
@@ -340,20 +401,23 @@ export function analyse(
   const wp = st.wp;
   let uBass = 0, uVoice = 0, uAir = 0, total = 0, wl0 = 0, wl1 = 0, wl2 = 0;
   for (let i = 1; i < n; i++) {
-    const d = Number.isFinite(db[i]) ? Math.max(-160, Math.min(0, db[i])) : -160;
-    wp[i] = 10 ** ((d + w[i]) / 10);
+    const d = Number.isFinite(db[i]) ? Math.max(-160, Math.min(0, db[i] + boost)) : -160;
+    wp[i] = Math.exp((d + w[i]) * TENTH);
     total += wp[i];
     // Full-mix loudness per onset layer (low < 250 Hz, mid 250-4000, high >= 4000): is the layer audible at all.
     const bnd = st.layout.band[i];
     if (bnd === 0 || bnd === 1) wl0 += wp[i];
     else if (bnd === 2 || bnd === 3) wl1 += wp[i];
     else if (bnd === 4) wl2 += wp[i];
-    const u = 10 ** (d / 10);
+    const u = Math.exp(d * TENTH);
     st.up[i] = u;
     if (i >= r.bass[0] && i < r.bass[1]) uBass += u;
     if (i >= r.voice[0] && i < r.voice[1]) uVoice += u;
     if (i >= r.air[0] && i < r.air[1]) uAir += u;
   }
+
+  st.rawDb = dbOf(total) - boost;
+  hearNoise(st.heard, db, w, L.hz, st.rawDb, dtMs);
 
   // 2. HPSS (median filtering) + the drive spectrum, accumulated on the fly (no per-frame arrays).
   const ring = st.ring;
@@ -373,16 +437,23 @@ export function analyse(
   for (let i = 1; i < n; i++) {
     let mP = 0.5, Pm = wp[i];
     if (i < nH) {
-      for (let k = 0; k < st.ringFill; k++) sc[k] = ring[k * n + i];
-      const H = median(sc, st.ringFill);
-      let len = 0;
-      for (let j = i - half; j <= i + half; j++) sc[len++] = wp[Math.max(1, Math.min(n - 1, j))];
-      const P = median(sc, len);
+      let H = 0;
+      if (st.ringFill === 9 /* = HPSS_T */) H = middle9(ring, i, n);
+      else {
+        for (let k = 0; k < st.ringFill; k++) sc[k] = ring[k * n + i];
+        H = median(sc, st.ringFill);
+      }
+      // (the window moves on by one bin)
+      if (i === 1) {
+        for (let j = i - half, len = 0; j <= i + half; j++) win[len++] = wp[Math.max(1, Math.min(n - 1, j))];
+        median(win, HPSS_F);
+      } else swapSorted(win, wp[Math.max(1, i - half - 1)], wp[Math.min(n - 1, i + half)]);
+      const P = win[half];
       Pm = P;
       mP = (P * P) / (P * P + H * H + 1e-30);
     }
     const p = wp[i] * mP, h = wp[i] - p;
-    const s = side ? 10 ** ((Math.max(-160, Math.min(0, Number.isFinite(side[i]) ? side[i] : -160)) + w[i]) / 10) : 0;
+    const s = side ? Math.exp((Math.max(-160, Math.min(0, Number.isFinite(side[i]) ? side[i] + boost : -160)) + w[i]) * TENTH) : 0;
     const inVoice = i >= r.voice[0] && i < r.voice[1];
     const low = i < r.voice[0];
     // Music drive: bass whole, drums, side (centre removed), the centred harmonic voice band turned down.
@@ -487,6 +558,8 @@ export function analyse(
   const flowRaw = loud01(dbOf(flowM / 5.3), TOP_BAND) * (1 - vmix) + loud01(dbOf(flowV / 4.74), TOP_BAND) * vmix;
   dr.pulse = env1(dr.pulse, pulseRaw, dtMs, 15, 160);
   dr.flow = env1(dr.flow, flowRaw, dtMs, 250, 900);
+  st.phrFast = env1(st.phrFast, flowRaw, dtMs, 250, 400);
+  st.phrSlow = env1(st.phrSlow, flowRaw, dtMs, 4000, 4000);
   dr.shimmer = env1(dr.shimmer, loud01(dbOf(shimmer / 1.49), TOP_BAND), dtMs, 40, 300);
   dr.pace = env1(dr.pace, loud01(dbOf(driveTotal), TOP_TOTAL), dtMs, 900, 2500);
 
@@ -543,6 +616,9 @@ export function analyse(
   st.odfPos = (st.odfPos + 1) % ODF_LEN;
   st.odfCount = Math.min(ODF_LEN, st.odfCount + 1);
   fd.surge = Math.max(0, Math.min(1, (st.loudFast - st.loudSlow) / Math.max(st.loudSlow, 0.08)));
+  fd.phrase = Math.max(-1, Math.min(1, (1.5 * (st.phrFast - st.phrSlow)) / Math.max(st.phrSlow, 0.05)));
+  fd.quiet = opts.quiet ?? 0;
+  fd.lively = opts.lively ?? 0;
   beatTrack(st, Math.min(10, oss), now, fd.hit.low + fd.hit.mid);
   const onset = anyOnset;
   st.hasPrev = true;

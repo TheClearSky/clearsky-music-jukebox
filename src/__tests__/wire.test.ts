@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { PROTO, VER_GIVE_UP_MS, VER_RESEND_MS, VER_WAIT_MS, verAnswer, verDue, versionLine, versionNotes, type Ver, type VerHeard } from '@/together/wire';
-import { WIRE } from '@/together/wireSchemas';
+import { PARTS } from '@/together/parts/list';
+import { CORE_WIRE, WIRE } from '@/together/wireSchemas';
 
 /** The fingerprint of every session message's shape. A new entry here = a new PROTO (2026-12-21, wire.ts). */
 const KNOWN: Record<number, string> = {
@@ -21,6 +22,8 @@ const KNOWN: Record<number, string> = {
   12: 'cec0f758acfc9bc4', // a section's newer name goes along (`as`)
   13: '480017f7d61a6d96', // 2027-01-01: Catchy mode of the remote mix (`ca`, `out`, `ns`, `catchy`), a song's catchy part and bars, everyone's debug log
   15: 'bc9b81498e5ed93c', // 2027-01-01: the chat (`jb.talk`), lighter copies of songs (`lite`, `lited`, `pace`), the first time of a catchy part (`cat.f`)
+  16: 'cb344f9850ae7ab4', // 2027-01-02: reactions (`jb.react`); nothing of 15 changed
+  17: '80a9e265b8e58d54', // 2027-01-02: voice chat (`jb.voice`); nothing of 16 changed
   14: '480017f7d61a6d96', // (the same messages; what both sides work out themselves changed)
 };
 const fingerprint = () => {
@@ -35,8 +38,15 @@ describe('the version of the session messages (wire.ts)', () => {
     expect(KNOWN[PROTO], `the session messages changed (fingerprint ${now}): raise PROTO in wire.ts to ${PROTO + 1} and add "${PROTO + 1}: '${now}'" to KNOWN`).toBe(now);
   });
   it('every channel the app opens is in the list (so the fingerprint sees it)', () => {
-    const opened = files(join(__dirname, '..')).flatMap((f) => [...readFileSync(f, 'utf8').matchAll(/^(?!\s*(?:\*|\/\/)).*\broom\.channel\(/gm)].map(() => f));
-    expect(opened.length).toBe(Object.keys(WIRE).length - 1); // (the byte messages go over the data channel, not room.channel)
+    const inParts = /[\\/]together[\\/]parts[\\/]/;
+    const opens = (f: string) => [...readFileSync(f, 'utf8').matchAll(/^(?!\s*(?:\*|\/\/)).*\broom\.channel(?:<[^>]*>)?\(/gm)].map(() => f);
+    const src = files(join(__dirname, '..'));
+    expect(src.filter((f) => !inParts.test(f)).flatMap(opens).length).toBe(Object.keys(CORE_WIRE).length - 1); // (the byte messages go over the data channel, not room.channel)
+    // A part names its channels and run.ts opens them: one place, and the list has them all.
+    expect(src.filter((f) => inParts.test(f)).flatMap(opens).map((f) => f.split(/[\\/]/).pop())).toEqual(['run.ts']);
+    const own = PARTS.flatMap((p) => Object.keys(p.channels));
+    expect(new Set([...Object.keys(CORE_WIRE), ...own]).size, 'two owners of one channel').toBe(Object.keys(CORE_WIRE).length + own.length);
+    expect(Object.keys(WIRE)).toHaveLength(Object.keys(CORE_WIRE).length + own.length);
   });
   it('who reloads: older (or silent for long enough) = them; newer = me; same = nobody', () => {
     const m = [{ id: 'a', name: 'Pocket' }, { id: 'b', name: 'Desk' }];

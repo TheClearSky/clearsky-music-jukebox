@@ -1,4 +1,5 @@
 import type { ZodType } from 'zod';
+import { PARTS } from './parts/list';
 import { CHANNELS, M12_CHANNELS, AckSchema, AnswerSchema, AskSchema, ControlSchema, CoverSchema, HelloSchema, LyricsSchema, NowSchema, RulesSchema } from './protocol';
 import { LIB_CHANNELS, LibDownSchema, LibSndSchema, LibUpSchema } from './library/protocol';
 import { SYNC_CHANNEL, SyncMsgSchema } from './library/timeline';
@@ -8,9 +9,8 @@ import { LOG_CHANNEL, LogMsgSchema } from './logShare';
 import { TALK_CHANNEL, TalkMsgSchema } from './talk';
 import { VER_CHANNEL, VerSchema } from './wire';
 
-/** Every message a session sends, by channel: what wire.test.ts fingerprints (keep it complete: a test checks that
- *  every `room.channel(` in src names a channel listed here). */
-export const WIRE: Record<string, ZodType> = {
+/** The app's own channels. Keep it complete: a test checks that every channel src opens is listed here. */
+export const CORE_WIRE: Record<string, ZodType> = {
   [CHANNELS.now]: NowSchema,
   [CHANNELS.cover]: CoverSchema,
   [CHANNELS.lyrics]: LyricsSchema,
@@ -30,3 +30,5 @@ export const WIRE: Record<string, ZodType> = {
   [LOG_CHANNEL]: LogMsgSchema,
   [TALK_CHANNEL]: TalkMsgSchema,
 };
+/** Every message a session sends, by channel, those of the parts (parts/) too: what wire.test.ts fingerprints. */
+export const WIRE: Record<string, ZodType> = { ...Object.assign({}, ...PARTS.map((p) => p.channels)), ...CORE_WIRE };

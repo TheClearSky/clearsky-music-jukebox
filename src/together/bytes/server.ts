@@ -1,6 +1,7 @@
 import { blockCount, blockOf, blockSizeFor, blockSpan, manifestFor, MAX_BLOCK, MAX_BLOCKS, MIN_BLOCK, verifyBlock, type Manifest } from './blocks';
 import { HIGH_WATER, LOW_WATER, type ChannelLike } from './channel';
-import { CHUNK_BYTES, encodeFrame, SEND_BYTES } from './frame';
+import { Flow } from './flow';
+import { CHUNK_BYTES, encodeFrame, FRAME_HEADER, SEND_BYTES } from './frame';
 import { indexOfFile, type OggIndex } from './oggIndex';
 import { encodeByteMessage, packIndex, type ByteMessage, type GetMessage } from './protocol';
 
@@ -13,6 +14,8 @@ import { encodeByteMessage, packIndex, type ByteMessage, type GetMessage } from 
  *  - Backpressure per channel on `bufferedAmount` (high 4 MiB / low 1 MiB). With `adaptiveWater` the high mark
  *    follows a quarter second of the measured drain rate (min 32 KiB; `shortQueue: false`: 1 s, min 256 KiB), so a seek on a
  *    slow link does not wait behind what was queued before it (2026-12-30: 3.8 s of every seek at 80 KB/s).
+ *  - Small pieces on a slow line (`pieceFor`): the browser puts one whole message of each channel on the line in turn, so a
+ *    chat line or a clock question waits for the song piece before it (2027-01-02: 16 KB pieces made it 1.5 to 4 s at 40 kB/s).
  *  - Optional rate limits: per receiver and in total (token buckets).
  *  - Reads the file one block at a time (Blob.slice: a File from a folder is never copied whole).
  *  - M13 WP-G: `verifyOwn` checks each block it reads against the manifest, so a file that changed on this device is never
@@ -47,9 +50,13 @@ type PeerOut = {
   jobs: Job[];
   sent: number;
   bucket: Bucket | null;
+  even: Bucket | null;
+  flow: Flow | null;
   high: number;
   low: number;
   drain: { t: number; acked: number; buffered: number; bps: number | null };
+  /** How fast its bytes go out (null: not known yet), also when the line never fills up. */
+  rate: number | null;
   onLow: () => void;
   /** Songs whose index it has. */
   told: Set<string>;
@@ -65,14 +72,30 @@ type PeerOut = {
 const now = () => performance.now();
 const START_HIGH = 32 * 1024;
 const LONG_HIGH = 256 * 1024;
+/** What one packet of a data channel carries in Chrome (the rest of a packet would go out empty). */
+const PACKET = 1160;
+/** A piece takes the line for about so long. */
+const PIECE_MS = 25;
+/** How much goes out at once on a line of `bps` bytes/s (null: not known yet, so small). */
+export function pieceFor(bps: number | null): number {
+  const n = bps === null ? 2 : Math.max(1, Math.round((bps * PIECE_MS) / 1000 / PACKET));
+  return Math.min(SEND_BYTES, n * PACKET - FRAME_HEADER);
+}
 function bucket(rate: number | null | undefined): Bucket | null {
   if (!rate || rate <= 0) return null;
   const cap = Math.max(CHUNK_BYTES, rate / 4);
   return { rate, tokens: cap, last: now(), cap };
 }
+/** One receiver gets at most this (bytes/s), in an even flow. Without it a very fast line (the same network, the same computer) has
+ *  megabytes under way; on a busy computer the whole connection then stood still for up to 7 s, and every small message with it (2027-01-02). */
+const EVEN_BPS = 8e6;
+/** So much at once: what goes out between two turns of a slow timer. */
+const EVEN_BURST = 128 * 1024;
+/** A turn that comes this late: the page's timers run once a second. Then more goes out at once. */
+const LATE_MS = 700;
 function refill(b: Bucket) {
   const t = now();
-  b.tokens = Math.min(b.cap, b.tokens + ((t - b.last) / 1000) * b.rate);
+  b.tokens = Math.max(b.tokens, Math.min(b.cap, b.tokens + ((t - b.last) / 1000) * b.rate));
   b.last = t;
 }
 /** A receiver hears this often what holds its bytes back (light/level.ts: a slow line makes its songs lighter). */
@@ -97,7 +120,7 @@ export class ByteServer {
   private perPeerBps: number | null;
   private readonly adaptive: boolean;
   private readonly least: number;
-  private readonly frame: number;
+  private readonly short: boolean;
   private running = false;
   private wakeUp: (() => void) | null = null;
   /** A wake that came while the loop was busy (reading a block): the loop looks again instead of sleeping. */
@@ -117,7 +140,7 @@ export class ByteServer {
     this.adaptive = opts.adaptiveWater ?? true;
     const short = opts.shortQueue ?? true;
     this.least = short ? START_HIGH : LONG_HIGH;
-    this.frame = short ? SEND_BYTES : CHUNK_BYTES;
+    this.short = short;
   }
 
   /** Offer a file under `sid`; hashes every block (the manifest). */
@@ -185,11 +208,14 @@ export class ByteServer {
       firstSeen: -1e9,
       sent: 0,
       bucket: bucket(this.keyBps.has(key) ? this.keyBps.get(key) : this.perPeerBps),
+      even: this.adaptive ? { rate: EVEN_BPS, tokens: EVEN_BURST, last: now(), cap: EVEN_BURST } : null,
+      flow: this.adaptive ? new Flow() : null,
       // Adaptive: start small (a cold channel drains slowly; a seek must not wait behind a queued megabyte), then
       // grow to ~1 s of the measured drain rate.
       high: this.adaptive ? this.least : HIGH_WATER,
       low: this.adaptive ? this.least / 4 : LOW_WATER,
       drain: { t: now(), acked: 0, buffered: 0, bps: null },
+      rate: null,
       onLow: () => this.wake(),
     };
     chan.bufferedAmountLowThreshold = p.low;
@@ -219,6 +245,10 @@ export class ByteServer {
       const o = this.offers.get(m.sid);
       if (!o) return void this.send(p, { t: 'err', v: 1, sid: m.sid, why: 'unknown' });
       return void this.describe(p, o);
+    }
+    if (m.t === 'got') {
+      p.flow?.on(m.n, now());
+      return void this.wake();
     }
     if (m.t === 'cancel') {
       p.jobs = p.jobs.filter((j) => j.req !== m.req);
@@ -299,10 +329,12 @@ export class ByteServer {
     const t = now();
     const d = p.drain;
     if (t - d.t < 250) return;
-    const acked = p.sent - p.chan.bufferedAmount;
+    const acked = p.sent - p.chan.bufferedAmount, went = ((acked - d.acked) * 1000) / (t - d.t);
+    // (a line that ran empty can do at least this; only a full one says that it got slower)
+    if (d.buffered > 0 && p.chan.bufferedAmount > 0) p.rate = p.rate === null ? went : p.rate * 0.7 + went * 0.3;
+    else p.rate = Math.max(p.rate ?? 0, went) || null;
     if (d.buffered > 0 && p.chan.bufferedAmount > 0) {
-      const bps = ((acked - d.acked) * 1000) / (t - d.t);
-      d.bps = d.bps === null ? bps : d.bps * 0.7 + bps * 0.3;
+      d.bps = d.bps === null ? went : d.bps * 0.7 + went * 0.3;
       const high = Math.max(this.least, Math.min(HIGH_WATER, this.least === START_HIGH ? d.bps / 4 : d.bps));
       if (Math.abs(high - p.high) > this.least / 4) {
         p.high = high;
@@ -331,6 +363,10 @@ export class ByteServer {
     const others = [...this.peers.values()].filter((o) => o !== p && o.chan.readyState === 'open' && (o.jobs.length || (o.pace.last && t - o.pace.last.at < PACE_OLD_MS)));
     const most = Math.max(0, ...others.map((o) => (o.pace.last && t - o.pace.last.at < 2 * PACE_OLD_MS ? o.pace.last.bps : 0)));
     this.send(p, { t: 'pace', v: 1, line: full && (!others.length || most > 2 * bps) });
+  }
+
+  private isFull(p: PeerOut): boolean {
+    return p.chan.bufferedAmount > p.high || (!!p.flow && !p.flow.room(now(), p.jobs.some((j) => j.prio === 0)));
   }
 
   private pick(p: PeerOut): Job {
@@ -377,7 +413,7 @@ export class ByteServer {
         const first = active.some((p) => {
           if (!p.jobs.some((j) => j.prio === 0)) return false;
           p.firstSeen = now();
-          return p.chan.readyState === 'open' && p.chan.bufferedAmount <= p.high && now() - p.firstSince < FIRST_MS;
+          return p.chan.readyState === 'open' && !this.isFull(p) && now() - p.firstSince < FIRST_MS;
         });
         for (let k = 0; k < active.length; k++) {
           const p = active[(this.rr + k) % active.length];
@@ -387,9 +423,9 @@ export class ByteServer {
             continue;
           }
           this.adapt(p);
-          const isFull = p.chan.bufferedAmount > p.high;
+          const isFull = this.isFull(p);
           this.saw(p, isFull ? 'full' : 'else');
-          if (isFull) continue; // bufferedamountlow wakes us
+          if (isFull) continue; // (bufferedamountlow or the receiver's `got` wakes us)
           const job = this.pick(p);
           if ((urgent && job.prio >= 3) || (first && job.prio > 0)) continue;
           if (!job.buf || job.next >= job.buf.start + job.buf.bytes.byteLength || job.next < job.buf.start) {
@@ -401,10 +437,10 @@ export class ByteServer {
             if (!p.jobs.includes(job)) continue; // cancelled while reading
           }
           const buf = job.buf!;
-          const n = Math.min(this.frame, job.end - job.next, buf.start + buf.bytes.byteLength - job.next);
-          const own = waitFor(p.bucket, n), wait = Math.max(own, waitFor(this.total, n));
+          const n = Math.min(!this.short ? CHUNK_BYTES : this.adaptive ? pieceFor(p.flow?.rate ?? p.rate) : SEND_BYTES, job.end - job.next, buf.start + buf.bytes.byteLength - job.next);
+          const own = waitFor(p.bucket, n), wait = Math.max(own, waitFor(this.total, n), waitFor(p.even, n));
           if (wait > 0) {
-            if (own === wait) this.saw(p, 'full'); // (its own cap stands for its line)
+            if (own && own === wait) this.saw(p, 'full'); // (its own cap stands for its line)
             minWait = Math.min(minWait, wait);
             continue;
           }
@@ -415,6 +451,7 @@ export class ByteServer {
             p.jobs = [];
             continue;
           }
+          if (p.even) p.even.tokens -= n;
           if (p.bucket) p.bucket.tokens -= n;
           if (this.total) this.total.tokens -= n;
           if (!job.sentFirst) {
@@ -422,6 +459,7 @@ export class ByteServer {
             this.log?.('bytes: serve first', { req: job.req, ms: Math.round(now() - job.at), buffered: p.chan.bufferedAmount });
           }
           p.sent += n;
+          p.flow?.out(n, now());
           this.sentBy.set(p.key, (this.sentBy.get(p.key) ?? 0) + n);
           job.next += n;
           sent = true;
@@ -439,10 +477,12 @@ export class ByteServer {
         }
         this.kicked = false;
         if (!sent) {
+          const due = now() + minWait;
           await new Promise<void>((res) => {
             const t = Number.isFinite(minWait) ? setTimeout(() => this.wake(), Math.max(1, Math.ceil(minWait))) : setTimeout(() => this.wake(), 500);
             this.wakeUp = () => (clearTimeout(t), res());
           });
+          if (now() - due > LATE_MS) for (const p of active) if (p.even) p.even.tokens = 8 * EVEN_BURST;
         }
       }
     } finally {

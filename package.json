@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build && node scripts/check-chunks.mjs",
+    "build": "tsc --noEmit && vite build && node scripts/check-chunks.mjs && node scripts/weight.mjs",
     "type-check": "tsc --noEmit",
     "test:unit": "vitest run",
     "test:unit:watch": "vitest",

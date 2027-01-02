@@ -5,6 +5,7 @@ import { nowPalette } from '@/theme/nowPalette';
 import { DEFAULT_PALETTE, type Palette, type RGB } from '@/theme/palette';
 import type { Features } from '../audioBands';
 import type { Tier } from '../engine';
+import { QUIET_STAGE } from '../songLevel';
 import { driftPeriod, nebulaPixel, profileOf, skyFor, stagePalette, type DriveKey, type ReactKey, type Sky, type StageVariant } from '../variants';
 
 /** Seeded PRNG (mulberry32), so every build of a scene looks the same. */
@@ -504,7 +505,10 @@ export function stageLook(
 
   // R3u2 response (profile.react): the layer hits shaped into lifts that rise in ~40 ms and settle in react.settle s.
   const react = profile.react ?? null;
-  const rx = { kick: 0, snare: 0, hats: 0, swell: 0, gather: 0, activity: 0, ringNow: 0, stepNow: 0 };
+  const rx = { kick: 0, snare: 0, hats: 0, swell: 0, gather: 0, activity: 0, ringNow: 0, stepNow: 0, breath: 0 };
+  // top: the strongest dip of the last minute; noHats: seconds without a hat; recent: how busy the hits were lately;
+  // hitLift: the deck's dip from hits alone (rx.kick adds the breath).
+  let top = 0.7, noHats = 0, recent = 0, hitLift = 0, breathPhase = 0, breathHz = 0.2;
   const rxT = { kick: 0, snare: 0, hats: 0 };
   // Each lift is held ~70 ms (the 40 ms rise completes), then released, so a quick settle still lifts fully.
   const rxHold = { kick: 0, snare: 0, hats: 0 };
@@ -514,13 +518,35 @@ export function stageLook(
     const d = f.drive;
     const rel = Math.exp(-dt / (react.settle / 3)), att = 1 - Math.exp(-dt / 0.04);
     const HOLD = 0.07;
-    if (d.hit.low > 0) (rxT.kick = Math.max(rxT.kick, d.hit.low)), (rxHold.kick = HOLD);
-    if (d.hit.mid > 0) (rxT.snare = Math.max(rxT.snare, d.hit.mid)), (rxHold.snare = HOLD);
-    if (d.hit.high > 0) (rxT.hats = Math.max(rxT.hats, d.hit.high)), (rxHold.hats = HOLD);
+    // A song whose strongest dips are all small (a piano, a soft drum) gets them enlarged, at most 1.5 x; the measure
+    // fades over a minute, so a quiet passage of a song with strong hits stays smaller.
+    top = Math.max(top * Math.exp(-dt / 60), d.hit.low, 0.45);
+    // (d.lively: a loud song gets none of these three helps and looks as it always did.)
+    const grow = 1 + d.lively * (Math.max(1, Math.min(1.5, 0.7 / top)) - 1);
+    // No hats for a while: the strikes and plucks (mid layer) size the stars instead, at 60 %.
+    noHats = d.hit.high > 0 ? 0 : noHats + dt;
+    const less = 1 - 0.35 * d.quiet; // a quiet passage moves less than the loud ones around it
+    const high = less * (noHats > 4 ? 0.6 * d.lively * d.hit.mid : d.hit.high);
+    if (d.hit.low > 0) (rxT.kick = Math.max(rxT.kick, d.hit.low * grow * less)), (rxHold.kick = HOLD);
+    if (d.hit.mid > 0) (rxT.snare = Math.max(rxT.snare, d.hit.mid * less)), (rxHold.snare = HOLD);
+    if (high > 0) (rxT.hats = Math.max(rxT.hats, high)), (rxHold.hats = HOLD);
     if ((rxHold.kick -= dt) < 0) rxT.kick *= rel;
     if ((rxHold.snare -= dt) < 0) rxT.snare *= rel;
     if ((rxHold.hats -= dt) < 0) rxT.hats *= Math.exp(-dt / (react.settle / 5));
-    rx.kick += (rxT.kick - rx.kick) * att;
+    hitLift += (rxT.kick - hitLift) * att;
+    // The living floor: with few hits lately the deck and the dust breathe with the phrases of the held instruments and a
+    // slow wave of whole bars (4-8 s). It follows the sound: silence = 0. Hits take over (the larger one counts).
+    recent = Math.max(recent * Math.exp(-dt / 2), d.hit.low, 0.8 * d.hit.mid);
+    const calm = 1 - Math.min(1, recent / 0.5);
+    const sounding = Math.max(0, Math.min(1, (f.level - 0.03) / 0.35));
+    let bar = d.beat.conf > 0.4 ? (d.beat.period * 4) / 1000 : 2.5;
+    for (bar = Math.max(bar, 0.5); bar < 4; ) bar *= 2;
+    breathHz += (1 / bar - breathHz) * (1 - Math.exp(-dt / 2));
+    breathPhase = (breathPhase + dt * breathHz) % 1;
+    const wave = 0.5 - 0.5 * Math.cos(breathPhase * Math.PI * 2);
+    const to = d.lively * QUIET_STAGE.breath * calm * sounding * Math.max(0, Math.min(1, 0.6 * wave + 0.4 * (0.5 + 0.5 * d.phrase)));
+    rx.breath += (to - rx.breath) * (1 - Math.exp(-dt / 0.5));
+    rx.kick = Math.max(hitLift, rx.breath);
     rx.snare += (rxT.snare - rx.snare) * att;
     rx.hats += (rxT.hats - rx.hats) * att;
     rx.swell += (d.surge - rx.swell) * (1 - Math.exp(-dt / (d.surge > rx.swell ? 0.3 : 1.5)));
@@ -528,8 +554,8 @@ export function stageLook(
     rx.gather += (pre - rx.gather) * (1 - Math.exp(-dt / 0.05));
     rx.activity += ((d.low + d.mid + d.high) / 3 - rx.activity) * (1 - Math.exp(-dt / 1.0)); // a slow light (>= 1 s)
     const ring = Math.max(d.hit.low, d.hit.mid);
-    if (ring > 0) rx.ringNow = ring;
-    if (d.hit.mid > 0) rx.stepNow = d.hit.mid * react.step * (Math.PI / 180);
+    if (ring > 0) rx.ringNow = ring * less;
+    if (d.hit.mid > 0) rx.stepNow = d.hit.mid * less * react.step * (Math.PI / 180);
   };
   const RX_KEYS: Record<ReactKey, true> = { kick: true, snare: true, hats: true, swell: true };
   // 'hats' feeds the star-size slots (sky stars grow 0.35 x the value): scaled so a full hat grows them react.sparkle.

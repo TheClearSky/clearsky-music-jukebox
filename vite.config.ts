@@ -4,9 +4,11 @@ import { fileURLToPath, URL } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
-import { pwaShell } from './scripts/pwaShell';
+import { pwaShell, withoutDoors, workerRules } from './scripts/pwaShell';
 
 const APP = 'clearsky-music-jukebox';
+/** What the app can reach without opening a feature's door (one walk per build). */
+let reachable: Set<string> | null = null;
 
 /**
  * THIRD_PARTY_LICENSES.txt: every npm package that ends up in the bundle, with
@@ -85,6 +87,8 @@ function bundledLicenses(inWorker = false): Plugin {
         seen.add(key);
         parts.push('='.repeat(78), `${key} - ${entry.license ?? 'see license text'}`, '='.repeat(78), entry.text ?? '(the package ships no license file)', '');
       }
+      // (and what is inside quick.wasm: scripts/quick.mjs writes that file)
+      parts.push(readFileSync(new URL('./native/THIRD_PARTY.txt', import.meta.url), 'utf8'));
       this.emitFile({ type: 'asset', fileName: 'THIRD_PARTY_LICENSES.txt', source: parts.join('\n') });
     },
   };
@@ -100,7 +104,7 @@ export default defineConfig({
   // (the browser tests write their traces while they run, .html files among them: each one reloaded the page under test)
   server: { watch: { ignored: ['**/e2e/.out/**'] } },
   // Workers (scanner, analysis) are ES modules.
-  worker: { format: 'es', plugins: () => [bundledLicenses(true)] },
+  worker: { format: 'es', plugins: () => [bundledLicenses(true), workerRules()] },
   // The browser tests (e2e/, playwright.config.ts) look through every source file for packages before the first page,
   // so the dev server never reloads a page in the middle of a test when it meets a new one.
   ...(process.env.VITE_E2E_RELAYS ? { optimizeDeps: { entries: ['index.html', 'src/**/*.{ts,tsx}', '!src/__tests__/**'] } } : {}),
@@ -113,7 +117,12 @@ export default defineConfig({
         // ONE long-lived vendor chunk (watch-together lesson 2026-10-03: hand-made vendor
         // chunks imported each other in a circle and the live site crashed on load).
         // three.js stays in its own lazy chunk (the Now Playing stage).
-        manualChunks(id) {
+        manualChunks(id, graph) {
+          // (small files of a session that are always loaded together: one file of them packs better than eight. Only what imports
+          // nothing of the page's own may be named here, or it would be pulled along.)
+          const leaf = /\/src\/together\/(.+)\.tsx?$/.exec(id.replaceAll('\\', '/'))?.[1];
+          if (leaf && /^(bytes\/(blocks|oggIndex|protocol)|light\/(level|shelf|store)|library\/(lifecycle|sha256|verify))$/.test(leaf)) return 'bytes';
+          if (leaf && /^(voice\/(hub|protocol)|noList|newest|react\/(protocol|limits|facts))$/.test(leaf)) return 'talk';
           if (!id.includes('node_modules')) return undefined;
           if (/[\\/]node_modules[\\/]three[\\/]/.test(id)) return undefined;
           // M10 Listen together: the peer-room library (and what only it uses) stays in its own LAZY chunk, loaded when
@@ -122,6 +131,8 @@ export default defineConfig({
           if (/[\\/](easy-peer-room|trystero|@trystero-p2p|@noble|uqr)[\\/]/.test(id)) return undefined;
           // M15 the node editor (its own libraries are inside its one file): only with its page ("Advanced Effects").
           if (/[\\/]react-blender-nodes[\\/]/.test(id)) return undefined;
+          // 2027-01-02 a package that only a door needs (scripts/pwaShell.ts) comes with that door, not with the page.
+          if (!(reachable ??= withoutDoors(graph)).has(id)) return undefined;
           return 'vendor';
         },
       },

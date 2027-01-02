@@ -198,6 +198,12 @@
 /* now playing overlay */
 .px-np { position: absolute; inset: 0; z-index: 50; background: #000; }
 @supports not (view-transition-name: none) { .px-np { animation: px-np-in .45s cubic-bezier(.2,.8,.2,1) both; } }
+/* Now Playing's layers for features (slots/views.tsx): over the lyrics, under the keys; only their own parts take a press. */
+.px-np-layer { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
+.px-np-layer.is-singing > * { pointer-events: auto; }
+.px-np-layer ~ .px-np-deck { z-index: 2; }
+/* Lyrics, Sing and Queue do not fit beside Close on a narrow phone: icons, whose words stay their names. */
+@container (max-width: 399.98px) { .px-np-keys:has(> :nth-child(3)) > .px-pill { font-size: 0; gap: 0; width: 44px; height: 44px; padding: 0; justify-content: center; } }
 @keyframes px-np-in { from { opacity: 0; transform: translateY(40px) scale(.98); } to { opacity: 1; transform: none; } }
 
 /* artist header */

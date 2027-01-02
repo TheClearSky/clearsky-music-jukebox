@@ -2,7 +2,8 @@ import { blockOf } from './blocks';
 import { SessionCache } from './cache';
 import type { ChannelLike } from './channel';
 import { ByteFetcher, type FetcherOptions } from './fetcher';
-import { decodeFrame } from './frame';
+import { Got } from './flow';
+import { decodeFrame, FRAME_HEADER } from './frame';
 import { encodeByteMessage, parseByteMessage, type ByteMessage } from './protocol';
 import { ByteServer, type ServerOptions } from './server';
 
@@ -98,18 +99,20 @@ export class ByteHub {
     }
     if (old) this.removePeer(key);
     chan.binaryType = 'arraybuffer';
+    const got = new Got((n) => void this.sendOn(key, { t: 'got', v: 1, n }));
     const onMessage = (e: Event) => {
       const data = (e as MessageEvent).data as unknown;
       if (typeof data === 'string') {
         const m = parseByteMessage(data);
         if (!m) return void this.dropped++;
-        if (m.t === 'meta' || m.t === 'get' || m.t === 'prio' || m.t === 'cancel') this.server.handle(key, m);
+        if (m.t === 'meta' || m.t === 'get' || m.t === 'prio' || m.t === 'cancel' || m.t === 'got') this.server.handle(key, m);
         else if (m.t === 'lite' || m.t === 'lited' || m.t === 'pace') this.opts.onLight?.(member, m);
         else this.fetcher.onMessage(member, m, key);
         return;
       }
       const f = data instanceof ArrayBuffer ? decodeFrame(data) : null;
       if (!f) return void this.dropped++;
+      got.add((data as ArrayBuffer).byteLength - FRAME_HEADER);
       this.fetcher.onFrame(f, key);
     };
     const onOpen = () => {
@@ -123,6 +126,7 @@ export class ByteHub {
     chan.addEventListener('open', onOpen);
     chan.addEventListener('close', onClose);
     const off = () => {
+      got.end();
       chan.removeEventListener('message', onMessage);
       chan.removeEventListener('open', onOpen);
       chan.removeEventListener('close', onClose);

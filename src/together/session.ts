@@ -10,7 +10,8 @@ import { createLogShare, LOG_CHANNEL, LogMsgSchema, SEND_MS, type LogShare } fro
 import { readKnobs } from './bytes/flag';
 import { sessionLib } from './sessionLib';
 import { getSessionGovernor, getSessionPlayer } from '@/player/sessionTrack';
-import type { LibPower, Power } from './powers';
+import type { HeldPower, LibPower } from './powers';
+import { startParts } from './parts/run';
 import { sessionNotes } from './sessionNotes';
 import type { Handoff, HandOffFn, TabClaim } from './tabs';
 import { heard, roomNow } from './heard';
@@ -55,9 +56,13 @@ const E2E_RELAYS: string[] | undefined = ((u) => (u.length ? u : undefined))(Str
 type Lib = typeof import('@theclearsky/easy-peer-room');
 let libPromise: Promise<Lib> | null = null;
 let libSync: Lib | null = null;
-/** The library chunk (lazy). Fetching it contacts only this site; importing it has no side effects. */
+/** The parts of a session (parts/list.ts): there once the library is. */
+let partList: typeof import('./parts/list') | null = null;
+const startAll = (l: Live) => void (l.parts = startParts(l.room, l, partList?.PARTS ?? []));
+/** The library chunk and the session's parts (lazy). Fetching them contacts only this site; importing them has no side effects. */
 export const loadTogetherLib = () =>
-  (libPromise ??= import('@theclearsky/easy-peer-room').then((m) => {
+  (libPromise ??= Promise.all([import('@theclearsky/easy-peer-room'), import('./parts/list')]).then(([m, parts]) => {
+    partList = parts;
     togetherLog.attach(m.createLogBuffer); // the debug log's store is the library's buffer (0.0.3, ask #13)
     return (libSync = m);
   }));
@@ -227,7 +232,7 @@ function makeRoom(lib: Lib, name: string, role: 'host' | 'guest', resume: string
   );
   // A hidden, silent page of a session is kept awake: the other side's Play must not wait for it (keepAwake.ts). Only
   // while another device is there (Chrome shows its speaker on the tab for it).
-  const awake = createKeepAwake({ wanted: () => live === l && othersHere({ role: l.role, guestsOnline: state.guests.filter((g) => g.online).length, view: state.view.kind }), playing: () => playerStore.get().playing || !!state.now?.playing, log: slog });
+  const awake = createKeepAwake({ wanted: () => live === l && othersHere({ role: l.role, guestsOnline: state.guests.filter((g) => g.online).length, view: state.view.kind }), playing: () => playerStore.get().playing || !!state.now?.playing || !!l.parts?.awake(), log: slog });
   l.offs.push(awake.end);
   l.timers.push(setInterval(awake.check, 1000));
   l.offs.push(
@@ -305,8 +310,8 @@ function refresh() {
   // Ended for good: a reload must not try to come back (the library has cleared its stored room too).
   if (l.role === 'guest' && (snap.status.kind === 'ended' || l.hostLeft) && readSaved()) save(null);
   if (snap.status.kind === 'kicked') forgetRoom(); // M13 WP-G: removed = out, also after a reload
-  // Over for this device: its queue can go on here (leftover.ts).
-  if (l.role === 'guest' && (snap.status.kind === 'ended' || snap.status.kind === 'kicked' || l.hostLeft)) askLeft(l, snap.status.kind === 'kicked'), l.talk?.end();
+  // Over for this device: its parts end (parts/part.ts), then its queue can go on here (leftover.ts).
+  if (l.role === 'guest' && (snap.status.kind === 'ended' || snap.status.kind === 'kicked' || l.hostLeft)) l.parts?.end(snap.status.kind === 'kicked' ? 'removed' : 'ended'), askLeft(l, snap.status.kind === 'kicked'), l.talk?.end();
   const view = deriveView({
     role: l.role,
     status: snap.status as ViewInputStatus,
@@ -335,6 +340,8 @@ function refresh() {
     if (verDue(l.verSent.get(id), l.verHeard.get(id)!, verNow)) (l.verSent.set(id, verNow), queueMicrotask(() => live === l && safeSend(() => l.ch.ver.send({ proto: PROTO, build: BUILD }, id))));
   }
   for (const id of [...l.verHeard.keys()]) if (!reach.has(id)) (l.verHeard.delete(id), l.verSent.delete(id));
+  const hostVer = l.role === 'guest' && l.hostId ? l.verHeard.get(l.hostId)?.ver : null;
+  if (hostVer) remote.setHostProto(hostVer.proto);
   const versions = versionNotes(members.filter((m) => reach.has(m.id)).map((m) => ({ id: m.id, name: m.name })), l.verHeard, Date.now());
   // The host's name outlives the host: once it has left, the room no longer lists it.
   if (l.role === 'guest') {
@@ -422,6 +429,7 @@ export async function startSession(opts: { long?: boolean } = {}): Promise<void>
     setLive(l);
     set({ role: 'host', ready: true, relays: relayHosts(l.room.relaysInUse), short: !opts.long, now: null, cover: null, lyrics: null, resumed: false });
     attachHost(l);
+    startAll(l);
     slog('start pressed', { long: !!opts.long });
     const code = await l.room.create(wanted);
     // Started: everything shows the remote side (2026-12-20), the same as for a guest who joins.
@@ -463,6 +471,7 @@ export async function joinSession(input: string): Promise<boolean> {
     l.tab = tab;
     set({ role: 'guest', ready: true, relays: relayHosts(l.room.relaysInUse), short: codeKind(code) === 'short', code, now: null, cover: null, lyrics: null, rttMs: null });
     attachGuest(l);
+    startAll(l);
     save({ role: 'guest', name: state.name, code, short: codeKind(code) === 'short', hostId: null });
     slog('join pressed', { short: codeKind(code) === 'short' });
     await l.room.join(code);
@@ -565,7 +574,7 @@ export async function samePerson(old: readonly string[], id: string): Promise<vo
   const lib = sessionLib.get();
   for (const o of old) {
     if (state.guests.find((g) => g.id === o)?.online) continue; // (back meanwhile: then it is somebody else, or both are open)
-    for (const [p, v] of Object.entries(hostRules.get().exceptions[o] ?? {}) as [Power, boolean][]) if (hostRules.get().exceptions[id]?.[p] === undefined) hostRules.setGuestPower(id, p, v);
+    for (const [p, v] of Object.entries(hostRules.get().exceptions[o] ?? {}) as [HeldPower, boolean][]) if (hostRules.get().exceptions[id]?.[p] === undefined) hostRules.setGuestPower(id, p, v);
     for (const [p, v] of Object.entries(lib?.guestRule(o) ?? {}) as [LibPower, boolean][]) if (lib?.guestRule(id)[p] === undefined) lib?.setGuest(id, p, v);
     hostRules.clearGuest(o);
     slog('guest is the same person', { old: o.slice(0, 6), now: id.slice(0, 6) });
@@ -611,13 +620,18 @@ function startTalk(l: Live) {
 /** Leave (guest) or stop (host). The host's Stop ends the room for everyone (`leave({ end: true })`), so the guest sees
  *  "ended" at once; a guest's leave is a plain leave. */
 export const endSession = (): Promise<void> => closeSession('leave');
-/** `silent`: another tab of this browser carries the session on: no goodbye to the room, nothing ends for the others. */
+/** `silent`: another tab of this browser carries the session on: no goodbye to the room, nothing ends for the others.
+ *  The order is fixed: microphones closed, games ended, the recap's note closed (the parts, parts/part.ts END_ORDER), then
+ *  the mix is read for "Keep listening here?" while the library still has it, then the room is left, then the parts hear
+ *  `left` (the recap shows itself after that and after the question). Nothing here waits for the person's answer: the
+ *  answer waits for this. */
 async function closeSession(how: 'leave' | 'silent'): Promise<void> {
   const l = live;
   setLive(null);
   save(null);
   if (l) {
     slog('session end', { role: l.role, view: state.view.kind });
+    l.parts?.end(how === 'silent' ? 'silent' : 'left');
     const keep = how === 'leave' && askLeft(l);
     sessionLib.set(null);
     if (playlistsView.get().open?.kind === 'session') playlistsView.close();
@@ -641,6 +655,7 @@ async function closeSession(how: 'leave' | 'silent'): Promise<void> {
     l.tab?.release();
   }
   set({ role: 'none', view: idleView, code: null, link: null, now: null, cover: null, lyrics: null, resumed: false, rttMs: null, refused: null, linkStatus: null, reconnect: { busy: false, result: null }, guests: [], ways: {} });
+  l?.parts?.left();
 }
 
 export const approveGuest = (id: string) => void live?.room.approve(id);
@@ -714,6 +729,7 @@ function logHead(): Record<string, string | number | boolean | null | undefined>
       online: nav?.onLine ?? null,
       network: conn ? `${conn.type ?? '?'} ${conn.effectiveType ?? ''}`.trim() : null,
       'media session': nav && 'mediaSession' in nav ? nav.mediaSession.playbackState : 'none',
+      ...live?.parts?.logHead(),
   };
 }
 
@@ -846,6 +862,7 @@ async function resumeSaved(saved: Saved, claim?: TabClaim) {
     set({ role: saved.role, ready: true, relays: relayHosts(l.room.relaysInUse), short: saved.short, code: saved.code, resumed: saved.role === 'host' });
     if (l.role === 'host') attachHost(l);
     else attachGuest(l);
+    startAll(l);
     slog('resume after reload', { role: saved.role });
     if (!(await l.room.resume())) {
       console.info('[together] nothing to resume (the room was left)');

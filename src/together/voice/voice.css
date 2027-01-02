@@ -1,0 +1,56 @@
+/* Voice chat (M16). The card has the chat's place and look (talk.css). Text at least 7:1; no green, no yellow text. */
+.vx.tk-a { height: auto; max-height: min(560px, calc(100% - 120px)); } /* (the keys in the strip stay free) */
+.vx-b { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 18px 16px 22px; color: #0b0a08; font-size: 15px; }
+.vx-b > * { flex-shrink: 0; }
+.vx.vx.vx :focus-visible { outline: 2px solid #0b0a08; outline-offset: 2px; box-shadow: none; }
+.vx-row { display: flex; gap: 8px; }
+.vx-row > :first-child { flex: 1; }
+.vx-big { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 16px; border: 1.5px solid #0b0a08; border-radius: 2px; text-align: left; font: 700 16px/1.25 var(--font-ui); touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.vx-big svg { flex-shrink: 0; }
+.vx-big small { display: block; margin-top: 2px; font-weight: 500; font-size: 13.5px; }
+.vx-big.is-main { background: #0b0a08; color: #f4f1e8; }
+.vx-big:disabled { border-style: dashed; background: none; color: #3d362d; }
+.vx-big[aria-pressed='true']:not(.is-main) { background: #7a1616; border-color: #7a1616; color: #fff; }
+.vx-small { align-self: flex-start; min-height: 36px; padding: 4px 12px; border: 1.5px solid #0b0a08; border-radius: 2px; font: 600 14px/1.2 var(--font-ui); }
+.vx-small[aria-pressed='true'] { background: #0b0a08; color: #f4f1e8; }
+.vx-note { font-size: 14px; line-height: 1.45; color: #3d362d; overflow-wrap: anywhere; }
+.vx-note.is-box { padding: 8px 12px; border: 1.5px solid #0b0a08; color: #0b0a08; }
+.vx-note .vx-small { display: block; margin: 8px 0 2px; }
+.vx-two { display: flex; flex-direction: column; gap: 6px; font-size: 14.5px; font-weight: 600; }
+.vx-two > :last-child { display: flex; }
+.vx-two button { flex: 1; min-height: 40px; padding: 0 8px; border: 1.5px solid #0b0a08; font: 600 14px/1.2 var(--font-ui); }
+.vx-two button + button { border-left: 0; }
+.vx-two button[aria-pressed='true'] { background: #0b0a08; color: #f4f1e8; }
+.vx-meter { display: flex; align-items: center; gap: 12px; }
+.vx-meter > span { flex: 1; height: 12px; border: 1.5px solid #0b0a08; overflow: hidden; }
+.vx-meter i { display: block; height: 100%; background: #0b0a08; transform: scaleX(0); transform-origin: left; }
+.vx-meter b { min-width: 9.5em; font-size: 14px; }
+.vx-list { border-top: 1.5px solid #0b0a08; }
+.vx-p { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 9px 0; border-bottom: 1px solid rgb(11 10 8 / .25); }
+.vx-pt { min-width: 0; line-height: 1.3; }
+.vx-pt b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vx-pt small { display: block; font-size: 13.5px; color: #3d362d; }
+.vx-vol { grid-column: 2 / -1; display: flex; align-items: center; gap: 12px; }
+.vx-vol input { flex: 1; min-width: 0; height: 36px; margin: 0; background: none; -webkit-appearance: none; appearance: none; cursor: pointer; }
+.vx-vol input::-webkit-slider-runnable-track { height: 4px; background: linear-gradient(90deg, #0b0a08 var(--v), rgb(11 10 8 / .25) var(--v)); }
+.vx-vol input::-moz-range-track { height: 4px; background: linear-gradient(90deg, #0b0a08 var(--v), rgb(11 10 8 / .25) var(--v)); }
+.vx-vol input::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; margin-top: -8px; border-radius: 50%; background: #0b0a08; }
+.vx-vol input::-moz-range-thumb { width: 20px; height: 20px; border: 0; border-radius: 50%; background: #0b0a08; }
+.vx-fold { display: flex; align-items: center; justify-content: space-between; min-height: 44px; font: 700 15px/1.2 var(--font-ui); }
+.vx-set { display: flex; flex-direction: column; gap: 12px; padding: 2px 0 6px; }
+.vx-pick { display: flex; flex-direction: column; gap: 4px; font-size: 14.5px; font-weight: 600; }
+.vx-pick select { width: 100%; min-height: 42px; padding: 0 10px; border: 1.5px solid #0b0a08; border-radius: 2px; background: #f4f1e8; color: #0b0a08; font: 500 16px var(--font-ui); }
+.vx-check { display: flex; gap: 10px; align-items: center; min-height: 40px; font-size: 14.5px; line-height: 1.35; cursor: pointer; }
+.vx-check input { flex-shrink: 0; width: 18px; height: 18px; accent-color: #0b0a08; }
+/* the strip */
+.vx-keys { display: inline-flex; flex-shrink: 0; border-radius: 2px; }
+.vx-keys .vx-strip { touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.vx-keys .vx-strip > span { min-width: 4.2em; text-align: left; }
+.vx-keys.vx-keys.vx-keys .tk-key:focus-visible { outline: 2px solid #6fe3ff; outline-offset: -4px; }
+.vx-keys .is-open { background: #7a1616; color: #fff; }
+.vx-keys .vx-more { padding: 0 9px; border-left: 1px solid rgb(244 241 232 / .4); }
+.vx-keys.is-talking .vx-strip { box-shadow: inset 0 0 0 2px #f4f1e8; }
+/* who talks: an ink ring (two lines, so that it is not only a colour) */
+.tg-av.is-talking, .tg-seal-people .tg-av.is-talking { box-shadow: 0 0 0 2px #f4f1e8, 0 0 0 5px #7a1616; }
+@container (max-width: 767px) { .vx.tk-a { height: auto; max-height: calc(100% - 200px); } .vx-b { padding: 12px 12px 14px 16px; } }
+@container (max-width: 559px) { .tk-strip:has(.vx-strip) .vx-keys .vx-more { min-width: 28px; padding: 0 6px; } }

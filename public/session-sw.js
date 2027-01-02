@@ -140,8 +140,12 @@ async function fillOnce() {
   const r = await fetch(SCOPE, { cache: 'no-cache' });
   if (!r.ok || !(await r.clone().text()).includes(BUILD.entry)) throw new Error('the page is of another release');
   await cache.put(SCOPE, r);
-  // The heavy ones after that, and once only: with no room for them the release is whole all the same (they are kept on their first use too).
-  for (const n of BUILD.later) if (used.has(stem(n)) && !have.has(n)) await get(n).catch(() => {});
+  // The rest after that, and once only: with no room for it the release is whole all the same (it is kept on its first use too).
+  // A feature that was opened comes as a whole, also with parts it did not have before; any other file by its own name.
+  const doors = BUILD.doors || [];
+  const late = new Set(doors.filter((d) => used.has(stem(d[0]))).flat());
+  const behind = new Set(doors.flat());
+  for (const n of BUILD.later) if ((late.has(n) || (!behind.has(n) && used.has(stem(n)))) && !have.has(n)) await get(n).catch(() => {});
 }
 
 /** Every open page of this app: which start file it runs, and whether session songs run through the pipe. Null when one

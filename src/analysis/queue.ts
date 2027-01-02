@@ -13,8 +13,8 @@ export type QueueDeps<R = SongAnalysis> = {
   save(a: R): Promise<void>;
   /** Not now for this song (music plays): asked again after the next quiet moment. */
   hold?: (key: string) => boolean;
-  /** Resolves at a quiet moment (requestIdleCallback in the browser). */
-  idle(): Promise<void>;
+  /** Resolves at a quiet moment (requestIdleCallback in the browser). `next`: the song that is first in line now. */
+  idle(next: string): Promise<void>;
 };
 export type QueueState = { running: boolean; paused: boolean; pending: number; current: string | null; done: number; failed: number; skipped: number };
 export type AnalysisQueue<R = SongAnalysis> = {
@@ -62,7 +62,7 @@ export function createJobQueue<R>(deps: QueueDeps<R>): AnalysisQueue<R> {
     set({ running: true });
     try {
       while (pending.length && !st.paused) {
-        await deps.idle();
+        await deps.idle(pending[0]);
         if (st.paused || !pending.length) break;
         if (deps.hold?.(pending[0])) continue; // (not now: what is put in front meanwhile goes first)
         const key = pending.shift()!;

@@ -6,6 +6,7 @@ import {
 } from '@/collections/tempPlaylists';
 import { createCollections } from '@/collections/collections';
 import { openLibraryDb } from '@/library/db';
+import { ORIGINS } from '@/player/queue';
 
 const temp = (id: string, over: Partial<TempPlaylist> = {}): TempPlaylist => ({
   id, name: `More like ${id}`, label: `More like ${id}`, origin: 'other', kind: 'similar', items: [`${id}|a`, `${id}|b`], createdAt: 1, bound: false, ...over,
@@ -23,6 +24,12 @@ describe('temporary playlists: pure rules', () => {
     expect(s.current?.id).toBe('y');
     expect(s.recent.map((r) => r.id)).toEqual(['x']);
     expect(s.recent[0]).toMatchObject({ endedAt: 20, endedBy: 'switch' });
+  });
+
+  it('every kind of list keeps its origin over a reload (a planned set too), nonsense becomes `other`', () => {
+    for (const origin of ORIGINS) expect(parsePersisted({ v: 1, current: temp('x', { origin }), recent: [] })?.current?.origin).toBe(origin);
+    expect(ORIGINS).toContain('set');
+    expect(parsePersisted({ v: 1, current: { ...temp('x'), origin: 'nonsense' }, recent: [] })?.current?.origin).toBe('other');
   });
 
   it('the same list again is not duplicated: identical current stays, identical recent comes back', () => {

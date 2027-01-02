@@ -1,9 +1,8 @@
 import { tooLongToAnalyse } from '@/analysis/heavy';
 import { useSyncExternalStore } from 'react';
-import { decodeToMono } from '@/analysis/analysisClient';
+import { askWorker, decodeToMono } from '@/analysis/analysisClient';
 import { analysisQueue } from '@/analysis/analysisService';
 import { getAnalysis, putAnalysis } from '@/analysis/cache';
-import { WORK_SR } from '@/analysis/features';
 import type { SongWords } from '@/analysis/analyse';
 import { readTrackFile } from '@/analysis/files';
 import type { SongAnalysis } from '@/analysis/model';
@@ -17,7 +16,6 @@ import { getProfile, putProfile } from './cache';
 import { understandIndex } from './soundIndex';
 import type { SoundProfile } from './profile';
 import { exclusive, heavyTurn } from './schedule';
-import type { SignalReply, SignalRequest } from './signal.worker';
 
 /**
  * M5 "signal maths" (Settings switch `signalMaths`, ON by default, no download): a background queue that gives every
@@ -29,29 +27,11 @@ export type SignalResult = { trackKey: string; profile: SoundProfile; analysis: 
 
 const trackByKey = (key: string) => libraryStore.get().tracks.find((t) => t.trackKey === key && !t.unplayable) ?? null;
 
-export function profileInWorker(pcm: Float32Array, trackKey: string, analysis: SignalRequest['analysis'], words: SongWords | null, signal?: AbortSignal): Promise<Extract<SignalReply, { type: 'done' }>> {
-  const worker = new Worker(new URL('./signal.worker.ts', import.meta.url), { type: 'module', name: 'sound-profile' });
-  return new Promise((resolve, reject) => {
-    const stop = () => {
-      worker.terminate();
-      reject(new DOMException('Cancelled', 'AbortError'));
-    };
-    if (signal?.aborted) return stop();
-    signal?.addEventListener('abort', stop, { once: true });
-    const end = () => (signal?.removeEventListener('abort', stop), worker.terminate());
-    worker.onmessage = (e: MessageEvent<SignalReply>) => {
-      end();
-      if (e.data.type === 'done') resolve(e.data);
-      else reject(new Error(e.data.message));
-    };
-    worker.onerror = (e) => {
-      end();
-      reject(new Error(e.message || 'The sound profiler stopped unexpectedly.'));
-    };
-    const req: SignalRequest = { pcm, sampleRate: WORK_SR, trackKey, analysis, words };
-    worker.postMessage(req, [pcm.buffer]);
-  });
-}
+/** `known`: the analysis this song has already. */
+export const profileInWorker = async (pcm: Float32Array, trackKey: string, known: Pick<SongAnalysis, 'bpm' | 'bpmConf'> | null, words: SongWords | null, signal?: AbortSignal) => {
+  const r = await askWorker({ pcm, trackKey, words, profile: { known } }, 'The sound profiler', signal);
+  return { profile: r.profile!, analysis: r.analysis, featuresMs: r.featuresMs };
+};
 
 let queue: AnalysisQueue<SignalResult> | null = null;
 export function signalQueue(): AnalysisQueue<SignalResult> {

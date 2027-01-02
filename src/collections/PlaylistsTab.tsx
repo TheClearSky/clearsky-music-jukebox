@@ -1,6 +1,6 @@
 import { fade, fold } from '@/ui/motion';
 import { useBack } from '@/lib/back';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Track } from '@/library/model';
 import { useLibrary } from '@/library/store';
 import { playerStore } from '@/player/player';
@@ -26,6 +26,8 @@ import { RemoteSection } from '@/together/ui/RemoteCard';
 import { YearCard } from '@/recap/YearCard';
 import '@/understand/ui/sound.css';
 import './playlists.css';
+
+const LastSession = lazy(() => import('@/recap/session/kept').then((m) => ({ default: m.LastSession })));
 
 /**
  * M5 Playlists tab (2026-12-12: "make a playlists tab ... open the temporary playlist ... allow saving a
@@ -634,6 +636,9 @@ export function PlaylistsTab({ look = 'deck', folderPlace = 'after' }: { look?: 
       {body}
       {m.ready && <QueueSec m={m} look={look} />}
       <YearCard />
+      <Suspense fallback={null}>
+        <LastSession />
+      </Suspense>
     </div>
   );
 }

@@ -196,7 +196,7 @@ describe('M13 WP-E: the drift controller (watch-together R12, ported)', () => {
 });
 
 /* ───────────────────────── governor + followers on a fake clock ───────────────────────── */
-type Fake = { sid: string | null; t: number; paused: boolean; ready: boolean; seeking: boolean; nudge: number; plays: number; loads: string[]; inSession: boolean; idled: number; rate: number; loadOk: boolean; loadMs: number; /** its own music plays */ own: boolean; /** its screen is off */ hidden?: boolean };
+type Fake = { sid: string | null; t: number; paused: boolean; ready: boolean; seeking: boolean; nudge: number; plays: number; loads: string[]; inSession: boolean; idled: number; rate: number; loadOk: boolean; loadMs: number; /** its own music plays */ own: boolean; /** its screen is off */ hidden?: boolean; /** how far off it says it is (s), from look to look */ wobble?: () => number; /** turned down by the session */ silent?: boolean; /** the phone stops its sound this long after every start */ cutAfterMs?: number };
 function fakePlayer(clock: { now: number }, timers: Timer[]) {
   const f: Fake = { sid: null, t: 0, paused: true, ready: true, seeking: false, nudge: 1, plays: 0, loads: [], inSession: false, idled: 0, rate: 1, loadOk: true, loadMs: 0, own: false };
   const p = {
@@ -214,18 +214,20 @@ function fakePlayer(clock: { now: number }, timers: Timer[]) {
     async syncPlay() {
       f.paused = false;
       f.plays++;
+      if (f.cutAfterMs) timers.push({ at: clock.now + f.cutAfterMs, fn: () => void (f.paused = true) });
       return true;
     },
     syncPause: () => void (f.paused = true),
     syncSeek: (s: number) => void (f.t = s),
     setNudge: (n: number) => void (f.nudge = n),
+    syncFade: (sec: number | null) => void (f.silent = sec !== null),
     syncIdle: () => void ((f.paused = true), f.idled++),
     async enterSession() {
       f.inSession = true;
       f.paused = true;
       f.own = false;
     },
-    media: (): SessionMedia => ({ sid: f.sid, t: f.t, paused: f.paused, ended: false, seeking: f.seeking, ready: f.ready, duration: 180, rate: f.rate, keepPitch: true, nudge: f.nudge, latency: 0, ownPlaying: f.own }),
+    media: (): SessionMedia => ({ sid: f.sid, t: f.t + (f.wobble?.() ?? 0), paused: f.paused, ended: false, seeking: f.seeking, ready: f.ready, duration: 180, rate: f.rate, keepPitch: true, nudge: f.nudge, latency: 0, ownPlaying: f.own }),
     inSession: () => f.inSession,
   } as unknown as SessionPlayer;
   return { f, p };
@@ -634,6 +636,66 @@ describe('2027-01-01: "the session sounds too noisy": a phone whose sound runs t
     expect(slowed / 400).toBeLessThan(0.25); // (it was nearly all the time)
     expect(g.fol.stats().seeks - before).toBeLessThanOrEqual(5);
     expect(far).toBeLessThan(4);
+  });
+  it('2027-01-02 "now sound on phone is just noise": a phone in step that says unevenly where it is keeps its speed', async () => {
+    const { w, g, h, off } = await dark(1);
+    let seed = 7;
+    const chance = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    g.f.wobble = () => -0.11 + 0.22 * chance(); // (its log: 10 to 90 % of the looks between -88 and +116 ms)
+    let changes = 0, last = g.f.nudge, far = 0;
+    for (let i = 0; i < 744; i++) (await w.run(250), g.f.nudge !== last && (changes++, (last = g.f.nudge)), (far = Math.max(far, off())));
+    expect(changes).toBeLessThan(12); // (it was 648 in these 186 s)
+    expect(far).toBeLessThan(0.2);
+    // Really behind, with the same wobble: still brought back, with few changes of speed.
+    g.f.t = h.f.t - 0.6;
+    changes = 0;
+    for (let i = 0; i < 160; i++) (await w.run(250), g.f.nudge !== last && (changes++, (last = g.f.nudge)));
+    expect(off()).toBeLessThan(0.15);
+    expect(changes).toBeLessThan(16);
+  });
+  it('2027-01-03: the screen comes on again a little out of step: brought back with a few steady speeds, not a new one at every look', async () => {
+    const { w, g, h, off } = await dark(1);
+    g.f.hidden = false;
+    await w.run(1000);
+    for (const by of [-0.17, 0.17]) {
+      g.f.t = h.f.t + by;
+      let changes = 0, last = g.f.nudge;
+      for (let i = 0; i < 80; i++) (await w.run(250), g.f.nudge !== last && (changes++, (last = g.f.nudge)));
+      expect(changes).toBeLessThanOrEqual(6); // (its log: 22 within 6 s)
+      expect(off()).toBeLessThan(0.06);
+    }
+  });
+  it('2027-01-03 "very horrifying sounds when reconnecting": a song that runs at several times its speed is not heard, and hardly jumped about', async () => {
+    const { w, g, off } = await dark(1);
+    g.f.hidden = false;
+    await w.run(2000);
+    expect(g.f.silent ?? false).toBe(false);
+    const before = g.fol.stats().seeks;
+    g.f.rate = 4; // (its log: 4 s further in 1.5 s, for 18 s)
+    await w.run(1750);
+    let heard = 0;
+    for (let i = 0; i < 64; i++) (await w.run(250), g.f.silent || heard++);
+    expect(heard).toBeLessThanOrEqual(4);
+    expect(g.fol.stats().seeks - before).toBeLessThanOrEqual(6); // (it was 13)
+    g.f.rate = 1;
+    await w.run(3000);
+    expect(g.f.silent).toBe(false); // (heard again soon)
+    await w.run(75_000);
+    expect(off()).toBeLessThan(0.06);
+  });
+  it('2027-01-03 "phone only plays pieces of it": with the screen off and something that stops the sound after every start, it is not started over and over', async () => {
+    const { w, g, h, off } = await dark(1);
+    g.f.cutAfterMs = 300;
+    g.f.paused = true;
+    const before = g.f.plays;
+    await w.run(60_000);
+    expect(g.f.plays - before).toBeLessThanOrEqual(7); // (it was 2 every 3 s)
+    expect(h.f.paused).toBe(false);
+    g.f.cutAfterMs = undefined; // the screen comes on: at once
+    g.f.hidden = false;
+    await w.run(3000);
+    expect(g.f.paused).toBe(false);
+    expect(off()).toBeLessThan(0.3);
   });
   it('...a right clock that is merely ahead is brought back as always, also with the screen off', async () => {
     const { g, inStep } = await dark(1);

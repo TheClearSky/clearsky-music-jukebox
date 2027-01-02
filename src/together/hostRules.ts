@@ -1,12 +1,13 @@
 import { useSyncExternalStore } from 'react';
 import { prefs } from '@/prefs/prefs';
 import {
-  addRequest, allowRequest, clearMinimised, DEFAULT_RULE, denyRequest, dropMember, emptyBook, isPower, parseRule, ruleOf, setException, togglePower, type Exception, type Power, type PowerRequest, type PresetId, type RequestBook, type SessionRule,
+  addRequest, allowRequest, clearMinimised, DEFAULT_RULE, denyRequest, dropMember, emptyBook, isPeoplePower, heldPowers, isLibPower, parseRule, presetHasPeople, ruleOf, setException, togglePower, type Exception, type HeldPower, type PeoplePower, type PeopleRule, type Power, type PowerRequest, type PresetId, type RequestBook, type SessionRule,
 } from './powers';
 
 /**
  * M12 WP5, the HOST's side of guest powers (no network here; session.ts sends what changes):
  *   rule        the session rule (preset + powers + cap), remembered across sessions (D2: "remember your last choice")
+ *   people      the switches for talking, reacting and singing (powers.ts PEOPLE_INFO), remembered as well
  *   exceptions  per guest (member id), D4 tiers; kept for this tab's session only (sessionStorage: a reload keeps them)
  *   book        open power requests (D3), and the "Not now" memory that minimises repeats
  *   tags        queue item id -> the guest who added it (D5 name tag on the host's queue rows)
@@ -15,6 +16,7 @@ import {
  */
 
 const RULE_KEY = 'clearsky-music-jukebox-together-rules-v1'; // localStorage: the last choice
+const PEOPLE_KEY = 'clearsky-music-jukebox-together-people-v1'; // localStorage: only what differs from the preset
 /** Also part of what another tab takes over (session.ts `HANDOFF_KEYS`). */
 export const HOST_SESSION_KEY = 'clearsky-music-jukebox-together-host-v1';
 const SESSION_KEY = HOST_SESSION_KEY; // sessionStorage: exceptions, denials, tags (this tab)
@@ -22,6 +24,7 @@ const SESSION_KEY = HOST_SESSION_KEY; // sessionStorage: exceptions, denials, ta
 export type GuestTag = { member: string; name: string };
 export type HostRulesState = {
   rule: SessionRule;
+  people: PeopleRule;
   exceptions: Readonly<Record<string, Exception>>;
   book: RequestBook;
   tags: ReadonlyMap<string, GuestTag>;
@@ -41,6 +44,14 @@ function readRule(): SessionRule {
     return DEFAULT_RULE;
   }
 }
+function readPeople(): PeopleRule {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PEOPLE_KEY) ?? '{}') as Record<string, unknown> | null;
+    return Object.fromEntries(Object.entries(raw ?? {}).filter(([p, v]) => isPeoplePower(p) && typeof v === 'boolean'));
+  } catch {
+    return {};
+  }
+}
 type Saved = { exceptions: Record<string, Exception>; denied: string[]; tags: [string, GuestTag][] };
 function readSession(): Saved | null {
   try {
@@ -51,7 +62,7 @@ function readSession(): Saved | null {
   }
 }
 
-let state: HostRulesState = { rule: DEFAULT_RULE, exceptions: {}, book: emptyBook(), tags: new Map() };
+let state: HostRulesState = { rule: DEFAULT_RULE, people: {}, exceptions: {}, book: emptyBook(), tags: new Map() };
 let loaded = false;
 const listeners = new Set<() => void>();
 function load() {
@@ -60,6 +71,7 @@ function load() {
   const s = readSession();
   state = {
     rule: readRule(),
+    people: readPeople(),
     exceptions: s?.exceptions ?? {},
     book: { open: [], denied: Array.isArray(s?.denied) ? s!.denied : [] },
     tags: new Map(Array.isArray(s?.tags) ? s!.tags : []),
@@ -101,8 +113,23 @@ export const hostRules = {
     load();
     saveRule({ ...state.rule, cap });
   },
+  /** Talking, reacting or singing, for everybody. What the preset says anyway is not kept. */
+  setPeople(p: PeoplePower, on: boolean) {
+    load();
+    const people = { ...state.people };
+    if (on === presetHasPeople(p, state.rule.preset)) delete people[p];
+    else people[p] = on;
+    try {
+      localStorage.setItem(PEOPLE_KEY, JSON.stringify(people));
+    } catch {
+      // stays for this page
+    }
+    set({ people });
+  },
+  /** What a guest may (P10 / P11 apart: the session library knows). */
+  held: (member: string) => heldPowers(hostRules.get(), state.exceptions[member]),
   /** D4: one guest's exception for one power: allow, block, or back to the session rule. */
-  setGuestPower(member: string, p: Power, v: boolean | 'session') {
+  setGuestPower(member: string, p: HeldPower, v: boolean | 'session') {
     load();
     const e = setException(state.exceptions[member], p, v);
     const exceptions = { ...state.exceptions };
@@ -127,7 +154,7 @@ export const hostRules = {
     const card = state.book.open.find((x) => x.key === key) ?? null;
     if (!card) return null;
     // M13 WP-H: P10 / P11 live in the session library's own exceptions (session.ts sets them there).
-    if (!isPower(card.power)) return (set({ book: allowRequest(state.book, key) }), card);
+    if (isLibPower(card.power)) return (set({ book: allowRequest(state.book, key) }), card);
     const e = setException(state.exceptions[card.member], card.power, true);
     set({ book: allowRequest(state.book, key), exceptions: { ...state.exceptions, [card.member]: e } });
     return card;
