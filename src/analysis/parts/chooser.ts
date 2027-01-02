@@ -1,5 +1,7 @@
 import type { Candidates } from './candidates';
 import type { NumberFile } from './hearing';
+import { makeTimes, type Times } from './times';
+let times: Times | null = null;
 
 /** Two ends this near count as the same choice. */
 const SAME = 3;
@@ -19,9 +21,10 @@ export function chances(net: NumberFile, name: string, cols: Float32Array[]): Fl
   while (net.has(`${name}.${many}.a.w`)) many++;
   for (let m = 0; m < many; m++) {
     const a = t(`${m}.a.w`), ab = t(`${m}.a.b`), b = t(`${m}.b.w`), bb = t(`${m}.b.b`), c = t(`${m}.c.w`), cb = t(`${m}.c.b`), H = ab.length, h = new Float64Array(R * H), g = new Float64Array(H), z = new Float64Array(R), K = 3 * W;
+    const first = new Float32Array(R * H);
+    (times ??= makeTimes())(x, R, K, a, H, ab, first, 0);
     for (let r = 0; r < R; r++) for (let o = 0; o < H; o++) {
-      let s = ab[o];
-      for (let k = 0, p = o * K, q = r * K; k < K; k++) s += x[q + k] * a[p + k];
+      const s = first[r * H + o];
       if (s > 0) (h[r * H + o] = s), s > g[o] && (g[o] = s);
     }
     let top = -Infinity, sum = 0;

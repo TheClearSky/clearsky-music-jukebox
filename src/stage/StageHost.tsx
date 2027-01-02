@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { getSideAnalyser, getStageAnalyser } from '@/player/player';
 import { reducedMotion as prefersReducedMotion } from '@/prefs/prefs';
 import type { SceneFactory } from './engine';
+import { songLoudness } from './songLoudness';
 import type { StageVariant } from './variants';
 
 /**
@@ -34,7 +35,8 @@ export function StageHost({ load, paused = false, className, variant }: { load: 
     host.appendChild(canvas);
     let cancelled = false;
     let stage: import('./engine').Stage | null = null;
-    const cleanups: (() => void)[] = [];
+    const loudness = songLoudness();
+    const cleanups: (() => void)[] = [loudness.stop];
     let lostTimer = 0;
     const onLost = (e: Event) => {
       if (cancelled) return; // our own dispose forces a context loss too
@@ -47,7 +49,14 @@ export function StageHost({ load, paused = false, className, variant }: { load: 
     void Promise.all([import('./engine'), load()])
       .then(([{ createStage }, factory]) => {
         if (cancelled) return;
-        stage = createStage(canvas, factory, { reducedMotion, analyser: getStageAnalyser, sideAnalyser: getSideAnalyser, variant });
+        stage = createStage(canvas, factory, {
+          reducedMotion,
+          analyser: getStageAnalyser,
+          sideAnalyser: getSideAnalyser,
+          variant,
+          loudness: loudness.get,
+          onLift: (db) => (host.dataset.lift = db.toFixed(1)), // (for the browser test and for a look by hand)
+        });
         const s = stage;
         const size = () => {
           const r = canvas.getBoundingClientRect();

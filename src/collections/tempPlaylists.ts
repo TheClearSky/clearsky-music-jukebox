@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { onTabs, otherTabs, tabId, tellTabs } from '@/lib/tab';
-import type { ListOrigin } from '@/player/queue';
+import { ORIGINS, type ListOrigin } from '@/player/queue';
 
 /**
  * M5 temporary playlists (2026-12-12: "make a playlists tab and when such a scenario happens add a temporary
@@ -167,7 +167,6 @@ export function playingTemp(s: TempState, q: { active: boolean; label: string; o
 
 /** `current`: the last tab's (what was stored before tabs had ids); `tabs`: each tab's own, and when it last changed. */
 export type PersistedTemps = { v: 1; current: TempPlaylist | null; recent: TempPlaylist[]; tabs?: Record<string, { at: number; current: TempPlaylist | null }> };
-const ORIGINS: readonly ListOrigin[] = ['all', 'filters', 'playlist', 'search', 'artist', 'radio', 'other'];
 const KINDS: readonly TempKind[] = ['similar', 'radio', 'describe', 'search', 'chat', 'other'];
 
 function parseOne(raw: unknown): TempPlaylist | null {

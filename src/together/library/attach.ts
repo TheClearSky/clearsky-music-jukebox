@@ -122,6 +122,8 @@ export type SessionLibrary = {
   setMode(m: 'local' | 'remote', resume?: boolean): Promise<void>;
   /** What everyone hears now (also when this device is on Local). */
   line(): ReturnType<SessionSync['line']>;
+  /** What the line leaves beside the songs (voice chat, M16 3.7): how much of the playing one is here, and does it come slowly. Null: none plays. */
+  coming(): { ahead: number; toEnd: boolean; line: boolean; light: boolean } | null;
   /** Play / pause / seek / next / previous for everyone (a guest asks). */
   request(op: 'play' | 'pause' | 'toggle' | 'seek' | 'next' | 'prev', sec?: number): void;
   /** The host removed this member: its songs go with it (those of one that leaves stay). */
@@ -1499,6 +1501,10 @@ export async function attachSessionLibrary(room: PeerRoom, role: 'host' | 'guest
     queue: () => sync?.queue() ?? null,
     editQueue: (op, sids, spot) => sync?.editQueue(op, sids, spot) ?? false,
     nowNext: () => sync?.nowNext() ?? { now: play.current(), next: null },
+    coming() {
+      const l = sync?.mode() === 'remote' ? sync.line() : null, light = bytes?.light;
+      return l?.playing && bytes ? { ...life.held!(l.row.src[0].sid, l.position, l.row.ms / 1000), line: !!light?.held(), light: !!light?.level() } : null;
+    },
     soon: (sids) => sync?.soon(sids),
     see: (sids) => sync?.see(sids),
     loading: () => sync?.loading() ?? [],

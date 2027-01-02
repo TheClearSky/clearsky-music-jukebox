@@ -87,6 +87,24 @@ const CALM_TUNING = { seekAbove: 3, seekCooldownMs: 10_000 };
  * slowed down by so many seconds within this time and not half of that nearer: left alone as well. */
 const SLOWED_S = 0.4;
 const SLOWED_WITHIN_MS = 12_000;
+/** 2027-01-02 "now sound on phone is just noise": with the screen off a phone says unevenly where its sound is (100 ms off to
+ * either side, from look to look), and each look was answered with another speed: 648 changes in 186 s, which is what was
+ * heard. With the screen off the middle of the last looks counts (4 s), the speed stays for a while, and small is let be. */
+const DARK_LOOKS = 16;
+/** A running correction takes another speed only when it differs by this much: each new speed can be heard. */
+const NUDGE_STEP = 0.01;
+/** 2027-01-03 "very horrifying sounds when reconnecting": a phone that woke up ran its song at about four times the speed for
+ * 18 s. Over RACE_MS that much faster than it should: silent until it is right again (at most RACE_MAX_MS). */
+const RACE_MS = 1000;
+const RACE_FROM = 1.7, RACE_OVER = 1.3;
+const RACE_MAX_MS = 30_000;
+/** 2027-01-03 "phone only plays pieces of it": with the screen off something stopped the song 0.3 s after every start. After
+ * CUTS such starts the next try waits CUT_REST_MS, or until the screen is on. */
+const CUTS = 3;
+const CUT_WITHIN_MS = 1500;
+const CUT_REST_MS = 15_000;
+const DARK_HOLD_MS = 3000;
+const DARK_IN_SYNC_S = 0.1, DARK_SETTLE_S = 0.04;
 
 /* ════════════════════ the follower (every device) ════════════════════ */
 export type FollowerDeps = {
@@ -147,6 +165,31 @@ export function createFollower(d: FollowerDeps) {
   let pendingPause: { seq: number; cancel: () => void } | null = null;
   let nudging = false;
   let faded = false;
+  /** Where the song was at the last looks (see RACE_MS), and since when it is silent for that. */
+  let places: { at: number; t: number }[] = [];
+  let racing: number | null = null;
+  function races(sid: string, t: number, speed: number, now: number, seeking: boolean): boolean {
+    const last = places.at(-1);
+    if (sid !== raceSid || seeking || (lastSeekAt !== undefined && last && lastSeekAt >= last.at)) places = [];
+    raceSid = sid;
+    places.push({ at: now, t });
+    while (places.length > 2 && now - places[1].at >= RACE_MS) places.shift();
+    const first = places[0], took = now - first.at;
+    // (racing: a shorter look is enough to stay silent, each jump starts the looks again)
+    if (took >= RACE_MS) {
+      const times = ((t - first.t) * 1000) / took / speed;
+      if (racing === null && times > RACE_FROM) {
+        racing = now;
+        d.log('sync: the sound runs too fast here, silent until it is right', { times: Math.round(times * 10) / 10 });
+      } else if (racing !== null && times < RACE_OVER) racing = null;
+    }
+    return racing !== null && now - racing < RACE_MAX_MS;
+  }
+  let raceSid = '';
+  let startedAt = -1e9;
+  let cuts = 0;
+  let restUntil = -Infinity;
+  const cutsOver = () => ((cuts = 0), (restUntil = -Infinity), (startedAt = -1e9));
   const fade = (sec: number | null) => {
     if ((sec !== null) === faded) return;
     faded = sec !== null;
@@ -202,6 +245,20 @@ export function createFollower(d: FollowerDeps) {
     const helps = slowed.from - drift >= slowed.by / 2;
     slowed = null;
     return helps;
+  }
+  let nudged = 1;
+  let looks: number[] = [];
+  let held = { until: -Infinity, factor: 1 };
+  const looksOver = () => ((looks = []), (held = { until: -Infinity, factor: 1 }));
+  /** The answer with the screen off (see DARK_LOOKS): none until there are enough looks. */
+  function darkAnswer(drift: number, maxNudge: number, divisor: number, now: number) {
+    looks = [...looks.slice(1 - DARK_LOOKS), drift];
+    const mid = [...looks].sort((a, b) => a - b)[looks.length >> 1];
+    if (now >= held.until && looks.length >= DARK_LOOKS) {
+      const off = Math.abs(mid) > (held.factor === 1 ? DARK_IN_SYNC_S : DARK_SETTLE_S);
+      held = { until: now + DARK_HOLD_MS, factor: off ? 1 - Math.max(-maxNudge, Math.min(maxNudge, mid / divisor)) : 1 };
+    }
+    return held.factor === 1 ? { kind: 'none' as const, drift: mid, factor: 1 as const } : { kind: 'nudge' as const, drift: mid, factor: held.factor };
   }
   let lastState: FollowState | null = null;
   let lastReport = -1e9;
@@ -331,7 +388,8 @@ export function createFollower(d: FollowerDeps) {
 
   function tick() {
     const hidden = d.hidden?.() ?? false;
-    if (wasHidden && !hidden) calmOver();
+    if (wasHidden && !hidden) calmOver(), cutsOver();
+    if (wasHidden !== hidden) looksOver();
     wasHidden = hidden;
     const p = d.player();
     if (!p || !cur) return;
@@ -415,7 +473,8 @@ export function createFollower(d: FollowerDeps) {
     }
     // ── phase play ──
     const rest = cur.out === undefined ? Infinity : (cur.out - expectedPos(cur, hostNow)) / rate;
-    fade(rest <= FADE_S && rest > -FADED_MAX_S && hostNow >= cur.at ? Math.max(0.2, rest) : null);
+    const tooFast = !m.paused && races(sid, m.t, rate * m.nudge, local, m.seeking);
+    fade(tooFast ? 0.05 : rest <= FADE_S && rest > -FADED_MAX_S && hostNow >= cur.at ? Math.max(0.2, rest) : null);
     if (pendingStart) return report('waiting');
     if (m.paused && hostNow < cur.at - 15) {
       // The scheduled start: sit on the position now, start at `at` on the host's clock.
@@ -427,7 +486,7 @@ export function createFollower(d: FollowerDeps) {
     if (local < settleUntil) return report(m.paused ? 'loading' : 'playing');
     const calm = local < calmUntil;
     const tuning = { ...tuningFor(m.keepPitch, d.knobs), ...(calm ? CALM_TUNING : {}) };
-    const c = decide({ tl: cur, hostNow, position: m.t, playing: !m.paused, duration: m.duration, nudging, lastSeekAt, localNow: local, offsetSec: off, seekLead: lead.value, tuning });
+    let c = decide({ tl: cur, hostNow, position: m.t, playing: !m.paused, duration: m.duration, nudging, lastSeekAt, localNow: local, offsetSec: off, seekLead: lead.value, tuning });
     if ('drift' in c) {
       lastDrift = c.drift;
       stats.lastDriftMs = Math.round(c.drift * 1000);
@@ -457,12 +516,14 @@ export function createFollower(d: FollowerDeps) {
       lead.observe(c.drift); // a seek's landing teaches the seek lead
       reaiming = false;
       // Landed inside the dead band: close the rest now, or this device would sit up to 50 ms off for the whole song.
-      if (!calm && c.kind === 'none' && !nudging && Math.abs(c.drift) > tuning.settle) {
+      if (!calm && !hidden && c.kind === 'none' && !nudging && Math.abs(c.drift) > tuning.settle) {
         nudging = true; // the next tick nudges down to the settle point (hysteresis)
         stats.nudges++;
         return report('playing');
       }
     }
+    if (hidden && !calm && (c.kind === 'nudge' || c.kind === 'none') && m.ready && !m.seeking) c = darkAnswer(c.drift, tuning.maxNudge, tuning.nudgeDivisor, local);
+    else if (c.kind !== 'nudge' && c.kind !== 'none') looksOver(); // (a jump: what was seen before says nothing now)
     if (c.kind !== 'nudge' || c.drift <= 0 || !hidden) slowed = null;
     switch (c.kind) {
       case 'none':
@@ -481,7 +542,8 @@ export function createFollower(d: FollowerDeps) {
           break;
         }
         if (!nudging) stats.nudges++;
-        p.setNudge(c.factor);
+        if (!nudging || (nudged > 1) !== (c.factor > 1) || Math.abs(c.factor - nudged) >= NUDGE_STEP) nudged = c.factor;
+        p.setNudge(nudged);
         nudging = true;
         break;
       case 'seek':
@@ -499,7 +561,17 @@ export function createFollower(d: FollowerDeps) {
         d.log('sync: hard seek', { driftMs: Math.round(c.drift * 1000), leadMs: Math.round(lead.value * 1000) });
         break;
       case 'play':
-        if (local - playFailAt < 2000) break;
+        if (local - playFailAt < 2000 || local < restUntil) break;
+        // (after a rest `startedAt` is empty and one try is left)
+        if (startedAt > -1e9) cuts = hidden && local - startedAt < CUT_WITHIN_MS + 2000 ? cuts + 1 : 0;
+        if (cuts >= CUTS) {
+          cuts = CUTS - 1;
+          startedAt = -1e9;
+          restUntil = local + CUT_REST_MS;
+          d.log('sync: something stops the song here again and again, next try later', { inS: CUT_REST_MS / 1000 });
+          break;
+        }
+        startedAt = local;
         if (canJump(cur, m.t, c.to, m.duration)) p.syncSeek(c.to);
         lastSeekAt = afterSeek = local;
         reaiming = false;
@@ -1313,7 +1385,7 @@ export type SessionSync = {
   /** Play / pause / seek / next / previous for everyone (a guest asks). */
   request(op: GovernorOp, sec?: number): void;
   /** What everyone hears now, by the timeline (also when this device is on Local). Null: nothing. */
-  line(): { row: LibRow; playing: boolean; position: number; rate: number; /** Catchy mode: where it gives way. */ out?: number } | null;
+  line(): { row: LibRow; playing: boolean; position: number; rate: number; /** Catchy mode: where it gives way. */ out?: number; /** Its place in the session's queue. */ at: number } | null;
   /** The host: members that answer the timeline (they have the session library). */
   synced(): ReadonlySet<string>;
   state(): Record<string, unknown>;
@@ -1780,7 +1852,7 @@ export function attachSessionSync(o: { room: PeerRoom; isHost: boolean; rows: ()
       if (!tl?.row || tl.phase === 'idle') return null;
       const now = isHost ? roomNow() : (clock()?.now() ?? roomNow());
       const end = tl.row.ms > 0 ? tl.row.ms / 1000 : Infinity;
-      return { row: tl.row, playing: tl.phase === 'play' || (tl.phase === 'gate' && governor?.wants() === 'play'), position: Math.max(0, Math.min(end, expectedPos(tl, now))), rate: tl.rate, out: tl.out };
+      return { row: tl.row, playing: tl.phase === 'play' || (tl.phase === 'gate' && governor?.wants() === 'play'), position: Math.max(0, Math.min(end, expectedPos(tl, now))), rate: tl.rate, out: tl.out, at: tl.i };
     },
     synced: () => new Set(governor ? governor.members() : []),
     blocked: () => follower.stats().blocked,

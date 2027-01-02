@@ -13,6 +13,7 @@ import { createAnswers, createResend } from './resend';
 import { createAsker, createCounter, createSeen } from './newest';
 import type { Way } from './relay/linkWay';
 import type { VerHeard, Ver, VersionNote } from './wire';
+import type { RunningParts } from './parts/run';
 import type { Reconnector, ReconnectResult } from './reconnect';
 import type { AckMessage, ControlMessage, CoverMessage, LyricsMessage, NowMessage, SharedSection } from './protocol';
 import type { AnswerMessage, AskMessage, RulesMessage } from './protocol';
@@ -139,6 +140,8 @@ type LiveBase = {
     answer: Channel<AnswerMessage>;
   };
   talk?: Talk;
+  /** What the files in parts/ added to this session. */
+  parts?: RunningParts;
   offs: (() => void)[];
   timers: ReturnType<typeof setInterval>[];
   hostId: string | null;

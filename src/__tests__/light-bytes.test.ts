@@ -27,15 +27,18 @@ class Line extends EventTarget implements ChannelLike {
     if (this.busy || !this.queue.length) return;
     this.busy = true;
     const d = this.queue.shift()!, t = performance.now();
-    this.up.free = Math.max(this.up.free, t) + (size(d) * 1000) / this.bps;
-    setTimeout(() => {
+    this.up.free = Math.max(this.up.free, t - 20) + // (a late timer is not a slow line)
+      (size(d) * 1000) / this.bps;
+    const go = () => {
       this.busy = false;
       const before = this.bufferedAmount;
       this.bufferedAmount -= size(d);
       this.other?.dispatchEvent(new MessageEvent('message', { data: d }));
       if (before > this.bufferedAmountLowThreshold && this.bufferedAmount <= this.bufferedAmountLowThreshold) this.dispatchEvent(new Event('bufferedamountlow'));
       this.next();
-    }, this.up.free - t);
+    };
+    if (this.up.free > t) setTimeout(go, this.up.free - t);
+    else setImmediate(go);
   }
 }
 const size = (d: ArrayBuffer | string) => (typeof d === 'string' ? d.length : d.byteLength);
@@ -99,8 +102,8 @@ describe('the messages of lighter sound', () => {
     const r = await room([{ bps: 1e6 }]), [x] = r.guests;
     await r.owner.server.offer('l64-song-a', song, 'audio/ogg', SMALL_BLOCK);
     await x.g.fetcher.open('l64-song-a', 'owner', true);
-    await x.g.fetcher.open('song-a', 'owner');
     await until(() => x.g.cache.has('l64-song-a', 0));
+    await x.g.fetcher.open('song-a', 'owner');
     r.owner.server.withdraw('l64-song-a');
     r.owner.server.withdraw('song-a');
     await until(() => !!x.g.fetcher.stats('l64-song-a')?.failed && !!x.g.fetcher.stats('song-a')?.lost);

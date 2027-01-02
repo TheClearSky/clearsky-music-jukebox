@@ -18,7 +18,7 @@ import { hostRules } from './hostRules';
 import { controlDecision, shareLyrics } from './model';
 import { kindOf } from './once';
 import { ownLyrics } from './ownLyrics';
-import { effectivePowers, hasException, isLibPower, isPower, POWERS, type LibPower } from './powers';
+import { effectivePowers, hasException, isLibPower, isPeoplePower, isPower, peoplePowers, POWERS, type HeldPower, type LibPower } from './powers';
 import type { AckMessage, ControlMessage, NowMessage, RulesMessage } from './protocol';
 import { roomNow } from './heard';
 import { RULES_REPEAT_MS } from './newest';
@@ -67,7 +67,7 @@ export function attachHost(l: HostLive) {
       const snap = l.room.getSnapshot();
       const members = snap.room ? Object.keys(snap.room.members) : [];
       // M12 WP5: this guest's powers (P1 play / pause / seek, P2 skip / previous) decide, not the old one switch.
-      const d = controlDecision(msg, { allowControl: false, powers: guestPowers(from.memberId), from: from.memberId, host: snap.me.memberId, members, hasTrack: heardNow(l) !== null });
+      const d = controlDecision(msg, { allowControl: false, powers: playbackPowers(from.memberId), from: from.memberId, host: snap.me.memberId, members, hasTrack: heardNow(l) !== null });
       const ack: AckMessage = d.ok ? { id: msg.id, ok: true } : { id: msg.id, ok: false, reason: d.reason, ...(d.need ? { need: d.need } : {}) };
       l.answers.keep(key, ack);
       l.ch.ack.send(ack, from.memberId);
@@ -250,10 +250,10 @@ async function sendLyrics(l: HostLive) {
 /** The session rule allows playback control (jb.now's `allowControl`, for guests from before M12). */
 const sessionAllowsControl = () => hostRules.get().rule.powers.includes('P1');
 /** A guest's powers: the session rule with its exception on top (D4). */
-const guestPowers = (member: string) => {
-  const r = hostRules.get();
-  return effectivePowers(r.rule, r.exceptions[member]);
-};
+const guestPowers = hostRules.held;
+const playbackPowers = (member: string) => effectivePowers(hostRules.get().rule, hostRules.get().exceptions[member]);
+/** P1-P9 and the people powers this app has. */
+const isHeld = (p: string): p is HeldPower => isPower(p) || (isPeoplePower(p) && peoplePowers().includes(p));
 
 /** trackId / trackKey lookups over the library's shown songs (one copy per song), rebuilt when the list changes. */
 let libMaps: { tracks: readonly Track[]; byId: Map<string, Track>; byKey: Map<string, Track> } | null = null;
@@ -277,7 +277,7 @@ function attachHostQueue(l: HostLive) {
     l.ch.ask.on((m, from) => {
       // M13 WP-H: P10 / P11 only while the session library is open here; the library holds them.
       if (isGuest(l, from.memberId) && isLibPower(m.power)) return askLibPower(l, m.power, m.what, m.id, from);
-      if (!isGuest(l, from.memberId) || !isPower(m.power)) return; // a power this host does not know: dropped
+      if (!isGuest(l, from.memberId) || !isHeld(m.power)) return; // a power this host does not know: dropped
       const power = m.power;
       slog('power request', { power, minimised: hostRules.get().book.denied.includes(`${from.memberId}|${power}`) });
       // Already allowed (the rule changed on the way): answer at once.
@@ -313,17 +313,18 @@ export function syncRules(l: HostLive) {
   const r = hostRules.get();
   for (const id of Object.keys(snap.room?.members ?? {})) {
     if (id === snap.me.memberId || !snap.online.has(id)) continue;
-    const powers = effectivePowers(r.rule, r.exceptions[id]);
+    const all = [...POWERS, ...peoplePowers()];
+    const powers = guestPowers(id);
     const mine = r.book.open.filter((x) => x.member === id);
     const msg: RulesMessage = {
       v: 1,
-      powers: POWERS.filter((p) => powers.has(p)),
+      powers: all.filter((p) => powers.has(p)),
       preset: r.rule.preset,
       exception: hasException(r.exceptions[id]),
       cap: r.rule.cap,
       waiting: 0, // (the host's own list is private: guests have no songs waiting in it)
       asked: mine.map((x) => x.power),
-      denied: POWERS.filter((p) => r.book.denied.includes(`${id}|${p}`)),
+      denied: all.filter((p) => r.book.denied.includes(`${id}|${p}`)),
     };
     const json = JSON.stringify(msg);
     const last = l.rulesSent.get(id);

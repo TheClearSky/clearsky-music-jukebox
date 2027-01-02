@@ -28,9 +28,10 @@ export default defineConfig({
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     launchOptions: {
-      // (no sound out; media plays without a tap; WebRTC offers the plain local address, which the two browsers on one
-      // machine need without mDNS)
-      args: ['--mute-audio', '--autoplay-policy=no-user-gesture-required', '--disable-features=WebRtcHideLocalIpsWithMdns'],
+      // (The microphone is the browser's made-up one, and it is given without a question, as a headless browser cannot ask:
+      // no test ever opens a real one. A refusal is made up in voice.e2e.ts. No sound out; media plays without a tap; WebRTC
+      // offers the plain local address, which the two browsers on one machine need without mDNS.)
+      args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--mute-audio', '--autoplay-policy=no-user-gesture-required', '--disable-features=WebRtcHideLocalIpsWithMdns'],
     },
   },
   webServer: [

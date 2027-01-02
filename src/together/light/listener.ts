@@ -212,6 +212,10 @@ export class LightListener {
   onPace(line: boolean) {
     this.pace = { line, at: this.d.now() };
   }
+  /** This device's line is what holds its songs back, as their owner said lately. */
+  held(): boolean {
+    return !!this.pace?.line && this.d.now() - this.pace.at < PACE_MS;
+  }
   /** Of the song that plays. About twice a second. */
   tick(x: { sid: string; playing: boolean; /** s */ pos: number; /** s of sound here from `pos` on */ ahead: number; toEnd: boolean; /** Its owner can be reached. */ reach: boolean; size: number; ms: number; speed: number } | null) {
     const t = this.d.now();

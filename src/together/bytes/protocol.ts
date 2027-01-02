@@ -74,10 +74,12 @@ const kbps = z.union([z.literal(64), z.literal(48)]);
 export const LiteSchema = z.object({ t: z.literal('lite'), v: z.literal(1), sid, kbps });
 export const LitedSchema = z.object({ t: z.literal('lited'), v: z.literal(1), sid, kbps, is: z.enum(['wait', 'ready', 'no']), why: z.string().max(60).optional() });
 export const PaceSchema = z.object({ t: z.literal('pace'), v: z.literal(1), line: z.boolean() });
+/** So many song bytes came on this channel so far (flow.ts). */
+export const GotSchema = z.object({ t: z.literal('got'), v: z.literal(1), n: offset });
 export type LightAsk = z.infer<typeof LiteSchema>;
 export type LightReply = z.infer<typeof LitedSchema>;
 
-export const ByteMessageSchema = z.union([MetaSchema, ManifestSchema, GetSchema, PrioSchema, CancelSchema, DoneSchema, ErrSchema, HaveSchema, LiteSchema, LitedSchema, PaceSchema]);
+export const ByteMessageSchema = z.union([MetaSchema, ManifestSchema, GetSchema, PrioSchema, CancelSchema, DoneSchema, ErrSchema, HaveSchema, LiteSchema, LitedSchema, PaceSchema, GotSchema]);
 export type ByteMessage = z.infer<typeof ByteMessageSchema>;
 export type GetMessage = z.infer<typeof GetSchema>;
 export type ManifestMessage = z.infer<typeof ManifestSchema>;

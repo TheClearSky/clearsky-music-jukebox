@@ -1,0 +1,11 @@
+# The parts of the app that are written in Rust. Built by `node scripts/quick.mjs` (see there); the finished programs lie in
+# src/, so nobody needs Rust to build the app.
+[workspace]
+resolver = "2"
+members = ["core", "quick"]
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

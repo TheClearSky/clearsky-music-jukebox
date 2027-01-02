@@ -25,14 +25,27 @@ async function stored(key: string, t: Track | null = trackByKey(key)): Promise<{
   return { a, again: !a || outdated(a, false) || (!a.parts?.words && !!t && outdated(a, !!(await wordsOf(db, t)))) };
 }
 
-const idle = () =>
+/** Songs somebody waits for (the next ones of Catchy mode, one on the screen): these are listened to also while music plays,
+ *  and without the rest before them. */
+const wanted = new Set<string>();
+let endRest = () => {};
+const want = (key: string) => {
+  wanted.add(key);
+  endRest();
+};
+/** A rest between songs, then a moment in which the page has nothing to do. */
+const idle = (next: string) =>
   new Promise<void>((r) => {
     const go = () => (typeof requestIdleCallback === 'function' ? requestIdleCallback(() => r(), { timeout: 5000 }) : r());
-    setTimeout(go, 1500);
+    if (wanted.has(next)) return go();
+    const rest = setTimeout(go, 1500);
+    endRest = () => {
+      clearTimeout(rest);
+      endRest = () => {};
+      go();
+    };
   });
 
-/** Songs somebody waits for (the next ones of Catchy mode, one on the screen): these are listened to also while music plays. */
-const wanted = new Set<string>();
 let queue: AnalysisQueue | null = null;
 export function analysisQueue(): AnalysisQueue {
   return (queue ??= createAnalysisQueue({
@@ -79,7 +92,7 @@ export async function analysisOf(t: Track): Promise<(SongAnalysis & { rough?: tr
     // (given up although it can be read: the file itself is the reason)
     q.onGiveUp((k) => void Promise.resolve(open(trackByKey(k))).then((can) => can && hopeless.add(k)));
   }
-  wanted.add(t.trackKey);
+  want(t.trackKey);
   q.enqueue([t.trackKey], { front: true });
   // (an older analysis serves until the new one is there)
   return a && { ...withCatchy(a), rough: true };
@@ -99,7 +112,7 @@ export async function prepareCatchy(soon: readonly Track[], rest: readonly Track
     return out;
   };
   const first = await missing(soon);
-  for (const k of first) wanted.add(k);
+  first.forEach(want);
   if (first.length) analysisQueue().enqueue(first, { front: true });
   const later = await missing(rest);
   if (later.length) analysisQueue().enqueue(later);

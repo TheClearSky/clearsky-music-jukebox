@@ -1,9 +1,12 @@
 import { saveLocal } from '@/lib/keepStorage';
 import { useSyncExternalStore } from 'react';
 import { createFx, probeFx, probePitch, type Fx } from './fx';
-import { createBlend, type Deck, type Source } from './drop/blend';
+import { createBlend, type Source } from './drop/blend';
+import { createDeck, type Insert, type OpenDeck } from './drop/deck';
+import type { SongLeave } from './drop/plan';
+import { createFader, createSum, crosses, type StopAfter } from './joints';
 import { prefs } from '@/prefs/prefs';
-import { sound, type Sound } from './sound';
+import { FLAT, PITCH_MAX, sound, type Sound } from './sound';
 import { watchPlaying } from '@/analysis/heavy';
 import { audioLog } from './audioLog';
 import { createClockWatch, createRateOwner, rateTarget, type RateOwner } from './rate';
@@ -22,8 +25,8 @@ import {
 } from './sessionTrack';
 import {
   addOutcome, addUpNext, clearQueue, clearUpNext, comingUp, emptyQueue, extendList, isQueueTap, mapIds, migrateQueue, moveSongs, next, playAgain, playAll, playFrom, playNow, previous, promote, removeSongs,
-  replaceUpcoming, setRepeat, setShuffle, skipMissing, undoEdit, updateMix, type ListOrigin, type QueueState, type RepeatMode, type Spot,
-  upcoming,
+  reorderUpcoming, replaceUpcoming, setRepeat, setShuffle, skipMissing, undoEdit, updateMix, type ListOrigin, type QueueState, type RepeatMode, type Spot,
+  upcoming, waitsInRound,
 } from './queue';
 
 /**
@@ -117,6 +120,62 @@ let revokeSrc: (() => void) | null = null;
  */
 export const heardSound = (): Sound => state.ownerSound?.sound ?? sound.get();
 
+/* ---------- joints: what other features ask of the player (joints.ts; the `player` functions of the same names) ---------- */
+/** Delay that a filter adds after the element's clock, seconds. */
+const addedDelay = createSum();
+/** Half tones on top of the song's own pitch. */
+const addedPitch = createSum();
+/** The music's own two levels behind the volume: lower while somebody talks, and sleep's fade. */
+const ducking = createFader(), nightly = createFader();
+let deckInsert: Insert | null = null;
+let songLeave: ((t: Track) => SongLeave | null) | null = null;
+const holders = new Set<string>(), forcers = new Set<string>();
+let stopAt: StopAfter | null = null;
+/** The chosen speaker ('' = the system's), the one that took the music, and the last try to change it. */
+let sink = '', sinkNow = '', sinking: Promise<unknown> = Promise.resolve();
+/** Web Audio did not work at the last try: the element plays by itself. */
+let bare = false;
+/** Who waits for the AudioContext (`whenSound`). */
+const soundWaiters = new Set<(c: AudioContext) => void>();
+function tellSound(c: AudioContext, cb: (c: AudioContext) => void) {
+  try {
+    cb(c);
+  } catch (e) {
+    audioLog.add('a feature failed at the first sound', { error: e instanceof Error ? e.name : String(e) });
+  }
+}
+/** What the chain gets: the heard sound, with the extra pitch (also over effects that are switched off). */
+function chainSound(): Sound {
+  const s = heardSound(), add = addedPitch.total();
+  if (!add) return s;
+  const own = s.on ? s : FLAT;
+  return { ...own, on: true, pitch: Math.max(-PITCH_MAX, Math.min(PITCH_MAX, own.pitch + add)) };
+}
+/** From the element's clock to the ear, seconds. */
+function outputDelay(): number {
+  const c = ctx as (AudioContext & { outputLatency?: number }) | null;
+  return (c ? (Number(c.outputLatency) || 0) + (Number(c.baseLatency) || 0) : 0) + addedDelay.total();
+}
+type Speaker = { setSinkId?(id: string): Promise<void> };
+/** The music goes to the chosen speaker; false when the browser or the device does not take it (the one before stays). */
+function useSink(to: Speaker): Promise<boolean> {
+  const id = sink;
+  const tried = (async () => {
+    try {
+      if (to.setSinkId) await to.setSinkId(id);
+      else if (id) throw new DOMException('no setSinkId', 'NotSupportedError');
+      sinkNow = id;
+      return true;
+    } catch (e) {
+      if (sink === id) sink = sinkNow; // (not asked for again with the next sound)
+      audioLog.add('speaker refused', { error: e instanceof Error ? e.name : String(e) });
+      return false;
+    }
+  })();
+  sinking = tried;
+  return tried;
+}
+
 /* ---------- speed: one owner, checked (M14 item 4) ---------- */
 /** The ONLY writer of the element's playbackRate / defaultPlaybackRate / preservesPitch (rate.ts explains why). The
  *  owner's speed of a session song is composed through it too (rateTarget(heardSound())). */
@@ -137,7 +196,7 @@ let lastCheck = 0;
 /** Sound settings changed: the chain (if built) and the speed owner follow; a speed change is logged with its cause. */
 sound.subscribe(() => {
   const s = sound.get();
-  fx?.apply(heardSound()); // while a session song plays, the owner's sound stays (the own change waits)
+  fx?.apply(chainSound()); // while a session song plays, the owner's sound stays (the own change waits)
   if (s.speed !== lastSound.speed || s.keepPitch !== lastSound.keepPitch || s.on !== lastSound.on) {
     const recent = performance.now() - lastInput.t < 1500 ? lastInput.type : 'no recent input';
     audioLog.add('speed setting changed', { from: lastSound.on ? lastSound.speed : 1, to: s.on ? s.speed : 1, keepPitch: s.keepPitch, on: s.on, preset: s.preset, input: recent });
@@ -487,37 +546,16 @@ function wakeContext(why: string, tries = 4) {
   ask(1);
 }
 
-/** Each element's way into the sound chain: three ways side by side (whole, without the bass, only the top) and its level. Drop mode moves them; else only the first is open. */
-const decks = new WeakMap<HTMLAudioElement, Deck>();
-function deckOf(el: HTMLAudioElement): Deck | null {
+/** Each element's way into the sound chain (drop/deck.ts). There are two at most: the song, and drop mode's next one. */
+const decks = new Map<HTMLAudioElement, OpenDeck>();
+function deckOf(el: HTMLAudioElement): OpenDeck | null {
   if (!ctx || !fx) return null;
   let d = decks.get(el);
   if (!d) {
-    const c = ctx, src = c.createMediaElementSource(el), meter = c.createAnalyser(), buf = new Float32Array(2048);
-    const gain = (v: number) => {
-      const g = c.createGain();
-      g.gain.value = v;
-      return g;
-    };
-    const cut = (hz: number) => {
-      const f = c.createBiquadFilter();
-      f.type = 'highpass';
-      f.frequency.value = hz;
-      f.Q.value = -3.01; // (dB: no bump at the edge)
-      return f;
-    };
-    meter.fftSize = 2048;
-    const power = () => {
-      meter.getFloatTimeDomainData(buf);
-      return buf.reduce((s, x) => s + x * x, 0) / buf.length;
-    };
-    d = { vol: gain(1), trim: gain(1), dry: gain(1), mid: gain(0), thin: gain(0), power };
-    src.connect(d.dry).connect(d.trim);
-    src.connect(cut(300)).connect(d.mid).connect(d.trim);
-    src.connect(cut(900)).connect(cut(900)).connect(d.thin).connect(d.trim);
-    d.trim.connect(d.vol).connect(fx.input);
-    src.connect(meter);
+    // (kept before a feature's filter comes in: an element gives its sound away only once)
+    d = createDeck(ctx, ctx.createMediaElementSource(el), fx.input, el, (e) => audioLog.add('filter failed, the song plays without it', { error: e instanceof Error ? e.name : String(e) }));
     decks.set(el, d);
+    if (deckInsert) d.insert(deckInsert, true);
   }
   return d;
 }
@@ -555,11 +593,16 @@ function ensureGraph(allowed = false) {
     // EQ / filters / effects sit between the song and the volume (fx.ts); flat = transparent. The speed is not fx's:
     // rateOwner writes it (and the sound subscription above re-applies both).
     fx = createFx(ctx);
-    fx.apply(heardSound());
+    fx.apply(chainSound());
     deckOf(audio);
     fx.output.connect(gain);
-    gain.connect(ctx.destination);
+    // (both behind the taps for the bars and the stage, which do not dip with them)
+    const duck = ctx.createGain(), night = ctx.createGain();
+    gain.connect(duck).connect(night).connect(ctx.destination);
+    ducking.wire(ctx, duck.gain);
+    nightly.wire(ctx, night.gain);
     gain.connect(analyser);
+    if (sink) void useSink(ctx as Speaker);
     // Stage tap: side = 0.5 L - 0.5 R into its own analyser (not connected to the destination).
     const stereo = ctx.createGain();
     stereo.channelCount = 2;
@@ -587,7 +630,9 @@ function ensureGraph(allowed = false) {
     // rate owner writes the element whether or not a graph exists.
     audioLog.add('Web Audio unavailable', { error: e instanceof Error ? e.name : String(e) });
     ctx = null;
+    bare = true;
     audio.volume = heard();
+    if (sink !== sinkNow) void useSink(audio as Speaker);
   }
   if (audio.muted) {
     // The end of a silent start, also when the touch came before its stream did.
@@ -595,6 +640,10 @@ function ensureGraph(allowed = false) {
     silentOut = null;
     if (state.silent) set({ silent: 0 }); // (the session now takes the graph's sound, with the effects)
   }
+  if (!ctx) return;
+  const c = ctx, waiting = [...soundWaiters];
+  soundWaiters.clear();
+  for (const cb of waiting) tellSound(c, cb);
 }
 
 // ---------- files ----------
@@ -706,7 +755,7 @@ function setOwnerSound(o: OwnerSound | null) {
   set({ ownerSound: o });
   const now = heardSound();
   if (now === before) return;
-  fx?.apply(now);
+  fx?.apply(chainSound());
   rateOwner.apply(o ? 'owner sound' : 'own sound');
   clockSteady = false;
   audioLog.add(o ? "playing the owner's sound" : 'own sound back', o ? { ver: o.ver, speed: o.sound.on ? o.sound.speed : 1, preset: o.sound.preset } : undefined);
@@ -855,7 +904,8 @@ async function load(id: string | null, autoplay: boolean, startSec = 0, chain?: 
   const t = st ? viewTrack(st) : (tracksById().get(id) ?? null);
   if (!t) return skipOver(id, autoplay, chain);
   if (st && unplayableHere.has(id)) return skipUnplayable(id, autoplay, t.title, 'format');
-  if (autoplay && !startSec && !st && dropOn()) {
+  // (`byItself` and not to play: `stopAfter` ended the music, and Play begins this song where it would have begun)
+  if ((autoplay || byItself) && !startSec && !st && dropOn()) {
     startSec = await blend.start(t);
     if (my !== loadSeq) return;
   }
@@ -891,7 +941,7 @@ async function load(id: string | null, autoplay: boolean, startSec = 0, chain?: 
     }
     if (e instanceof DOMException && e.name === 'AbortError') return; // play() cut short by a pause: not an error
     if (e instanceof DOMException && e.name === 'NotSupportedError') return; // the element's own `error` event handles it
-    if (e instanceof FolderClosed && byItself && !st) return skipFolder(e, t);
+    if (e instanceof FolderClosed && byItself && !st) return skipFolder(e, t, autoplay);
     // The song before must not stay in the player under this title (Play would go on with it).
     if (fileSeq !== my) dropSource(ensureAudio());
     const why = refused(e) ? NEEDS_TAP : e instanceof Error ? e.message : String(e);
@@ -912,7 +962,7 @@ function dropSource(el: HTMLAudioElement) {
 }
 
 /** The music moved on by itself to a song whose folder is closed: all its songs are passed over in one go. */
-async function skipFolder(e: FolderClosed, t: Track): Promise<void> {
+async function skipFolder(e: FolderClosed, t: Track, autoplay: boolean): Promise<void> {
   const byId = tracksById();
   let q = state.queue;
   let n = 0;
@@ -929,23 +979,26 @@ async function skipFolder(e: FolderClosed, t: Track): Promise<void> {
     set({ playing: false });
     return;
   }
-  await load(q.current, true, 0, undefined, true);
+  await load(q.current, autoplay, 0, undefined, true);
 }
 
 /* ---------- drop mode (drop/) ---------- */
+/** Songs are to cross (the listener's switch, or a feature that holds or forces it). */
+const crossing = () => crosses(holders.size > 0, forcers.size > 0, prefs.get().dropMode);
 /** On, and this device plays its own queue (the remote mix is everybody's: it keeps its own times). */
-const dropOn = () => prefs.get().dropMode && side.kind === 'own' && !demo && !state.silent;
+const dropOn = () => crossing() && side.kind === 'own' && !demo && !state.silent;
 export const blend = createBlend({
   audio: () => audio,
   ctx: () => (ctx?.state === 'running' ? ctx : null),
   anyCtx: () => (ctx?.state === 'closed' ? null : ctx),
   deck: deckOf,
   element: newElement,
-  on: () => dropOn() && !switching() && !state.session && fileSeq === loadSeq && !!tracker, // (no log row = the song is being changed)
-  bars: () => (prefs.get().dropUntil === 'end' ? 'end' : prefs.get().dropBars),
+  on: () => dropOn() && stopAt !== 'song' && !switching() && !state.session && fileSeq === loadSeq && !!tracker, // (no log row = the song is being changed)
+  bars: (t) => songLeave?.(t) ?? (prefs.get().dropUntil === 'end' ? 'end' : prefs.get().dropBars),
   current: () => state.track,
   duration: () => state.duration,
   upcoming() {
+    if (stopAt === 'queue' && !waitsInRound(state.queue)) return null;
     const q = next(state.queue, true);
     return q === state.queue || q.ended || !q.current ? null : (tracksById().get(q.current) ?? null);
   },
@@ -986,7 +1039,7 @@ export const blend = createBlend({
 let dropTimer: ReturnType<typeof setInterval> | undefined;
 /** The clock of drop mode runs only while it is switched on. */
 function dropClock() {
-  const on = prefs.get().dropMode;
+  const on = crossing();
   if (on === !!dropTimer) return;
   if (on) return void (dropTimer = setInterval(() => (blend.tick(), readyNext()), 100));
   clearInterval(dropTimer);
@@ -994,14 +1047,15 @@ function dropClock() {
   blend.tick(); // (it sees that it is off, and puts everything back)
 }
 prefs.subscribe(dropClock);
-/** The next songs' catchy parts are found before they are needed; the rest of the library after them, once per visit. */
+/** The next songs' catchy parts are found before they are needed; the rest of the library after them, once per visit (not
+ *  for a set that only crosses by itself). */
 let readied = '', restAsked = false;
 function readyNext() {
   if (!dropOn() || !state.track) return;
-  const key = `${state.track.trackKey} ${prefs.get().catchyPick}`;
+  const key = `${state.track.trackKey} ${prefs.get().catchyPick} ${prefs.get().dropMode}`;
   if (key === readied) return;
   readied = key;
-  const all = tracksById(), rest = restAsked || prefs.get().catchyPick === 'old' ? [] : [...all.values()];
+  const all = tracksById(), rest = restAsked || !prefs.get().dropMode || prefs.get().catchyPick === 'old' ? [] : [...all.values()];
   if (rest.length) restAsked = true;
   const soon = [state.track, ...upcoming(state.queue, 20).map((id) => all.get(id))].filter((t): t is Track => !!t);
   void import('@/analysis/analysisService').then((m) => m.prepareCatchy(soon, rest)).catch(() => {});
@@ -1052,6 +1106,14 @@ async function closeSafely(reason: EndReason) {
   }
 }
 
+/** The song is over without a hand on it: whether `stopAfter` ends the music here (it is used up then). With Repeat one
+ *  nothing else will ever come: its song is the end of the queue. */
+function stopsNow(q: QueueState): StopAfter | null {
+  const now = stopAt === 'song' || (stopAt === 'queue' && (q.repeat === 'one' || !waitsInRound(q))) ? stopAt : null;
+  if (now) ((stopAt = null), audioLog.add('stopped by itself', { after: now }));
+  return now;
+}
+
 async function advance(auto: boolean, reason?: EndReason) {
   // An 'ended'/'error' event is about the song that was playing: if the queue moved on while the log row was being
   // written (Next, Previous, a jump at the same moment), it must not move a second time.
@@ -1059,7 +1121,8 @@ async function advance(auto: boolean, reason?: EndReason) {
   await closeSafely(reason ?? (auto ? 'completed' : 'next'));
   if (seq !== null && seq !== loadSeq) return;
   const before = state.queue;
-  const q = next(before, auto);
+  const stop = auto || reason === 'error' ? stopsNow(before) : null;
+  const q = stop === 'queue' ? { ...before, ended: true } : next(before, auto);
   set({ queue: q });
   if (q.ended) {
     // RP-6: the end of the list keeps the song on the bar, paused at its end; Play starts the List again.
@@ -1068,6 +1131,14 @@ async function advance(auto: boolean, reason?: EndReason) {
     // M13 WP-D open item 3: the session queue ended, so the owner's sound ends too (Play again brings it back).
     if (aside()) setOwnerSound(null);
     return;
+  }
+  if (stop) {
+    // The next song is there, paused where it begins (Repeat one: the same one).
+    audio?.pause();
+    set({ playing: false });
+    if (q !== before) return load(q.current, false, 0, undefined, true);
+    if (audio) audio.currentTime = state.track && dropOn() ? blend.startNow(state.track) : 0;
+    return setPlaybackState('paused');
   }
   if (q === before) {
     if (auto && q.repeat === 'one' && q.current) {
@@ -1403,7 +1474,77 @@ export const player = {
       // Play tries again (and may ask)
     }
   },
+
+  /* ---- joints (joints.ts): for features that stand around the player. Each does nothing until it is used. ---- */
+  /** Calls back once with the AudioContext: now, or with the first sound (never without Web Audio). What a filter needs
+   *  first is made there, then the filter is set: `whenSound(async (c) => { await c.audioWorklet.addModule(url);
+   *  player.setDeckInsert(make); })`. Gives the way to take it back. */
+  whenSound(cb: (c: AudioContext) => void): () => void {
+    if (ctx) tellSound(ctx, cb);
+    else soundWaiters.add(cb);
+    return () => void soundWaiters.delete(cb);
+  },
+  /** A filter between every song and the rest of the chain (karaoke), or null. Its delay is told with `addLatency`. One
+   *  that throws leaves the song plain. */
+  setDeckInsert(make: Insert | null) {
+    deckInsert = make;
+    for (const d of decks.values()) d.insert(make);
+  },
+  /** Seconds of delay `owner` adds behind the element's clock (0: none): the session's sync and the lyrics count them in. */
+  addLatency: (owner: string, sec: number) => addedDelay.set(owner, sec),
+  /** Half tones on top of every song's own pitch (0: none); the sound settings are not touched. */
+  extraPitch(owner: string, halfTones: number) {
+    addedPitch.set(owner, halfTones);
+    fx?.apply(chainSound());
+  },
+  /** The music by so many dB lower, reached in `ms` (0 dB: back). Needs Web Audio, as `night` does. */
+  duck: (db: number, ms: number) => ducking.set(10 ** (Math.min(0, db) / 20), ms / 1000),
+  /** Sleep's own level, 0 to 1, reached in `sec` on the audio clock. Volume, bars and stage know nothing of it. */
+  night: (level: number, sec: number) => nightly.set(level, sec),
+  /** Where a voice joins the music, before the volume (null until the first play). */
+  singerIn: (): AudioNode | null => gain,
+  /** The speaker for the music ('' = the system's). false: refused, the one before stays. 'later': tried with the first
+   *  sound; `musicSink` tells then what came of it. */
+  async setMusicSink(id: string): Promise<boolean | 'later'> {
+    sink = id;
+    const to = ctx ?? (bare ? audio : null);
+    if (!to) return 'later';
+    clockSteady = false;
+    return useSink(to as Speaker);
+  },
+  /** The speaker that really has the music ('' = the system's). */
+  musicSink: async (): Promise<string> => (await sinking, sinkNow),
+  /** The second of the song that is heard now (each frame: nothing is made here). */
+  heardTime(): number {
+    const el = audio;
+    if (demo || !el || !el.src || switching()) return state.position;
+    return el.paused ? el.currentTime : Math.max(0, el.currentTime - outputDelay() * el.playbackRate);
+  },
+  /** The song's place on the audio clock (rate 0: it stands), or null without sound. */
+  clockPoint(el: HTMLAudioElement | null = audio): { ctxTime: number; songTime: number; rate: number } | null {
+    return ctx && el ? { ctxTime: ctx.currentTime, songTime: el.currentTime, rate: el.paused ? 0 : el.playbackRate } : null;
+  },
+  /** The music stops by itself after this song, or when nothing waits (once; null: not). On Remote the session decides. */
+  stopAfter: (what: StopAfter | null) => void (stopAt = what),
+  /** What `stopAfter` still waits for (null again once it stopped). */
+  stopsAfter: () => stopAt,
+  /** When each song leaves in a crossing (null from `leave`: as the listener's setting says), or null. */
+  barsFor: (leave: ((t: Track) => SongLeave | null) | null) => void (songLeave = leave),
+  /** Songs play whole, whatever the switch and `forceBlend` say. */
+  holdBlend: (owner: string, on = true) => blendBy(holders, owner, on),
+  /** Songs cross although the listener's switch is off. */
+  forceBlend: (owner: string, on = true) => blendBy(forcers, owner, on),
+  /** What waits behind Play next in this order, for this round. The queue before, for `undoEdit`; null: nothing changed. */
+  reorderUpcoming(ids: readonly string[]): QueueState | null {
+    const before = ownQueue(), q = reorderUpcoming(before, ids);
+    return q === before ? null : (setOwnQueue(q), before);
+  },
 };
+function blendBy(who: Set<string>, owner: string, on: boolean) {
+  if (on) who.add(owner);
+  else who.delete(owner);
+  dropClock();
+}
 
 /* M13 WP-D: the player's side of the session seam (sessionTrack.ts). */
 const ownQuiet = () => side.kind === 'own' && !state.playing && ownHeardAt < sessionSince();
@@ -1502,8 +1643,6 @@ bindSessionPlayer({
   media(): SessionMedia {
     const el = audio;
     const want = rateTarget(heardSound());
-    const c = ctx as (AudioContext & { outputLatency?: number }) | null;
-    const latency = c ? (Number(c.outputLatency) || 0) + (Number(c.baseLatency) || 0) : 0;
     return {
       // (a song whose file never came is not in the element)
       sid: fileSeq === loadSeq ? (state.session?.sid ?? null) : null,
@@ -1516,7 +1655,7 @@ bindSessionPlayer({
       rate: want.rate,
       keepPitch: want.preservesPitch,
       nudge: rateOwner.nudge,
-      latency,
+      latency: outputDelay(),
       ownPlaying: side.kind === 'own' && (state.playing || ownStarts > 0),
     };
   },

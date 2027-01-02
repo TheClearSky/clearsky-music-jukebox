@@ -10,6 +10,7 @@ import { prefs } from '@/prefs/prefs';
 import { nowPalette } from '@/theme/nowPalette';
 import { analyse, initialAnalyser, silentFeatures, type Features } from './audioBands';
 import { runGate, settleWithin } from './lifecycle';
+import { QUIET_STAGE, songLevel } from './songLevel';
 import type { StageVariant } from './variants';
 
 /**
@@ -53,7 +54,16 @@ const SILENCE: Features = silentFeatures();
 export function createStage(
   canvas: HTMLCanvasElement,
   factory: SceneFactory,
-  opts: { reducedMotion: boolean; analyser: () => AnalyserNode | null; sideAnalyser?: () => AnalyserNode | null; variant?: StageVariant },
+  opts: {
+    reducedMotion: boolean;
+    analyser: () => AnalyserNode | null;
+    sideAnalyser?: () => AnalyserNode | null;
+    variant?: StageVariant;
+    /** The playing song and how loud it is as a whole (LUFS; null = not known), so quiet songs move the stage too. */
+    loudness?: () => { key: string; lufs: number | null };
+    /** Told at most once a second how many dB the music is lifted for the stage. */
+    onLift?: (db: number) => void;
+  },
 ): Stage {
   let tier = guessTier();
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, powerPreference: tier === 'low' ? 'low-power' : 'high-performance' });
@@ -113,6 +123,9 @@ export function createStage(
   let last = performance.now();
   let t = 0;
   let st = initialAnalyser();
+  const level = songLevel();
+  const lively = QUIET_STAGE.allStages || prefs.get().stage === 'turntable';
+  let levelKey = '', liftTold = -Infinity;
   let buf: Float32Array<ArrayBuffer> | null = null;
   let sideBuf: Float32Array<ArrayBuffer> | null = null;
   const frameTimes: number[] = [];
@@ -129,6 +142,7 @@ export function createStage(
     }
   };
   const draw = (now: number) => {
+    const passed = Math.min(250, Math.max(0, now - last)); // (the lift keeps to real time when frames are slow)
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     if (!opts.reducedMotion) t += dt;
@@ -145,7 +159,12 @@ export function createStage(
         sa.getFloatFrequencyData(sideBuf);
         side = sideBuf;
       }
-      const r = analyse(st, buf, an.context.sampleRate, now, dt * 1000, { side });
+      // A quiet song is lifted to about a loud one's level before it is analysed (the sound itself is not touched).
+      const song = opts.loudness?.() ?? { key: '', lufs: null };
+      if (song.key !== levelKey) (levelKey = song.key), level.reset();
+      const lift = lively ? level.frame(st.rawDb, passed, song.lufs, st.heard.noise) : { boostDb: 0, quiet: 0, lively: 0 };
+      if (now - liftTold >= 1000) (liftTold = now), opts.onLift?.(lift.boostDb);
+      const r = analyse(st, buf, an.context.sampleRate, now, dt * 1000, { side, ...lift });
       st = r.state;
       f = r.f;
     }

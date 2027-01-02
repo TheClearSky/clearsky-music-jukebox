@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { isPower, type AnyPower, type Power } from './powers';
+import { guestHasPeople, isPeoplePower, isPower, type AnyPower, type HeldPower, type PeoplePower } from './powers';
 import type { RulesMessage } from './protocol';
 
 /**
@@ -14,13 +14,15 @@ export type RemoteState = {
   active: boolean;
   host: string;
   /** This guest's powers (null until the host says; an older host never does: then playback follows `allowControl`). */
-  rules: (Omit<RulesMessage, 'powers' | 'asked' | 'denied'> & { powers: ReadonlySet<Power>; asked: ReadonlySet<Power>; denied: ReadonlySet<Power> }) | null;
+  rules: (Omit<RulesMessage, 'powers' | 'asked' | 'denied'> & { powers: ReadonlySet<HeldPower>; asked: ReadonlySet<HeldPower>; denied: ReadonlySet<HeldPower> }) | null;
+  /** The version the host's app speaks (wire.ts), once it said it: an older one says nothing about newer powers. */
+  hostProto: number | null;
   /** My name. */
   me: string;
   /** The session's sound is what this device plays (its own music is not playing over it). */
   heard: boolean;
 };
-const empty: RemoteState = { active: false, host: '', rules: null, me: '', heard: true };
+const empty: RemoteState = { active: false, host: '', rules: null, hostProto: null, me: '', heard: true };
 let state: RemoteState = empty;
 const listeners = new Set<() => void>();
 function set(patch: Partial<RemoteState>) {
@@ -34,14 +36,18 @@ export const remote = {
   /* filled by the engine */
   start: (host: string, me: string) => set({ ...empty, active: true, host, me }),
   setHost: (host: string) => state.host !== host && set({ host }),
+  setHostProto: (hostProto: number) => state.hostProto !== hostProto && set({ hostProto }),
   end: () => set(empty),
   setHeard: (heard: boolean) => state.heard !== heard && set({ heard }),
   rules(m: RulesMessage) {
-    const ps = (xs: readonly string[]) => new Set(xs.filter(isPower));
+    const ps = (xs: readonly string[]) => new Set<HeldPower>(xs.filter((p) => isPower(p) || isPeoplePower(p)) as HeldPower[]);
     set({ rules: { v: 1, preset: m.preset, exception: m.exception, cap: m.cap, waiting: m.waiting, powers: ps(m.powers), asked: ps(m.asked), denied: ps(m.denied) } });
   },
 };
 export const useRemote = () => useSyncExternalStore(remote.subscribe, remote.get);
+
+/** May this person talk, react or sing? The host always; a guest once the host has said so. */
+export const mayPeople = (p: PeoplePower, r: RemoteState = state): boolean => !r.active || (!!r.rules && guestHasPeople(p, r.rules.powers, r.hostProto));
 
 /** The requests a guest's UI makes (the engine registers them). */
 export type RemoteApi = {

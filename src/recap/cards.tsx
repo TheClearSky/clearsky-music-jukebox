@@ -6,7 +6,7 @@ import { count, dayName, hourSpan, many, minutes, monthName, partOf, partOfDay, 
 /** One card of "Your year". `ground` = its paper (recap.css); `wait` = it stays until it is answered. */
 export type Card = { id: string; ground: 'night' | 'paper' | 'velvet' | 'gold' | 'wax'; wait?: boolean; body: (p: { r: Recap; next: () => void }) => ReactNode };
 
-const H = ({ k, children }: { k: string; children: ReactNode }) => (
+export const H = ({ k, children }: { k: string; children: ReactNode }) => (
   <header className="rc-h">
     <p className="rc-k">{k}</p>
     <h3>{children}</h3>
@@ -20,7 +20,7 @@ const Song = ({ s, n, right }: { s: SongStat; n?: number; right?: string }) => (
     {right && <span className="rc-r">{right}</span>}
   </li>
 );
-const Bars = ({ list, of = time }: { list: readonly NameStat[]; of?: (ms: number) => string }) => {
+export const Bars = ({ list, of = time }: { list: readonly NameStat[]; of?: (ms: number) => string }) => {
   const max = Math.max(...list.map((x) => x.heard));
   return (
     <ol className="rc-bars">
@@ -139,7 +139,7 @@ function Days({ r }: { r: Recap }) {
   );
 }
 
-const Fact = ({ big, children }: { big: string; children: ReactNode }) => (
+export const Fact = ({ big, children }: { big: string; children: ReactNode }) => (
   <div className="rc-fact"><b>{big}</b><p>{children}</p></div>
 );
 const more = (now: number, was: number) => (was ? (now >= was ? `${percent(now / was - 1)} more` : `${percent(1 - now / was)} less`) : '');

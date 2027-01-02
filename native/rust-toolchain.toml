@@ -1,0 +1,5 @@
+# The version quick.wasm was built with: another one gives the same answers, but other bytes.
+[toolchain]
+channel = "1.100.1"
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"

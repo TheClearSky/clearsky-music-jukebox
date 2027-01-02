@@ -8,6 +8,7 @@ import { saveSongs } from '@/collections/saveSongs';
 import { mixName } from '../../mixName';
 import { NextRound, NowCard, QueueList, type QSong } from '@/proto/QueueList';
 import { formatDuration, toast } from '@/proto/kit';
+import { QueueRows } from '@/proto/slots/views';
 import { adderOf } from '../../library/remotePlay';
 import { soonProps } from './menu';
 import { ByTag } from '../GuestTag';
@@ -201,6 +202,7 @@ export default function RemoteQueue({ find = '' }: { /** Only the songs that mat
           )}
         </p>
         {lib && lib.modes()?.catchy !== undefined && <RemoteCatchy lib={lib} may={may('catchy')} run={(go) => run('catchy', 'change Catchy mode for everyone', go)} />}
+        <QueueRows />
       </div>
       <QueueList
         prev={played}

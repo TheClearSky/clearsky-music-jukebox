@@ -14,7 +14,11 @@ class SlowChannel extends EventTarget implements ChannelLike {
   bufferedAmountLowThreshold = 0;
   binaryType: BinaryType = 'arraybuffer';
   other: SlowChannel | null = null;
-  frames = 0;
+  /** So much of the song went out, counted in pieces of 16 KB (the real ones are smaller on a slow line). */
+  get frames() {
+    return Math.floor(this.bytes / 16_384);
+  }
+  private bytes = 0;
   private queue: (ArrayBuffer | string)[] = [];
   private timer: ReturnType<typeof setTimeout> | null = null;
   constructor(private readonly frameMs: number) {
@@ -32,11 +36,11 @@ class SlowChannel extends EventTarget implements ChannelLike {
       const data = this.queue.shift()!;
       const before = this.bufferedAmount;
       this.bufferedAmount -= typeof data === 'string' ? data.length : data.byteLength;
-      if (typeof data !== 'string') this.frames++;
+      if (typeof data !== 'string') this.bytes += data.byteLength - 16;
       this.other?.dispatchEvent(new MessageEvent('message', { data }));
       if (before > this.bufferedAmountLowThreshold && this.bufferedAmount <= this.bufferedAmountLowThreshold) this.dispatchEvent(new Event('bufferedamountlow'));
       this.next();
-    }, typeof this.queue[0] === 'string' ? 0 : this.frameMs);
+    }, typeof this.queue[0] === 'string' ? 0 : (this.frameMs * this.queue[0].byteLength) / 16_400);
   }
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

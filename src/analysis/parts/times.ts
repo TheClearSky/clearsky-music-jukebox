@@ -85,7 +85,8 @@ export function makeTimes(): Times {
       const m = Math.min(PART, rows - a);
       view.set(x.subarray(a * K, (a + m) * K), X / 4);
       for (let i = 0; i < m; i += ROWS) for (let o = 0; o < O8; o += WIDE) block(X + i * K * 4, K * 4, K * 4, t.w + o * K * 4, t.b + o * 4, Y + (i * O8 + o) * 4, O8 * 4);
-      for (let i = 0; i < m; i++) y.set(view.subarray(Y / 4 + i * O8, Y / 4 + i * O8 + O), at + (a + i) * O);
+      if (O === O8) y.set(view.subarray(Y / 4, Y / 4 + m * O), at + a * O);
+      else for (let i = 0, p = Y / 4, q = at + a * O; i < m; i++, p += O8, q += O) for (let o = 0; o < O; o++) y[q + o] = view[p + o];
     }
   };
 }

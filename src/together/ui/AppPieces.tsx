@@ -2,6 +2,8 @@ import { TogetherEngine } from './parts';
 import { DeckLink } from './deckLink';
 import { SharedStrip, TogetherSeal, TogetherSealPopover } from './VariantSeal';
 import { TalkRoot } from './session/TalkRoot';
+import { ReactRoot } from './session/ReactRoot';
+import { VoiceRoot } from './session/VoiceRoot';
 import { GuestToasts, HostToasts } from './PowersPanel';
 
 /**
@@ -32,6 +34,8 @@ export function TogetherRootPieces() {
     <>
       <TogetherSealPopover />
       <TalkRoot />
+      <ReactRoot />
+      <VoiceRoot />
     </>
   );
 }

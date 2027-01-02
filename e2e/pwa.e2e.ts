@@ -20,7 +20,7 @@ const DIST = [process.env.PWA_DIST ?? joinPath(OUT, 'one'), process.env.PWA_DIST
 const TYPE: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.wasm': 'application/wasm' };
 
 let server: Server;
-const site = { dir: DIST[0], down: false, asked: [] as string[] };
+const site = { dir: DIST[0], down: false, asked: [] as string[], missing: null as RegExp | null, /** the line breaks */ cut: null as RegExp | null, /** the server takes the request and never answers */ hang: null as RegExp | null };
 const entryOf = (dir: string) => /assets\/index-[\w-]+\.js/.exec(readFileSync(joinPath(dir, 'index.html'), 'utf8'))![0];
 
 test.beforeAll(async () => {
@@ -32,16 +32,19 @@ test.beforeAll(async () => {
     if (own[i]) continue;
     // (a build is told from another by its minute: vite.config.ts VITE_BUILD)
     while (new Date().toISOString().slice(0, 16) === minute) await new Promise((r) => setTimeout(r, 1000));
-    minute = new Date().toISOString().slice(0, 16);
     execFileSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--outDir', dir, '--emptyOutDir'], { env, stdio: 'ignore' });
+    // (read after the build: it may take its stamp in the minute after it was started)
+    minute = new Date().toISOString().slice(0, 16);
   }
   expect(entryOf(DIST[0])).not.toBe(entryOf(DIST[1]));
   server = createServer((q, r) => {
     const path = new URL(q.url!, APP).pathname;
     if (site.down) return void q.socket.destroy();
     site.asked.push(path);
+    if (site.cut?.test(path)) return void q.socket.destroy();
+    if (site.hang?.test(path)) return;
     const file = joinPath(site.dir, path.slice(PATH.length) || 'index.html');
-    if (!path.startsWith(PATH) || !existsSync(file) || !statSync(file).isFile()) return void r.writeHead(404, { 'content-type': 'text/html' }).end('not found');
+    if (!path.startsWith(PATH) || site.missing?.test(path) || !existsSync(file) || !statSync(file).isFile()) return void r.writeHead(404, { 'content-type': 'text/html' }).end('not found');
     r.writeHead(200, { 'content-type': TYPE[extname(file)] ?? 'application/octet-stream', 'cache-control': 'max-age=600' }).end(readFileSync(file));
   });
   await new Promise<void>((ok) => server.listen(PORT, '127.0.0.1', ok));
@@ -50,7 +53,7 @@ test.afterAll(() => void server?.close());
 
 let ctxs: BrowserContext[] = [];
 let errors: string[] = [];
-test.beforeEach(() => void (Object.assign(site, { dir: DIST[0], down: false, asked: [] }), (ctxs = []), (errors = [])));
+test.beforeEach(() => void (Object.assign(site, { dir: DIST[0], down: false, asked: [], missing: null, cut: null, hang: null }), (ctxs = []), (errors = [])));
 test.afterEach(async () => {
   site.down = false;
   await Promise.all(ctxs.map((c) => c.close()));
@@ -147,6 +150,211 @@ test('after one visit it opens without internet, Now Playing and an invite link 
   await openNowPlaying(p);
   const invited = await visit(ctx, '#/listen/blue-kite-river-42');
   await expect(invited.locator('.tg-pop')).toBeVisible();
+  await invited.close();
+
+  // a part behind a door that was never opened says what it needs, and opens in the same page when the internet is back
+  await p.keyboard.press('Escape');
+  const editor = p.getByRole('button', { name: 'Open the editor' });
+  await p.getByRole('button', { name: /^Sound/ }).filter({ visible: true }).first().click();
+  await ctx.setOffline(true); // (so the page knows it too)
+  await editor.click();
+  await expect(p.getByText('This part needs internet the first time.')).toBeVisible();
+  site.down = false;
+  await ctx.setOffline(false);
+  await p.getByRole('button', { name: 'Try again' }).click();
+  await expect(p.locator('.react-flow').first()).toBeVisible({ timeout: 30_000 });
+});
+
+/** A session's recap in this browser's storage, as the app keeps it. */
+const keepRecap = (p: Page) =>
+  p.evaluate(
+    () =>
+      new Promise<void>((ok, no) => {
+        const r = indexedDB.open('clearsky-music-jukebox-library');
+        r.onerror = () => no(r.error);
+        r.onsuccess = () => {
+          const from = Date.now() - 3_600_000, song = (i: number) => ({ sid: `s${i}`, k: `band|song ${i}|200`, t: `Song ${i}`, a: 'Band', ms: 200_000, by: i % 2 ? 'mia' : 'me', at: from + i * 200_000, played: 200_000, last: 199 });
+          const person = (id: string, name: string) => ({ id, name, here: 1_800_000, at: from, to: from + 1_800_000 });
+          const note = { v: 1, id: 'A:1', code: 'A', role: 'host', me: 'me', from, until: from + 1_800_000, together: 1_800_000, gaps: 0, people: [person('me', 'Deep'), person('mia', 'Mia')], songs: [0, 1, 2, 3].map(song), more: 0, talk: 0, voice: 0, moments: [], games: [] };
+          const tx = r.result.transaction('meta', 'readwrite');
+          tx.objectStore('meta').put({ v: 1, open: {}, done: [note] }, 'sessionRecap');
+          tx.oncomplete = () => (r.result.close(), ok());
+        };
+      }),
+  );
+test('a door that was shut without internet opens later in the same page: nothing is reloaded, the music plays on', async ({ browser }) => {
+  const dir = joinPath(OUT, 'door');
+  tone(dir, 'Tin Harbour', 330, 240);
+  const ctx = await browser.newContext();
+  ctxs.push(ctx);
+  const first = await visit(ctx);
+  await expect.poll(() => wholeReleases(first), { timeout: 60_000 }).toHaveLength(1);
+  await keepRecap(first);
+  expect(site.asked.filter((x) => /recap\.door/.test(x))).toEqual([]); // (nobody gets it who did not open it)
+  await first.close();
+  const p = await visit(ctx);
+  await openSongs(p, dir, 'Tin Harbour');
+  await p.locator('.px-row', { hasText: 'Tin Harbour' }).first().click();
+  await p.evaluate(() => void ((window as unknown as { same: boolean }).same = true));
+  await p.locator('nav button, [role=tab]', { hasText: /^Playlists/ }).filter({ visible: true }).first().click();
+  const row = p.getByRole('button', { name: /^Your last session/ }), card = p.locator('.rc-body');
+
+  // no internet, and the browser knows it
+  site.down = true;
+  await ctx.setOffline(true);
+  await row.click();
+  await expect(p.getByText('This part needs internet the first time.')).toBeVisible();
+  await expect(p.getByRole('button', { name: 'Reload' })).toHaveCount(0);
+  await p.screenshot({ path: joinPath(OUT, 'door-shut.png') });
+  // a line that is there, and a site that does not answer
+  await ctx.setOffline(false);
+  await row.click();
+  await expect(p.getByText('This part did not arrive. Check your internet.')).toBeVisible();
+  site.down = false;
+  await p.getByRole('button', { name: 'Try again' }).click();
+  await expect(card).toHaveAttribute('data-card', 'start');
+  await expect(card).toContainText('with Mia');
+  expect(await p.evaluate(() => (window as unknown as { same?: boolean }).same)).toBe(true);
+  await expect.poll(() => p.locator('.rc').evaluate((x) => getComputedStyle(x).position)).toBe('fixed');
+  await p.keyboard.press('Escape');
+  await expect(p.getByRole('button', { name: 'Pause' }).filter({ visible: true }).first()).toBeVisible(); // (it still plays)
+  await p.close();
+  // and from then on it is here without internet
+  site.down = true;
+  const q = await visit(ctx);
+  await q.locator('nav button, [role=tab]', { hasText: /^Playlists/ }).filter({ visible: true }).first().click();
+  await q.getByRole('button', { name: /^Your last session/ }).click();
+  await expect(q.locator('.rc-body')).toHaveAttribute('data-card', 'start');
+});
+
+test('a door that the server never answers for says so, and the next press asks again', async ({ browser }) => {
+  const ctx = await browser.newContext();
+  ctxs.push(ctx);
+  const first = await visit(ctx);
+  await keepRecap(first);
+  await first.close();
+  const p = await visit(ctx), row = p.getByRole('button', { name: /^Your last session/ }), dir = joinPath(OUT, 'alone');
+  tone(dir, 'Tin Harbour', 330);
+  await openSongs(p, dir, 'Tin Harbour');
+  await p.locator('nav button, [role=tab]', { hasText: /^Playlists/ }).filter({ visible: true }).first().click();
+  site.hang = /recap\.door/;
+  await row.click();
+  await expect(p.getByText('This part did not arrive. Check your internet.')).toBeVisible({ timeout: 25_000 });
+  site.hang = null;
+  await row.click();
+  await expect(p.locator('.rc-body')).toHaveAttribute('data-card', 'start');
+});
+
+test('reactions that could not load open later in the same session, for a press and for one that arrives', async ({ browser }) => {
+  const ctx = await Promise.all([browser.newContext(), browser.newContext()]);
+  ctxs.push(...ctx);
+  const [H, G] = await Promise.all(ctx.map((c) => visit(c)));
+  await join(G, await start(H, 'Desk'), 'Pocket', H);
+  const key = (p: Page) => p.locator('.tk-strip .rx-key'), tray = (p: Page) => p.getByRole('dialog', { name: 'React' });
+  for (const p of [H, G]) await p.evaluate(() => void ((window as unknown as { same: boolean }).same = true));
+  site.cut = /react\.door/;
+  await key(H).click();
+  await expect(H.getByText('This part did not arrive. Check your internet.')).toBeVisible();
+  await expect(key(H)).toHaveAttribute('aria-expanded', 'false');
+  site.cut = null;
+  await H.getByRole('button', { name: 'Try again' }).click();
+  await expect(tray(H)).toBeVisible();
+  // the guest has never opened it: the first reaction does not come through, the next one after the line is back does
+  site.cut = /react\.door/;
+  const asked = () => site.asked.filter((x) => /react\.door-[\w-]+\.js$/.test(x)).length, n = asked();
+  await tray(H).getByRole('button', { name: 'Heart', exact: true }).click();
+  await expect.poll(asked).toBeGreaterThan(n);
+  await expect(G.getByText('This part did not arrive')).toHaveCount(0); // (nobody asked there)
+  site.cut = null;
+  await G.evaluate(() => void window.dispatchEvent(new Event('online')));
+  await expect.poll(async () => { await tray(H).getByRole('button', { name: 'Star', exact: true }).click(); return G.locator('.rx-s').count(); }, { timeout: 20_000 }).toBeGreaterThan(0);
+  for (const p of [H, G]) expect(await p.evaluate(() => (window as unknown as { same?: boolean }).same)).toBe(true);
+});
+
+test('voice that could not load after a reload: the microphone opens only for who asks to join', async ({ browser }) => {
+  // (without the worker: it would keep the door that was used once, and this is about a door that does not come)
+  const ctx = await Promise.all([browser.newContext(), browser.newContext({ serviceWorkers: 'block' })]);
+  ctxs.push(...ctx);
+  // (the browser's made-up microphone: playwright.config.ts)
+  for (const c of ctx)
+    await c.addInitScript(() => {
+      const w = window as unknown as { __mics: MediaStreamTrack[] }, m = navigator.mediaDevices;
+      w.__mics = [];
+      if (!m) return; // (an empty page)
+      const get = m.getUserMedia.bind(m);
+      m.getUserMedia = async (x) => { const s = await get(x); w.__mics.push(...s.getTracks()); return s; };
+    });
+  const [H, G] = await Promise.all(ctx.map((c) => visit(c)));
+  await join(G, await start(H, 'Desk'), 'Pocket', H);
+  const mics = () => G.evaluate(() => (window as unknown as { __mics: MediaStreamTrack[] }).__mics.map((t) => t.readyState));
+  const card = G.getByRole('dialog', { name: 'Voice' }), key = G.locator('.tk-strip .vx-strip'), lost = G.getByText('This part did not arrive. Check your internet.');
+  await key.click();
+  await card.getByRole('button', { name: /^Join and talk/ }).click();
+  await expect.poll(mics).toEqual(['live']);
+  const cdp = await ctx[1].newCDPSession(G);
+  await cdp.send('Network.enable');
+  await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+  for (const again of [false, true]) {
+    site.cut = /voice\.door/;
+    await G.reload();
+    await G.locator('.px-toast', { hasText: 'You were in voice' }).getByRole('button', { name: /^Join again/ }).click({ timeout: 60_000 });
+    await expect(lost).toBeVisible();
+    site.cut = null;
+    if (again) await G.getByRole('button', { name: 'Try again' }).click(); // (that is still the press on "Join again")
+    else await key.click();
+    await expect(card).toBeVisible();
+    if (again) await expect.poll(mics).toEqual(['live']);
+    else {
+      await G.waitForTimeout(1500);
+      expect(await mics()).toEqual([]);
+      await expect(card.getByRole('button', { name: /^Join again and talk/ })).toBeVisible();
+      await card.getByRole('button', { name: /^Join again and talk/ }).click();
+      await expect.poll(mics).toEqual(['live']);
+    }
+  }
+});
+
+/** Songs that have been listened to in the background (kept on this device). */
+const heard = (p: Page) =>
+  p.evaluate(
+    () =>
+      new Promise<number>((ok, no) => {
+        const r = indexedDB.open('clearsky-music-jukebox-library');
+        r.onerror = () => no(r.error);
+        r.onsuccess = () => {
+          const q = r.result.transaction('analysis').objectStore('analysis').count();
+          q.onsuccess = () => (r.result.close(), ok(q.result));
+        };
+      }),
+  );
+test('songs are listened to with the quick program, also without internet after the first one; and when it never comes', async ({ browser }) => {
+  const dirs = ['Tin Harbour', 'Glass Ferry'].map((t, i) => (tone(joinPath(OUT, `listen${i}`), t, 330 + 110 * i), joinPath(OUT, `listen${i}`)));
+  const quick = () => site.asked.filter((x) => /quick-[\w-]+\.wasm$/.test(x)).length;
+  const ctx = await browser.newContext();
+  ctxs.push(ctx);
+  const p = await visit(ctx);
+  await expect.poll(() => wholeReleases(p), { timeout: 60_000 }).toHaveLength(1);
+  expect(quick()).toBe(0); // (nobody gets it who has no songs)
+  await openSongs(p, dirs[0], 'Tin Harbour');
+  await expect.poll(() => heard(p), { timeout: 60_000 }).toBe(1);
+  expect(quick()).toBe(1);
+  const has = () => p.evaluate(async () => (await Promise.all((await caches.keys()).map(async (n) => (await (await caches.open(n)).keys()).map((r) => r.url)))).flat().filter((u) => /quick-[\w-]+\.wasm$/.test(u)).length);
+  await expect.poll(has).toBe(1);
+  await p.close();
+  site.down = true;
+  const off = await visit(ctx);
+  await openSongs(off, dirs[1], 'Glass Ferry');
+  await expect.poll(() => heard(off), { timeout: 60_000 }).toBe(2);
+  expect(quick()).toBe(1);
+
+  // the site does not have the program: the song is listened to in JavaScript, and nothing is said about it
+  Object.assign(site, { down: false, asked: [], missing: /quick-[\w-]+\.wasm$/ });
+  const other = await browser.newContext();
+  ctxs.push(other);
+  const q = await visit(other);
+  await openSongs(q, dirs[0], 'Tin Harbour');
+  await expect.poll(() => heard(q), { timeout: 60_000 }).toBe(1);
+  expect(quick()).toBeGreaterThan(0);
 });
 
 test('a new release: the newest page online, the open old page keeps all its files, then they go', async ({ browser }) => {

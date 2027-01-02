@@ -1,6 +1,8 @@
 import type { Track } from '@/library/model';
 import type { RateOwner } from '../rate';
-import { crossingInto, fadeIn, fadeOut, laterBar, leaveAt, match, ROLL, startOf, trimFor, type Leave, type SongMap } from './plan';
+import { cross } from './cross';
+import type { Deck } from './deck';
+import { crossingInto, laterBar, leaveAt, match, ROLL, startOf, trimFor, type SongLeave, type SongMap } from './plan';
 
 /**
  * Drop mode, the crossing itself. The player's own element stays the truth until the middle of a crossing; a second
@@ -15,9 +17,6 @@ import { crossingInto, fadeIn, fadeOut, laterBar, leaveAt, match, ROLL, startOf,
  * A pause, a seek, another song, a changed queue or the switch: before the middle everything goes back to how it was,
  * after it the old song is simply cut. Nothing here ever leaves two songs playing.
  */
-/** `dry`, `mid`, `thin`: the song as it is, without its bass, only its top (they add up; else only `dry` is open). `power`: how
- *  loud the song is now, before all of these. */
-export type Deck = { vol: GainNode; trim: GainNode; dry: GainNode; mid: GainNode; thin: GainNode; power(): number };
 export type Source = { url: string; revoke: () => void };
 export type BlendHost = {
   audio(): HTMLAudioElement | null;
@@ -29,7 +28,8 @@ export type BlendHost = {
   /** A second element with the player's own listeners (they only listen while it is the player's). */
   element(): HTMLAudioElement;
   on(): boolean;
-  bars(): Leave;
+  /** When this song leaves (and so where it starts). */
+  bars(t: Track): SongLeave;
   current(): Track | null;
   duration(): number;
   /** The song that comes by itself after this one, or null (the end, Repeat one). */
@@ -58,10 +58,6 @@ type Job = {
 };
 
 const OPEN_AHEAD = 12;
-/** The top alone is quiet: a little more of it. */
-const THIN = 1.3;
-/** After the crossing the new song goes to its own loudness, seconds. */
-const TRIM_BACK = 8;
 
 export function createBlend(h: BlendHost) {
   const maps = new Map<string, SongMap | null | false>();
@@ -133,7 +129,7 @@ export function createBlend(h: BlendHost) {
   const follow = (j: Job) => h.spare.setMatch(j.ratio ? j.ratio * h.main.match : 1, 'drop: next deck', true);
 
   function begin(from: Track, to: Track, a: SongMap | null, b: SongMap | null, out: number) {
-    const start = startOf(b, h.bars()), ratio = start > 0.5 ? match(a, out, b, start) : null, el = idle ?? h.element();
+    const start = startOf(b, h.bars(to)), ratio = start > 0.5 ? match(a, out, b, start) : null, el = idle ?? h.element();
     idle = null;
     h.using(el);
     h.spare.setNudge(1, 'drop: next deck');
@@ -195,18 +191,7 @@ export function createBlend(h: BlendHost) {
     Object.assign(j, { t0, mid: t0 + len / 2, end: t0 + len });
     const trim = trimFor(j.a[1] ? j.a[0] / j.a[1] : null, j.b[1] ? j.b[0] / j.b[1] : null, known(j.to), j.start);
     if (!j.ratio) h.spare.setNudge(1, 'drop: next deck');
-    const line = (p: AudioParam, ...points: [number, number][]) => {
-      p.cancelScheduledValues(0);
-      p.setValueAtTime(points[0][1], points[0][0]);
-      for (const [t, v] of points.slice(1)) p.linearRampToValueAtTime(v, t);
-    };
-    for (const p of [A.vol.gain, B.vol.gain]) p.cancelScheduledValues(0);
-    A.vol.gain.setValueCurveAtTime(fadeOut(), t0, len);
-    B.vol.gain.setValueCurveAtTime(fadeIn(), t0, len);
-    line(A.dry.gain, [t0, 1], [t0 + len / 4, 0]);
-    line(A.mid.gain, [t0, 0], [t0 + len / 4, 1], [j.mid, 0]);
-    line(A.thin.gain, [t0 + len / 4, 0], [j.mid, THIN]);
-    line(B.trim.gain, [t0, trim], [j.end, trim], [j.end + TRIM_BACK, 1]);
+    cross(A, B, t0, len, trim);
     h.log('drop: crossing', { len, ratio: j.ratio, trim, offMs: Math.round((j.el.currentTime - target(j, a)) * 1000) });
   }
 
@@ -235,8 +220,8 @@ export function createBlend(h: BlendHost) {
     if (!to || to.trackKey === refused) return tell(null);
     const n = mapNow(to) || null, at = a.currentTime;
     if (!job) {
-      const out = leaveAt(m || null, h.bars(), at + 1, h.duration());
-      tell(out === null ? null : { phase: m === null ? 'finding' : 'waiting', out, next: to.title, beat: !!match(m || null, out, n, startOf(n, h.bars())) });
+      const out = leaveAt(m || null, h.bars(cur), at + 1, h.duration());
+      tell(out === null ? null : { phase: m === null ? 'finding' : 'waiting', out, next: to.title, beat: !!match(m || null, out, n, startOf(n, h.bars(to))) });
       if (out !== null && (out - at) / speed(a) < OPEN_AHEAD) begin(cur, to, m || null, n, out);
       return;
     }
@@ -277,8 +262,8 @@ export function createBlend(h: BlendHost) {
     /** Our element was moved by hand: a crossing that was near is off. */
     moved: () => void ((job || glide) && cancel('moved')),
     /** The start of a song in drop mode, from what is stored about it. */
-    start: async (t: Track) => startOf((known(t)?.rough ? null : known(t)) ?? (await ask(t)), h.bars()),
-    startNow: (t: Track) => startOf(known(t), h.bars()),
+    start: async (t: Track) => startOf((known(t)?.rough ? null : known(t)) ?? (await ask(t)), h.bars(t)),
+    startNow: (t: Track) => startOf(known(t), h.bars(t)),
     busy: () => job !== null,
     /** The catchy part is found another way now: ask again. */
     forget: () => (maps.clear(), asked.clear()),

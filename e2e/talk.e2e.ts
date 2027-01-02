@@ -3,7 +3,7 @@ import { join as joinPath } from 'node:path';
 import { closePanel, device, join, openPanel, playing, songs, SRC, start, together, tone } from './helpers';
 
 /** The chat of a session (together/talk.ts): two browsers. */
-const key = (p: Page) => p.locator('.tk-key');
+const key = (p: Page) => p.locator('.tk-strip > .tk-key:not(.vx-strip)');
 const chat = (p: Page) => p.getByRole('dialog', { name: 'Chat' });
 const say = async (p: Page, text: string) => {
   await p.getByRole('textbox', { name: 'Write to everyone' }).fill(text);

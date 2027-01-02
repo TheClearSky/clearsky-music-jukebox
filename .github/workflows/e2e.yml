@@ -13,12 +13,16 @@ permissions:
   contents: read
 
 jobs:
-  e2e:
+  part:
     # (Pinned: Playwright 1.59 has no browsers for ubuntu-latest = 26.04 yet, seen 2026-12-21.)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false # (the other parts still say what they found)
+      matrix:
+        part: [1, 2, 3, 4] # (one after the other they took over 20 minutes on 2027-01-02, with 76 tests)
     concurrency:
-      group: e2e-${{ github.ref }}
+      group: e2e-${{ github.ref }}-${{ matrix.part }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
@@ -28,13 +32,21 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:e2e
+      - run: npm run test:e2e -- --shard=${{ matrix.part }}/4
         env:
           CI: '1'
-      - if: failure()
+      - if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-report
+          name: e2e-report-${{ matrix.part }}
           path: e2e/.out
           include-hidden-files: true # (the folder starts with a dot: without this nothing was kept)
           retention-days: 7
+
+  # One result for all parts: it passes only when every part passed (a part that was cut off or left out is no pass).
+  e2e:
+    needs: part
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.part.result }}" = success

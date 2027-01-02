@@ -35,7 +35,7 @@ export function EffectsRow() {
         {!target.locked && (
           <button type="button" className="er-open" onClick={(e) => {
             const near = e.currentTarget;
-            void openEffects(near, !mine).then(() => window.dispatchEvent(new CustomEvent(POPOVER_EVENT, { detail: { id: 'effects' } })));
+            void openEffects(near, !mine).then((ok) => ok && window.dispatchEvent(new CustomEvent(POPOVER_EVENT, { detail: { id: 'effects' } })));
           }}>
             {on ? 'Edit effects' : 'Open the editor'}
           </button>

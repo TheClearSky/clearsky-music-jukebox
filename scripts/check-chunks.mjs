@@ -44,7 +44,7 @@ if (cycles.length > 0) {
 const start = new Set();
 const page = readFileSync(join(assets, '..', 'index.html'), 'utf8');
 for (const m of page.matchAll(/assets\/([^"']+\.(?:js|css))["']/g)) start.add(m[1]);
-for (const name of start) for (const dep of graph.get(name) ?? []) start.add(dep);
+for (const name of start) for (const dep of graph.get(name) ?? []) start.add(dep); // (a set is walked to its end: all levels)
 const early = [...start].filter((name) => readFileSync(join(assets, name), 'utf8').includes('react-flow__'));
 if (early.length > 0) {
   console.error(`[check-chunks] FAIL: the node editor is loaded when the app starts, in: ${early.join(', ')} (see manualChunks in vite.config.ts)`);

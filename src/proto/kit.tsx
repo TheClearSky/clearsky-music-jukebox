@@ -62,6 +62,9 @@ import { openRecap } from '@/recap/open';
 import { DebugLogRow } from '@/app/DebugLogRow';
 import { DropRow } from '@/player/drop/DropRow';
 import { RELAY_LABEL, RelayStale, relayWords, useRelayOn } from '@/together/relay/RelaySwitch';
+import { useStageCovered } from './slots/cover';
+import { npMode } from './slots/mode';
+import { NpLayers, QueueRows, SettingsParts, SingKeys } from './slots/views';
 import '@/proto/variants.css';
 import './proto.css';
 
@@ -879,6 +882,7 @@ export function QueuePanel({ onArtist, compact, from, bare, find = '' }: { /** O
               </p>
             )}
             <DropRow />
+            <QueueRows />
           </div>
         )}
         {v.ended && <p ref={folds} className="px-qend is-stop">End of the queue · Press play to start again</p>}
@@ -928,7 +932,7 @@ function Toggle({ label, hint, value, onChange }: { label: string; hint: string;
   );
 }
 
-function Segmented<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { id: T; label: string }[]; onChange: (v: T) => void }) {
+export function Segmented<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { id: T; label: string }[]; onChange: (v: T) => void }) {
   return (
     <div className="px-pref">
       <span className="flex-1 text-sm text-paper">{label}</span>
@@ -1016,33 +1020,40 @@ export function PrefsPanel() {
         </div>
         <Segmented label="Motion" value={p.motion} onChange={(v) => set({ motion: v })} options={[{ id: 'system', label: 'System' }, { id: 'full', label: 'Full' }, { id: 'reduced', label: 'Reduced' }]} />
         <Segmented label="3D quality" value={p.quality} onChange={(v) => set({ quality: v })} options={[{ id: 'auto', label: 'Auto' }, { id: 'low', label: 'Low' }, { id: 'medium', label: 'Mid' }, { id: 'high', label: 'High' }]} />
+        <SettingsParts at="stage" />
       </section>
       <section>
         <h3 className="px-cap">Song sections</h3>
         {/* m9r1-a: "have a toggle for sections, if turned off it shows current way" */}
         <Toggle label="Show sections on the seek bar" hint="Colours the progress line by intro, verse, chorus and drop, worked out on this device. Tap a colour to jump there. Off: the plain progress line." value={p.seekSections} onChange={(v) => set({ seekSections: v })} />
+        <SettingsParts at="sections" />
       </section>
       <section>
         <h3 className="px-cap">Lyrics</h3>
         {/* M4: what each one sends or downloads is said before it is used (Q3 standing rule). */}
         <Toggle label="Look up lyrics online (LRCLIB)" hint="Sends the song’s title, artist, album and length to lrclib.net, only for songs without timed lyrics in your files, once per song (answers are kept on this device). Off: only lyrics inside your files." value={p.lyricsOnline} onChange={(v) => set({ lyricsOnline: v })} />
         <LyricsModelSwitch />
+        <SettingsParts at="lyrics" />
       </section>
       <section>
         <h3 className="px-cap">Recommendations</h3>
         {/* M5: the three switches, real: sizes before any download, progress, delete when turned off. */}
         <SoundSettings />
+        <SettingsParts at="sound" />
       </section>
       <section>
         <h3 className="px-cap">Ask the jukebox</h3>
         {/* M8: the switch made real: size first, the model offered (never downloaded unasked), delete when off. */}
         <ChatSettings />
+        <SettingsParts at="chat" />
       </section>
       <section>
         <h3 className="px-cap">Your year</h3>
         <p className="mb-2 text-xs leading-snug text-lilac">Your listening on this device as a set of cards: minutes, top songs, your day, your streaks. It is counted here and sent nowhere.</p>
         <button type="button" className="px-pill" onClick={(e) => void openRecap(e.currentTarget)}>Show my year</button>
+        <SettingsParts at="year" />
       </section>
+      <SettingsParts at="own" />
       <section>
         <h3 className="px-cap">Relay server</h3>
         {/* 2026-12-22: a relay (TURN) server of one's own for Listen together; the same switch and form as
@@ -1054,6 +1065,7 @@ export function PrefsPanel() {
           </Suspense>
         </Fold>
         <RelayStale className="text-xs leading-snug text-lilac" keyClass="underline" />
+        <SettingsParts at="relay" />
       </section>
       <section>
         <h3 className="px-cap">Music folders</h3>
@@ -1104,6 +1116,7 @@ export function PrefsPanel() {
           ))}
         </ul>
         <FolderButtons />
+        <SettingsParts at="folders" />
       </section>
       <InstallKey />
       <p className="px-4 pb-4 text-[11px] text-lilac/70">Everything here stays in this browser. Nothing is uploaded.</p>
@@ -1134,6 +1147,7 @@ export function PrefsPanel() {
 /** The chosen 3D stage, or the big framed cover when the stage is off. */
 export function Stage({ paused, className, variant }: { paused?: boolean; className?: string; variant?: StageVariant }) {
   const { stage, quality } = usePrefs();
+  const covered = useStageCovered();
   const t = useTrack();
   const load = useCallback(() => LOADERS[stage === 'off' ? 'turntable' : stage](), [stage]);
   if (stage === 'off')
@@ -1150,7 +1164,7 @@ export function Stage({ paused, className, variant }: { paused?: boolean; classN
     );
   return (
     <div className={`bg-[radial-gradient(ellipse_at_50%_35%,#1a1450,#00001c_60%,#000)] ${className ?? ''}`}>
-      <StageHost key={`${stage}-${quality}-${variant ?? ''}`} load={load} paused={paused} variant={variant} />
+      <StageHost key={`${stage}-${quality}-${variant ?? ''}`} load={load} paused={paused || covered} variant={variant} />
     </div>
   );
 }
@@ -1255,7 +1269,9 @@ export function FlowSongs({ tracks, source, onArtist }: { tracks: readonly Track
 /* ---------------- now playing (full screen over the app) ---------------- */
 
 /** `addon` (M9 WP4 boards): drawn between the title and the seek bar; absent = the overlay as before.
- * `layer` (M4 lyrics): drawn over the stage, under the top bar; `topExtra`: buttons beside Queue in the top bar. */
+ * `layer` (M4 lyrics): drawn over the stage, under the top bar; `topExtra`: buttons beside Queue in the top bar.
+ * What later features add (singing, reactions, its key) comes through slots/, from below: stage, lyrics or singing,
+ * reactions, keys and transport. */
 export function NowPlayingOverlay({ onClose, onQueue, onArtist, stageVariant, addon, layer, topExtra }: { onClose: () => void; onQueue?: () => void; onArtist?: (name: string) => void; stageVariant?: StageVariant; addon?: ReactNode; layer?: ReactNode; topExtra?: ReactNode }) {
   const own = useTrack();
   const t = own;
@@ -1267,7 +1283,7 @@ export function NowPlayingOverlay({ onClose, onQueue, onArtist, stageVariant, ad
   useBack(true, onClose);
   useEffect(() => {
     // (a menu or a dialog over the stage closes first, by itself)
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && !document.querySelector('[aria-modal="true"]:not(.is-ghost *)') && onClose();
+    const k = (e: KeyboardEvent) => e.key === 'Escape' && !document.querySelector('[aria-modal="true"]:not(.is-ghost *)') && (npMode.get() === 'singing' ? npMode.set('none') : onClose());
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
   }, [onClose]);
@@ -1276,13 +1292,15 @@ export function NowPlayingOverlay({ onClose, onQueue, onArtist, stageVariant, ad
       <Stage className="absolute inset-0" variant={stageVariant} />
       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black via-black/85 to-transparent" />
       {layer}
+      <NpLayers />
       <div className="absolute inset-x-0 top-0 z-[2] flex items-center justify-between p-3">
         <button type="button" aria-label="Close now playing" onClick={onClose} className="px-ibtn bg-black/50">
           <I.chevronDown size={22} />
         </button>
         {(onQueue || topExtra) && (
-          <span className="flex items-center gap-2">
+          <span className="px-np-keys flex items-center gap-2">
             {topExtra}
+            <SingKeys />
             {onQueue && (
               <button type="button" onClick={onQueue} className="px-pill bg-black/50">
                 <I.queue size={16} /> Queue
@@ -1291,7 +1309,7 @@ export function NowPlayingOverlay({ onClose, onQueue, onArtist, stageVariant, ad
           </span>
         )}
       </div>
-      <div className="absolute inset-x-0 bottom-0 p-5 @3xl:px-10 @3xl:pb-8">
+      <div className="px-np-deck absolute inset-x-0 bottom-0 p-5 @3xl:px-10 @3xl:pb-8">
         {t ? (
           <>
             <div className="flex items-end gap-4">
