@@ -13,8 +13,8 @@
  *   Back to Remote, a late joiner, a reload                                        joins mid-song: nothing to know before
  *
  * The rules, pure: the playing song comes first, always; then the start (10 seconds) of what may come, the surest first.
- * One song at a time, so each comes as fast as the link allows. Fetched whole: the playing song, then the very next one, so
- * that a phone that loses its connection plays on (shadow.ts). What is only on somebody's screen has a budget. A device on Local fetches nothing.
+ * One song at a time, so each comes as fast as the link allows. Fetched whole: the playing song, then the next ones in their
+ * order (WHOLE_SONGS), so that a phone that loses its connection with the screen off plays on for long (shadow.ts). What is only on somebody's screen has a budget. A device on Local fetches nothing.
  */
 export const AHEAD_SONGS = 10;
 /** These two come right after the playing song has SAFE_S; the others when it has MORE_S. */
@@ -27,6 +27,10 @@ const MARGIN = 128 * 1024;
 /** The next song is fetched whole as soon as the playing one is here and all the starts are, up to this size (a skip makes
  *  one of them useless). */
 export const NEXT_MAX_BYTES = 16 * 1024 * 1024;
+/** 2027-01-03: a phone's page lost its internet 3.5 minutes after the screen went off, and had one more song. So many are
+ * fetched whole, together up to this size. */
+export const WHOLE_SONGS = 5;
+export const WHOLE_BYTES = 60 * 1024 * 1024;
 /** A bigger one when the playing song has less than this to go. */
 export const NEAR_END_S = 45;
 export const MORE_S = 60;
@@ -108,7 +112,8 @@ export function planAhead(x: {
   const known = new Map<string, AheadHave>();
   const have = (sid: string) => known.get(sid) ?? (known.set(sid, x.have(sid)), known.get(sid)!);
   // (a song that cannot come at all does not take one of the ten places; one that is here does)
-  const next = [...new Set(x.next)].filter((s) => s !== nowSid && !(have(s).over && !have(s).here)).slice(0, x.save || x.few ? AHEAD_FIRST : AHEAD_SONGS);
+  const coming = [...new Set(x.next)].filter((s) => s !== nowSid && !(have(s).over && !have(s).here)).slice(0, AHEAD_SONGS);
+  const next = coming.slice(0, x.save || x.few ? AHEAD_FIRST : AHEAD_SONGS);
   const soon = [...new Set(x.soon)].filter((s) => s !== nowSid).slice(0, SOON_MAX);
   const start = (sid: string, max: number, prio: 1 | 3): AheadItem | null => {
     const h = have(sid);
@@ -127,7 +132,15 @@ export function planAhead(x: {
     const it = start(sid, HEAD_BYTES, 3);
     if (it) return it;
   }
-  if (first && !first.over && x.now?.toEnd && x.whole !== false && first.size > 0 && first.size <= NEXT_MAX_BYTES) return { sid: next[0], bytes: null, prio: 3 };
+  if (x.now?.toEnd && x.whole !== false) {
+    let sum = 0;
+    for (const sid of coming.slice(0, x.few ? 1 : WHOLE_SONGS)) {
+      const h = have(sid);
+      if (!(h.size > 0) && h.over) continue; // (it was never to come: an own file, or nobody has it)
+      if (!(h.size > 0) || h.size > NEXT_MAX_BYTES || (sum += h.size) > WHOLE_BYTES) break;
+      if (!h.over) return { sid, bytes: null, prio: 3 };
+    }
+  }
   for (const sid of new Set(x.few ? [] : (x.seen ?? []))) {
     if (sid === nowSid) continue;
     const it = start(sid, HEAD_BYTES, 3);
